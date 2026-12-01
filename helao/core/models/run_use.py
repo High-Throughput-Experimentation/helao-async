@@ -19,6 +19,7 @@ class RunUse(str, Enum):
         preca_baseline: Pre-calibration baseline.
         pre_anneal: Measurement taken before annealing.
         post_anneal: Measurement taken after annealing.
+        postpost_anneal: Measurement taken after a second anneal.
         shutter_closed: Measurement with the shutter closed.
         izero: I-zero (incident intensity) reference.
         energy_calib: Energy calibration scan.
@@ -35,6 +36,7 @@ class RunUse(str, Enum):
     preca_baseline = "preca_baseline"
     pre_anneal = "pre_anneal"
     post_anneal = "post_anneal"
+    postpost_anneal = "postpost_anneal"
     shutter_closed = "shutter_closed"
     izero = "izero"
     energy_calib = "energy_calib"
