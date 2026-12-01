@@ -1540,6 +1540,8 @@ def test_param_cells_render_two_to_a_row():
     # the form has the same width.
     assert grid[1].children[0].name == PARAM_CELL_NAME
     assert isinstance(grid[1].children[1], Spacer)
+    # ...tinted like the cells, so the empty half is not a white gap.
+    assert grid[1].children[1].styles["background-color"] == op.color_sq_param_inputs
 
     # An even count leaves no spacer at all.
     grid = _param_grid(op, ["a", "b"], [1, 2], [int, int])
