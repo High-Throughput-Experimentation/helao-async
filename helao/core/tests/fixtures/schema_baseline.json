@@ -1314,7 +1314,7 @@
     "type": "string"
    },
    "RunUse": {
-    "description": "Intended use of the data produced by a run.\n\nMembers:\n    data: Standard experiment data.\n    ref: Generic reference measurement.\n    ref_light: Light reference (spectroscopy).\n    ref_dark: Dark reference (spectroscopy).\n    ref_bkg: Background reference.\n    baseline: Baseline measurement.\n    standard: Calibration standard.\n    blank: Blank measurement.\n    preca_baseline: Pre-calibration baseline.\n    pre_anneal: Measurement taken before annealing.\n    post_anneal: Measurement taken after annealing.\n    shutter_closed: Measurement with the shutter closed.\n    izero: I-zero (incident intensity) reference.\n    energy_calib: Energy calibration scan.",
+    "description": "Intended use of the data produced by a run.\n\nMembers:\n    data: Standard experiment data.\n    ref: Generic reference measurement.\n    ref_light: Light reference (spectroscopy).\n    ref_dark: Dark reference (spectroscopy).\n    ref_bkg: Background reference.\n    baseline: Baseline measurement.\n    standard: Calibration standard.\n    blank: Blank measurement.\n    preca_baseline: Pre-calibration baseline.\n    pre_anneal: Measurement taken before annealing.\n    post_anneal: Measurement taken after annealing.\n    postpost_anneal: Measurement taken after a second anneal.\n    shutter_closed: Measurement with the shutter closed.\n    izero: I-zero (incident intensity) reference.\n    energy_calib: Energy calibration scan.",
     "enum": [
      "data",
      "ref",
@@ -1327,6 +1327,7 @@
      "preca_baseline",
      "pre_anneal",
      "post_anneal",
+     "postpost_anneal",
      "shutter_closed",
      "izero",
      "energy_calib"
@@ -3807,7 +3808,7 @@
     "type": "object"
    },
    "RunUse": {
-    "description": "Intended use of the data produced by a run.\n\nMembers:\n    data: Standard experiment data.\n    ref: Generic reference measurement.\n    ref_light: Light reference (spectroscopy).\n    ref_dark: Dark reference (spectroscopy).\n    ref_bkg: Background reference.\n    baseline: Baseline measurement.\n    standard: Calibration standard.\n    blank: Blank measurement.\n    preca_baseline: Pre-calibration baseline.\n    pre_anneal: Measurement taken before annealing.\n    post_anneal: Measurement taken after annealing.\n    shutter_closed: Measurement with the shutter closed.\n    izero: I-zero (incident intensity) reference.\n    energy_calib: Energy calibration scan.",
+    "description": "Intended use of the data produced by a run.\n\nMembers:\n    data: Standard experiment data.\n    ref: Generic reference measurement.\n    ref_light: Light reference (spectroscopy).\n    ref_dark: Dark reference (spectroscopy).\n    ref_bkg: Background reference.\n    baseline: Baseline measurement.\n    standard: Calibration standard.\n    blank: Blank measurement.\n    preca_baseline: Pre-calibration baseline.\n    pre_anneal: Measurement taken before annealing.\n    post_anneal: Measurement taken after annealing.\n    postpost_anneal: Measurement taken after a second anneal.\n    shutter_closed: Measurement with the shutter closed.\n    izero: I-zero (incident intensity) reference.\n    energy_calib: Energy calibration scan.",
     "enum": [
      "data",
      "ref",
@@ -3820,6 +3821,7 @@
      "preca_baseline",
      "pre_anneal",
      "post_anneal",
+     "postpost_anneal",
      "shutter_closed",
      "izero",
      "energy_calib"
@@ -5146,7 +5148,7 @@
     "type": "object"
    },
    "RunUse": {
-    "description": "Intended use of the data produced by a run.\n\nMembers:\n    data: Standard experiment data.\n    ref: Generic reference measurement.\n    ref_light: Light reference (spectroscopy).\n    ref_dark: Dark reference (spectroscopy).\n    ref_bkg: Background reference.\n    baseline: Baseline measurement.\n    standard: Calibration standard.\n    blank: Blank measurement.\n    preca_baseline: Pre-calibration baseline.\n    pre_anneal: Measurement taken before annealing.\n    post_anneal: Measurement taken after annealing.\n    shutter_closed: Measurement with the shutter closed.\n    izero: I-zero (incident intensity) reference.\n    energy_calib: Energy calibration scan.",
+    "description": "Intended use of the data produced by a run.\n\nMembers:\n    data: Standard experiment data.\n    ref: Generic reference measurement.\n    ref_light: Light reference (spectroscopy).\n    ref_dark: Dark reference (spectroscopy).\n    ref_bkg: Background reference.\n    baseline: Baseline measurement.\n    standard: Calibration standard.\n    blank: Blank measurement.\n    preca_baseline: Pre-calibration baseline.\n    pre_anneal: Measurement taken before annealing.\n    post_anneal: Measurement taken after annealing.\n    postpost_anneal: Measurement taken after a second anneal.\n    shutter_closed: Measurement with the shutter closed.\n    izero: I-zero (incident intensity) reference.\n    energy_calib: Energy calibration scan.",
     "enum": [
      "data",
      "ref",
@@ -5159,6 +5161,7 @@
      "preca_baseline",
      "pre_anneal",
      "post_anneal",
+     "postpost_anneal",
      "shutter_closed",
      "izero",
      "energy_calib"
