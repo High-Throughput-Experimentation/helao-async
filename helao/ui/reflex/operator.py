@@ -3168,15 +3168,19 @@ def _spec_panel():
             rx.text(OperatorSpecState.parser_note, size="1", class_name=_MUTED_TEXT),
             rx.text("Required sequence parameters:", size="1", weight="medium"),
             rx.scroll_area(
-                rx.vstack(
+                # Same two-column grid and `[n]` index as the Build form.
+                rx.grid(
                     rx.foreach(
                         OperatorSpecState.param_rows,
                         # The spec form has no dropdown params, so it binds an
                         # empty options list rather than the PAL's positions.
-                        lambda row: _param_field(row, OperatorSpecState, []),
+                        lambda row, index: _param_field(
+                            row, OperatorSpecState, [], index=index
+                        ),
                     ),
+                    columns="2",
+                    spacing="3",
                     width="100%",
-                    spacing="2",
                 ),
                 type="auto",
                 scrollbars="vertical",
