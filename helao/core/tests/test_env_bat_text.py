@@ -36,3 +36,11 @@ def test_setup_env_bat_messages_match_the_bash_ones():
 
 def test_activate_bat_has_no_move_to_pixi_warning():
     assert "still on conda" not in _text("activate_helao.bat")
+
+
+def test_setup_env_bat_appends_args_outside_a_paren_block():
+    """%1 is expanded before cmd parses the line, so a ')' in an argument (e.g.
+    a path under 'Program Files (x86)') would close a ( ... ) block early."""
+    lines = [ln.strip() for ln in _text("setup_env.bat").splitlines()]
+    assert 'set "ARGS=%ARGS% %1"' in lines
+    assert not [ln for ln in lines if "%1" in ln and "(" in ln]

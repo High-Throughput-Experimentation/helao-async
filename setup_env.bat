@@ -13,7 +13,14 @@ set USE_PIXI=0
 set "ARGS="
 :argloop
 if "%~1"=="" goto :argsdone
-if /i "%~1"=="--pixi" (set USE_PIXI=1) else (set "ARGS=%ARGS% %1")
+rem No paren block around the append: a closing paren inside an argument would end it.
+rem cmd splits unquoted arguments on , ; = so quote any path that contains them.
+if /i "%~1"=="--pixi" goto :flagpixi
+set "ARGS=%ARGS% %1"
+goto :argnext
+:flagpixi
+set USE_PIXI=1
+:argnext
 shift
 goto :argloop
 :argsdone
