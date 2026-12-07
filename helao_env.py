@@ -573,6 +573,13 @@ def _states_files(env) -> list[Path]:
     return [Path(p) for p in env.get(ENV_VAR, "").split(os.pathsep) if p]
 
 
+def _existing_states_files(env) -> list[Path]:
+    """The inherited states files that exist. A missing one names no prefixes,
+    so it is dropped rather than carried forward from a stale activation (e.g.
+    an old workspace, or a Windows root recorded on Linux)."""
+    return [p for p in _states_files(env) if p.is_file()]
+
+
 def _load_states(states: Path) -> list[str]:
     try:
         return json.loads(states.read_text(encoding="utf-8"))
@@ -627,7 +634,7 @@ def record(configs, *, backend: str, runner=None) -> list[Path]:
     """
     from helao.helpers.config_loader import read_config
 
-    files = {p for p in _states_files(os.environ) if p.is_file()}
+    files = set(_existing_states_files(os.environ))
     wrote = False
     for cfg in configs:
         root = read_config(str(cfg)).get("root")
@@ -820,7 +827,7 @@ def main(argv=None) -> int:
         folders: set[Path] = set()
         for cfg in configs:
             folders |= server_folders(cfg)
-        states = _states_files(os.environ)
+        states = _existing_states_files(os.environ)
         if a.prefixes:  # computed, not written: record() runs after install
             states = sorted(set(states) | set(states_paths(configs)))
         install(folders, backend=a.backend, states_files=states, dry_run=a.dry_run)

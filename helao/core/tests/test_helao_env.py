@@ -151,6 +151,20 @@ def test_main_update_without_records_tells_a_migrating_host_to_pass_prefixes(
     assert seen == [(set(), {"backend": "pixi", "states_files": [], "dry_run": False})]
 
 
+def test_main_update_drops_missing_inherited_states_files(monkeypatch, tmp_path):
+    """update passes HELAO_STATION_PREFIXES to install (pixi writes it into the
+    workspace activation), so a stale entry must be dropped there too, not only
+    in record(), which update without prefixes never calls."""
+    kept = tmp_path / "kept.json"
+    kept.write_text("[]", encoding="utf-8")
+    gone = tmp_path / "gone" / "STATES" / he.STATES_FILE
+    monkeypatch.setenv(he.ENV_VAR, os.pathsep.join([str(gone), str(kept)]))
+    seen = []
+    monkeypatch.setattr(he, "install", lambda folders, **k: seen.append(k))
+    assert he.main(["--backend", "pixi", "update"]) == 0
+    assert seen[0]["states_files"] == [kept]
+
+
 def test_main_setup_without_prefixes_installs_base_only(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(
