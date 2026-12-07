@@ -38,6 +38,7 @@ dependencies:
   - panel
   - pip
   - plotly
+  - polars
   - psutil
   - psycopg2
   - pyaml
