@@ -18,6 +18,7 @@ if [ -f "$_helao_ws" ] && [ -f "$_helao_lock" ]; then
     return 0
 fi
 _helao_conda=${CONDA_EXE:-$(command -v conda || true)}
+[ -z "$_helao_conda" ] && [ -x "$HOME/miniforge3/bin/conda" ] && _helao_conda="$HOME/miniforge3/bin/conda"
 if [ -n "$_helao_conda" ] && "$_helao_conda" env list 2>/dev/null | grep -qE '[/\\]envs[/\\]helao$'; then
     eval "$("$_helao_conda" shell.bash hook)"
     conda activate helao

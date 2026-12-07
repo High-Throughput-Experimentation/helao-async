@@ -42,10 +42,23 @@ if "%USE_PIXI%"=="0" if "%HAVE_WS%"=="1" (
 if "%USE_PIXI%"=="1" goto :pixi
 
 :conda
+set "MF_DIR=%USERPROFILE%\miniforge3"
 where conda >nul 2>&1
+if not ERRORLEVEL 1 goto :haveconda
+if exist "%MF_DIR%\condabin\conda.bat" goto :mfpath
+echo conda not found; installing miniforge to %MF_DIR% ...
+set "MF_EXE=%TEMP%\miniforge_%RANDOM%%RANDOM%.exe"
+powershell -ExecutionPolicy ByPass -c "Invoke-WebRequest -UseBasicParsing -OutFile '%MF_EXE%' https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Windows-x86_64.exe" && start /wait "" "%MF_EXE%" /InstallationType=JustMe /RegisterPython=0 /AddToPath=0 /S /D=%MF_DIR%
+del /q "%MF_EXE%" 2>nul
+if not exist "%MF_DIR%\condabin\conda.bat" (echo ERROR: miniforge install failed; install miniforge, or run setup_env --pixi ^<prefixes^> 1>&2 & exit /b 1)
+:mfpath
+set "PATH=%MF_DIR%\condabin;%PATH%"
+:haveconda
+rem --solver=rattler below needs this plugin in base; stock miniforge lacks it.
+conda list -n base -f conda-rattler-solver | findstr /b /c:"conda-rattler-solver " >nul
 if ERRORLEVEL 1 (
-    echo ERROR: conda not found; install miniforge, or run setup_env --pixi ^<prefixes^> 1>&2
-    exit /b 1
+    echo installing conda-rattler-solver into the conda base env ...
+    call conda install -n base -c conda-forge -y conda-rattler-solver || exit /b 1
 )
 conda env list | findstr /r /c:"^helao.*envs\\helao$" >nul
 if ERRORLEVEL 1 (

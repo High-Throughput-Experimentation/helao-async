@@ -300,19 +300,21 @@ def test_failed_pixi_install_stops_before_the_workspace(repo, tmp_path):
 CONDA_PREFIX = "/x/miniforge3/envs/helao"
 
 
-def _conda_install(tmp_path, has_env=True, set_exe=True):
+def _conda_install(tmp_path, has_env=True, set_exe=True, rattler=True, root=None):
     """Stub miniforge: conda.sh defines a logging conda(); a bin dir holds uv
     and python. Returns (log, env)."""
     log = tmp_path / "conda.log"
-    root = tmp_path / "mf"
+    root = root or tmp_path / "mf"
     prof = root / "etc" / "profile.d"
     prof.mkdir(parents=True)
     listing = "helao   /x/miniforge3/envs/helao" if has_env else "base   /x/miniforge3"
+    plugin = "conda-rattler-solver  26.11.0  pyh_0  conda-forge" if rattler else ""
     (prof / "conda.sh").write_text(
         "conda() {\n"
         f'  echo "conda $*" >> "{log}"\n'
         '  case "$1 $2" in\n'
         f'    "env list") echo "{listing}";;\n'
+        f'    "list -n") echo "# Name  Version"; echo "{plugin}";;\n'
         f'    "activate helao") export CONDA_DEFAULT_ENV=helao CONDA_PREFIX={CONDA_PREFIX};;\n'
         "  esac\n"
         "  return 0\n"
@@ -336,6 +338,7 @@ def test_setup_env_defaults_to_conda(repo, tmp_path):
     r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
     assert r.returncode == 0, r.stderr
     assert log.read_text().splitlines() == [
+        "conda list -n base -f conda-rattler-solver",
         "conda env list",
         "conda activate helao",
         f"uv pip install --python {CONDA_PREFIX}/bin/python -r {repo / 'requirements.txt'}",
@@ -353,7 +356,7 @@ def test_setup_env_creates_a_missing_conda_env(repo, tmp_path):
     r = _run([str(repo / "setup_env.sh")], env, repo)
     assert r.returncode == 0, r.stderr
     lines = log.read_text().splitlines()
-    assert lines[1] == (
+    assert lines[2] == (
         f"conda env create --solver=rattler -f {repo / 'helao_dev_linux-64.yml'} -n helao"
     )
     assert "helao_env setup --backend conda" in lines
@@ -364,7 +367,7 @@ def test_update_env_without_a_workspace_updates_conda(repo, tmp_path):
     r = _run([str(repo / "update_env.sh")], env, repo)
     assert r.returncode == 0, r.stderr
     lines = log.read_text().splitlines()
-    assert lines[1] == (
+    assert lines[2] == (
         f"conda env update --solver=rattler -n helao -f {repo / 'helao_dev_linux-64.yml'}"
     )
     assert "helao_env update --backend conda" in lines
@@ -442,13 +445,69 @@ def test_conda_setup_stops_when_helao_env_fails(repo, tmp_path):
     assert "complete" not in r.stdout
 
 
-def test_conda_setup_without_conda_names_both_ways_out(repo, tmp_path):
-    r = _run([str(repo / "setup_env.sh")], _env(tmp_path, []), repo)
+def test_failed_miniforge_install_names_both_ways_out(repo, tmp_path):
+    bindir = tmp_path / "bin"
+    _exe(bindir / "curl", "exit 6\n")
+    r = _run([str(repo / "setup_env.sh")], _env(tmp_path, [bindir]), repo)
     assert r.returncode == 1
     assert (
-        "ERROR: conda not found; install miniforge, or run setup_env --pixi <prefixes>"
-        in r.stderr
+        "ERROR: miniforge install failed; install miniforge, "
+        "or run setup_env --pixi <prefixes>"
+    ) in r.stderr
+
+
+def test_setup_env_installs_miniforge_when_conda_is_missing(repo, tmp_path):
+    """curl fetches an installer; the installer (-b -p DIR) lays down conda."""
+    home = tmp_path / "home"
+    mf = home / "miniforge3"
+    home.mkdir()
+    seed = tmp_path / "seed"
+    log, env = _conda_install(tmp_path, root=seed)
+    env["CONDA_EXE"] = ""
+    env["HOME"] = str(home)
+    bindir = tmp_path / "bin"
+    _exe(
+        bindir / "curl",
+        'echo "curl $*" >> "$CONDA_LOG"\n'
+        'while [ "$1" != -fsSLo ]; do shift; done\n'
+        f'printf \'%s\\n\' \'cp -r "{seed}" "$3"\' > "$2"\n',
     )
+    env["PATH"] = f"{bindir}:{env['PATH']}"
+    r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
+    assert r.returncode == 0, r.stderr
+    lines = log.read_text().splitlines()
+    assert "/releases/latest/download/Miniforge3-Linux-" in lines[0]
+    assert (mf / "bin" / "conda").exists()
+    assert "helao_env setup --backend conda demo1" in lines
+
+
+def test_setup_env_uses_miniforge_in_home_without_path(repo, tmp_path):
+    home = tmp_path / "home"
+    log, env = _conda_install(tmp_path, root=home / "miniforge3")
+    env["CONDA_EXE"] = ""
+    env["HOME"] = str(home)
+    r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
+    assert r.returncode == 0, r.stderr
+    assert "helao_env setup --backend conda demo1" in log.read_text().splitlines()
+
+
+def test_setup_env_installs_the_rattler_solver_when_missing(repo, tmp_path):
+    log, env = _conda_install(tmp_path, rattler=False)
+    r = _run([str(repo / "setup_env.sh")], env, repo)
+    assert r.returncode == 0, r.stderr
+    lines = log.read_text().splitlines()
+    assert lines[:3] == [
+        "conda list -n base -f conda-rattler-solver",
+        "conda install -n base -c conda-forge -y conda-rattler-solver",
+        "conda env list",
+    ]
+
+
+def test_setup_env_skips_the_rattler_solver_when_present(repo, tmp_path):
+    log, env = _conda_install(tmp_path)
+    r = _run([str(repo / "setup_env.sh")], env, repo)
+    assert r.returncode == 0, r.stderr
+    assert not any(l.startswith("conda install") for l in log.read_text().splitlines())
 
 
 def test_conda_found_on_path_without_conda_exe(repo, tmp_path):
@@ -482,6 +541,16 @@ def test_activate_finds_conda_via_conda_exe_only(repo, tmp_path):
     hidden = tmp_path / "miniforge" / "bin"
     env = _env(tmp_path, [tmp_path / "empty"])
     env["CONDA_EXE"] = str(_stub_conda(hidden))
+    r = _run([str(repo / "helao.sh"), "x"], env, repo)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "out.txt").read_text() == repr((["x"], None, "activate helao"))
+
+
+def test_activate_finds_conda_in_home_miniforge(repo, tmp_path):
+    """A setup_env-installed miniforge is not on PATH (no conda init)."""
+    home = tmp_path / "home"
+    _stub_conda(home / "miniforge3" / "bin")
+    env = _env(tmp_path, [tmp_path / "empty"], home=home)
     r = _run([str(repo / "helao.sh"), "x"], env, repo)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "out.txt").read_text() == repr((["x"], None, "activate helao"))

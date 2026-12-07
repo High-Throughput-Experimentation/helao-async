@@ -20,6 +20,8 @@ call "%_HELAO_HOOK%"
 del "%_HELAO_HOOK%" >nul 2>&1
 exit /b 0
 :conda
+where conda >nul 2>&1
+if ERRORLEVEL 1 if exist "%USERPROFILE%\miniforge3\condabin\conda.bat" set "PATH=%USERPROFILE%\miniforge3\condabin;%PATH%"
 conda env list 2>nul | findstr /r /c:"envs\\helao$" >nul
 if ERRORLEVEL 1 (
     echo ERROR: no helao environment; run setup_env.bat ^<config prefix^> ... 1>&2

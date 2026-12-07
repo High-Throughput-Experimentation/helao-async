@@ -62,12 +62,24 @@ if [ "$USE_PIXI" = 1 ]; then
     fi
 else
     CONDA_EXE=${CONDA_EXE:-$(command -v conda || true)}
+    MF_DIR="$HOME/miniforge3"
+    [ -z "$CONDA_EXE" ] && [ -x "$MF_DIR/bin/conda" ] && CONDA_EXE="$MF_DIR/bin/conda"
     if [ -z "$CONDA_EXE" ]; then
-        echo "ERROR: conda not found; install miniforge, or run setup_env --pixi <prefixes>" >&2
-        exit 1
+        echo "conda not found; installing miniforge to $MF_DIR ..."
+        MF_SH="$(mktemp -d)/miniforge.sh"
+        curl -fsSLo "$MF_SH" "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$(uname)-$(uname -m).sh" &&
+            bash "$MF_SH" -b -p "$MF_DIR"
+        rm -rf "$(dirname "$MF_SH")"
+        CONDA_EXE="$MF_DIR/bin/conda"
+        [ -x "$CONDA_EXE" ] || { echo "ERROR: miniforge install failed; install miniforge, or run setup_env --pixi <prefixes>" >&2; exit 1; }
     fi
     CONDA_DIR=$(dirname "$(dirname "$CONDA_EXE")")
     source "$CONDA_DIR/etc/profile.d/conda.sh" || exit 1
+    # --solver=rattler below needs this plugin in base; stock miniforge lacks it.
+    if ! conda list -n base -f conda-rattler-solver | grep -q '^conda-rattler-solver '; then
+        echo "installing conda-rattler-solver into the conda base env ..."
+        conda install -n base -c conda-forge -y conda-rattler-solver || exit 1
+    fi
     YML="$HA_DIR/helao_dev_linux-64.yml"
     if ! conda env list | grep -q "^helao.*envs/helao$"; then
         echo "'helao' conda environment was not found, creating it now..."

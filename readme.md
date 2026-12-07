@@ -5,7 +5,7 @@ HELAO-async is Caltech HTE group's instrument control software following [HELAO]
 ## Requirements
 
 - Windows is required for Gamry (comtypes) drivers. Galil (gclib) drivers run on Windows and Linux. (Tested with Windows 10 x64)
-- [miniforge](https://conda-forge.org/download/) (conda, the default backend), or [pixi](https://pixi.sh) for `setup_env --pixi` (setup_env installs pixi into ~/.pixi if missing). Python 3.14 either way.
+- git, plus [miniforge](https://conda-forge.org/download/) (conda, the default backend) or [pixi](https://pixi.sh) for `setup_env --pixi`. setup_env installs either one if missing (miniforge into ~/miniforge3, pixi into ~/.pixi), and adds the `conda-rattler-solver` plugin to conda base when absent. Python 3.14 either way.
 
 ## Installation
 
