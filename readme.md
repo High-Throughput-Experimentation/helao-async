@@ -5,7 +5,7 @@ HELAO-async is Caltech HTE group's instrument control software following [HELAO]
 ## Requirements
 
 - Windows is required for Gamry (comtypes) drivers. Galil (gclib) drivers run on Windows and Linux. (Tested with Windows 10 x64)
-- [pixi](https://pixi.sh) (setup_env installs it into ~/.pixi if missing); the env pins Python 3.14 (see pixi.toml).
+- [miniforge](https://conda-forge.org/download/) (conda, the default backend), or [pixi](https://pixi.sh) for `setup_env --pixi` (setup_env installs pixi into ~/.pixi if missing). Python 3.14 either way.
 
 ## Installation
 
@@ -24,13 +24,15 @@ From a terminal (Windows: cmd or PowerShell):
 
 `setup_env` also installs the public `hte` deployment into `helao/deploy/hte`; see [Deployments](#deployments).
 
-`setup_env` installs pixi if it is missing, creates the host workspace `.helao-env/` from the tracked `pixi.toml` and `pixi.lock` (base env, installed straight from the lock), then composes the station's server packages into it and runs `pixi install`. With no arguments that is the whole install: the base env. For a station, add its config prefixes (`setup_env.bat <prefix> ...` / `bash setup_env.sh <prefix> ...`) to also install the packages its servers need and record the prefixes for later `update_env` runs.
+`setup_env` builds the base env, then, for each config prefix you add (`setup_env.bat <prefix> ...` / `bash setup_env.sh <prefix> ...`), installs the packages that station's servers need and records the prefixes for later `update_env` runs. With no arguments it installs only the base env.
 
-To pick up changed env files later, run `update_env.bat` / `bash update_env.sh`. With no arguments it replays the recorded station prefixes. A host moving from the old conda env must run `setup_env <prefix> ...` once: the record is `<root>/STATES/setup_env_prefixes.json`, and only the `HELAO_STATION_PREFIXES` pointer to it lived in the conda env.
+By default the base env is the conda env `helao`, built from `helao_dev_<platform>.yml` plus `requirements.txt`. With `--pixi`, `setup_env` instead installs pixi if missing, creates the host workspace `.helao-env/` from the tracked `pixi.toml` and `pixi.lock`, composes the station packages into it, and runs `pixi install`. A host stays on pixi from then on. A plain `setup_env` there refuses; delete `.helao-env` to go back to conda.
 
-`pixi.lock` pins every base package for `linux-64` and `win-64` (CUDA hosts take theirs from the lock's own `linux-64-cuda` section, solved separately, so they can differ from `linux-64`); to move the pins, run `pixi update` in the repo root and commit the lock. A lock merge conflict is resolved by re-locking (`.gitattributes` marks it `merge=binary`).
+To pick up changed env files later, run `update_env.bat` / `bash update_env.sh`. It detects the backend: pixi if `.helao-env/pixi.toml` and `pixi.lock` exist, else conda. With no arguments it replays the recorded station prefixes. A host moving from conda to pixi runs `setup_env --pixi <prefix> ...` once.
 
-If the checkout is on a `noexec` mount, run `pixi config set --global detached-environments true` once before `setup_env`; pixi then keeps the env under `~/.cache` instead of `.helao-env/.pixi`.
+For pixi hosts: `pixi.lock` pins every base package for `linux-64` and `win-64` (CUDA hosts take theirs from the lock's own `linux-64-cuda` section, solved separately, so they can differ from `linux-64`); to move the pins, run `pixi update` in the repo root and commit the lock. A lock merge conflict is resolved by re-locking (`.gitattributes` marks it `merge=binary`). Conda pins live in `helao_pinned_<platform>.yml` / `requirements_pinned_<platform>.txt` and are refreshed with `python repin_envs.py`.
+
+If a pixi checkout is on a `noexec` mount, set `detached-environments = true` in the per-workspace `.helao-env/.pixi/config.toml` before `setup_env --pixi` (a global setting would move every other pixi workspace on the host); pixi then keeps the env under `~/.cache` instead of `.helao-env/.pixi`.
 
 Private deployments may ship their own env files and setup scripts; see each deployment's readme.
 
@@ -78,12 +80,15 @@ See the launch section of [CLAUDE.md](CLAUDE.md) for the flags, and for what hap
 | file name | file description |
 | --- | --- |
 | helao.bat / helao.sh | activate the `helao` env (`activate_helao.*`) and run `python launch.py` with args |
-| activate_helao.bat / activate_helao.sh | the one activation: `pixi shell-hook` on `.helao-env/`, or a conda `helao` env during the move |
+| activate_helao.bat / activate_helao.sh | the one activation: `pixi shell-hook` on `.helao-env/` when present, else `conda activate helao` |
 | launch.bat | windows: run `python launch.py` with args in the active env, no activation |
 | launch.py | main launcher script, requires config prefix or config path as first argument |
-| setup_env.bat / setup_env.sh | install pixi if missing, create `.helao-env/`, compose station packages, `pixi install` |
-| update_env.bat / update_env.sh | `setup_env` in update mode (replays recorded prefixes) |
-| pixi.toml / pixi.lock | base packages and their pins for linux-64 and win-64 |
+| setup_env.bat / setup_env.sh | conda env `helao` by default (create if missing, `uv` for `requirements.txt`, set `PYTHONPATH` and `HELAOLAUNCH`), or with `--pixi` install pixi, create `.helao-env/`, compose station packages, `pixi install` |
+| update_env.bat / update_env.sh | `setup_env` in update mode; backend detected; replays recorded prefixes |
+| helao_dev_*.yml / requirements.txt | conda backend: base packages (conda, then PyPI via uv) |
+| helao_pinned_*.yml / requirements_pinned_*.txt | conda backend: pins |
+| repin_envs.py | regenerate the pinned yml and requirements files from fresh solves |
+| pixi.toml / pixi.lock | pixi backend: base packages and their pins for linux-64 and win-64 |
 | update.bat / update.sh | **discards uncommitted changes to tracked files** in `helao-async` (`git reset --hard`), then pulls; `update.bat` resets and pulls every nested deployment repo; `update.sh` pulls them; `test` and `base` are tracked here and skipped; a deployment folder without `.git` is skipped with a message |
 | switch.bat / switch.sh | **force-deletes the local `unstable` and re-creates it from the remote first** (unpushed commits on it are lost), then switches `helao-async` and every nested deployment repo to a branch; nested repos fall back to their default branch, `helao-async` does not; `switch <deploy-folder> <branch>` switches one nested repo |
 | reset_unstable.bat | windows: re-create the local `unstable` from the remote; **discards uncommitted changes and unpushed `unstable` commits** |
