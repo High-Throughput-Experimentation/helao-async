@@ -618,14 +618,16 @@ def _write_states(states: Path, cfg) -> None:
 
 def record(configs, *, backend: str, runner=None) -> list[Path]:
     """Add ``configs`` to <root>/STATES/setup_env_prefixes.json; return every
-    states file (those already in HELAO_STATION_PREFIXES plus those written).
+    states file (those already in HELAO_STATION_PREFIXES that still exist, plus
+    those written). A missing inherited file names no prefixes, so it is dropped
+    rather than carried forward from a stale activation.
 
     conda keeps the pointer in the env's config vars, so it is set here;
     pixi's comes from the composed workspace's activation.
     """
     from helao.helpers.config_loader import read_config
 
-    files = set(_states_files(os.environ))
+    files = {p for p in _states_files(os.environ) if p.is_file()}
     wrote = False
     for cfg in configs:
         root = read_config(str(cfg)).get("root")

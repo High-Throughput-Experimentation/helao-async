@@ -103,6 +103,20 @@ def test_record_creates_states_and_returns_every_states_file(tmp_path, monkeypat
     assert files == sorted([other, mine])
 
 
+def test_record_drops_inherited_states_files_that_do_not_exist(tmp_path, monkeypatch):
+    """A stale HELAO_STATION_PREFIXES (e.g. an old workspace's activation, or a
+    Windows root recorded on Linux) must not be carried into the new pointer."""
+    root = tmp_path / "root"
+    cfg = tmp_path / "c.yml"
+    cfg.write_text(f"root: {root}\nservers: {{}}\n", encoding="utf-8")
+    kept = tmp_path / "kept.json"
+    kept.write_text("[]", encoding="utf-8")
+    gone = tmp_path / "gone" / "STATES" / he.STATES_FILE
+    monkeypatch.setenv(he.ENV_VAR, os.pathsep.join([str(gone), str(kept)]))
+    files = he.record([cfg], backend="pixi")
+    assert files == sorted([kept, root / "STATES" / he.STATES_FILE])
+
+
 def test_relative_root_resolves_against_repo_root(tmp_path, monkeypatch):
     monkeypatch.setattr(he, "REPO_ROOT", tmp_path)
     monkeypatch.delenv(he.ENV_VAR, raising=False)
