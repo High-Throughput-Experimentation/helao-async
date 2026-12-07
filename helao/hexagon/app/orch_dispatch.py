@@ -58,6 +58,7 @@ from helao.helpers.premodels import Action, Experiment
 from helao.helpers.time_utils import gen_uuid
 from helao.helpers.zdeque import zdeque
 from helao.hexagon.app import orch_unpack
+from helao.hexagon.domain.orchestration import StatusChanged
 from helao.hexagon.domain.dispatch_policy import (
     DispatchPolicy,
     DrainForStop,
@@ -170,11 +171,14 @@ class DispatchRunner:
                     != getattr(getattr(orch, "_hex_runtime", None), "estop_gen", 0)
                 ):
                     break
-                if orch.globalstatusmodel.orch_state == OrchStatus.idle:
+                # idle OR error: an errored action leaves orch_state at error
+                # with nothing active, and waiting for idle spun forever
+                if orch.globalstatusmodel.orch_state != OrchStatus.busy:
                     await orch.intend_none()
                     LOGGER.info("got stop")
                     orch.globalstatusmodel.loop_state = LoopStatus.stopped
                     break
+                await asyncio.sleep(0)  # orch_wait_for_all_actions may not yield
         elif isinstance(step, SkipClearActions):  # :826-831
             # clear action queue, forcing next experiment
             orch.action_dq.clear()
@@ -250,6 +254,50 @@ class DispatchRunner:
 
         A.init_act(time_offset=orch.ntp_offset)
 
+    def _purge_nonactive(self, action_uuid) -> None:
+        """Drop *action_uuid* from every finished/skipped bucket, global and
+        per endpoint (a no-op for an action never dispatched before)."""
+        gsm = self.orch.globalstatusmodel
+        getattr(self.orch, "retired_failed_uuids", set()).discard(action_uuid)
+        for bucket in gsm.nonactive_dict.values():
+            bucket.pop(action_uuid, None)
+        for asm in gsm.server_dict.values():
+            for ep in asm.endpoints.values():
+                for bucket in ep.nonactive_dict.values():
+                    bucket.pop(action_uuid, None)
+
+    async def _retire_failed(self, action_uuid) -> None:
+        """Retire a failed dispatch's uuid from the active dicts (to ``skipped``).
+
+        The action published ``active`` before its dispatch answered 500, and no
+        status will ever clear it, so the stop drain would wait on it forever.
+        Does what ``/clear_actives`` does for one uuid, then folds
+        ``StatusChanged`` so ``orch_state`` is idle before the drain re-checks
+        it (the ``HexHealthMonitor`` order). Caller holds ``aiolock``.
+        """
+        gsm = self.orch.globalstatusmodel
+        # An `active` push still in flight from the server must not re-register
+        # it (ingestion drops those); cleared when the uuid is re-dispatched.
+        retired = getattr(self.orch, "retired_failed_uuids", None)
+        if retired is None:
+            retired = self.orch.retired_failed_uuids = set()
+        retired.add(action_uuid)
+        act = gsm.active_dict.pop(action_uuid, None)
+        for asm in gsm.server_dict.values():
+            for ep in asm.endpoints.values():
+                ep_act = ep.active_dict.pop(action_uuid, None)
+                if ep_act is not None:
+                    act = act or ep_act
+                    ep.nonactive_dict.setdefault(HloStatus.skipped, {})[
+                        action_uuid
+                    ] = ep_act
+        if act is not None:
+            gsm.nonactive_dict.setdefault(HloStatus.skipped, {})[action_uuid] = act
+            LOGGER.info(f"retired {action_uuid} after failed dispatch")
+            await self.orch._hex_runtime.handle(
+                StatusChanged(any_active=bool(gsm.active_dict))
+            )
+
     async def _dispatch_action_locked(
         self, A
     ) -> tuple[Optional[ErrorCodes], Optional[dict]]:
@@ -285,6 +333,10 @@ class DispatchRunner:
                 LOGGER.info("orchestrator estopped, not dispatching action")
                 error_code = ErrorCodes.estop
 
+        # A re-dispatch (resume after a failed attempt) makes the old attempt's
+        # record obsolete: drop it so this response self-registers below.
+        self._purge_nonactive(A.action_uuid)
+
         # The dispatch itself runs WITHOUT the lock. It used to be inside it,
         # and since the POST is held for the whole action, /update_status --
         # which takes the same lock -- was starved for the action's duration:
@@ -298,7 +350,7 @@ class DispatchRunner:
                 )
             except Exception as e:
                 LOGGER.info(f"Error while dispatching action {A.action_name}: {e}")
-                error_code = ErrorCodes.http
+                error_code = ErrorCodes.unspecified  # outcome unknown
 
         async with orch.aiolock:
             for cond, stop_message in [
@@ -314,6 +366,11 @@ class DispatchRunner:
                 if cond:
                     orch.current_stop_message = stop_message
                     LOGGER.warning(stop_message)
+                    if error_code == ErrorCodes.http:
+                        # the server answered with a failure, so the action is
+                        # over; any other code leaves its outcome unknown and
+                        # the drain keeps waiting for its own status
+                        await self._retire_failed(A.action_uuid)
                     await orch.stop()
                     LOGGER.info(f"Re-queuing {A.action_name}")
                     orch.action_dq.insert(0, A)
@@ -469,6 +526,14 @@ class DispatchRunner:
         if rc is not None:
             return rc
 
+        await self._record_plan(
+            orch.active_experiment,
+            lambda: orch.write_exp_plan(orch.active_experiment, staged_acts),
+        )
+        # an E-STOP that landed during the plan write cleared the record
+        if orch.active_experiment is None:
+            self._log_step_abandoned("experiment")
+            return ErrorCodes.estop
         await self._upload_exp_meta_s3()
 
         rc = await self._verify_experiment_plate()
@@ -630,6 +695,19 @@ class DispatchRunner:
 
         return None, staged_acts
 
+    async def _record_plan(self, record, write) -> None:
+        """Write a plan sidecar and list it in ``aux_files``; never stop the run."""
+        try:
+            name = await write()
+        except Exception:
+            uid = getattr(record, "experiment_uuid", None) or getattr(
+                record, "sequence_uuid", None
+            )
+            LOGGER.error(f"could not write plan sidecar for {uid}", exc_info=True)
+            return
+        if name not in record.aux_files:
+            record.aux_files.append(name)
+
     async def _upload_exp_meta_s3(self) -> None:
         """Write the temporary experiment and upload its meta json to S3 (:729-746), verbatim."""
         orch = self.orch
@@ -643,7 +721,7 @@ class DispatchRunner:
                     f"uploading initial active experiment json to s3 ({meta_s3_key})"
                 )
                 await orch.hexagon_wiring.sync.to_s3(
-                    orch.exp_model.clean_dict(strip_private=True), meta_s3_key
+                    orch.exp_model.record_dict(strip_private=True), meta_s3_key
                 )
             except Exception as e:
                 LOGGER.error(
@@ -791,6 +869,12 @@ class DispatchRunner:
                             new_planned_experiments
                         )
 
+            await self._record_plan(
+                orch.active_sequence,
+                lambda: orch.write_seq_plan(orch.active_sequence),
+            )
+            if self._sequence_gone(activated):
+                return ErrorCodes.estop
             orch.seq_model = orch.active_sequence.get_seq()
             await orch.write_seq(orch.active_sequence)
             if self._sequence_gone(activated):
@@ -803,7 +887,7 @@ class DispatchRunner:
                         f"uploading initial active sequence json to s3 ({meta_s3_key})"
                     )
                     await orch.hexagon_wiring.sync.to_s3(
-                        orch.seq_model.clean_dict(strip_private=True), meta_s3_key
+                        orch.seq_model.record_dict(strip_private=True), meta_s3_key
                     )
                 except Exception as e:
                     LOGGER.error(

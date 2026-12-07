@@ -1501,7 +1501,8 @@ def test_store_kind_maps_the_library_kind_to_the_file_key():
 
     assert opx.store_kind("sequence") == "seq"
     assert opx.store_kind("experiment") == "exp"
-    assert set(ps.PARAM_KINDS) == {"seq", "exp"}
+    assert set(opx.STORE_KINDS.values()) <= set(ps.PARAM_KINDS)
+    assert "runner" in ps.PARAM_KINDS
 
 
 def test_store_kind_refuses_an_unknown_library_kind():
@@ -1866,3 +1867,15 @@ def test_dispatch_plan_reports_a_remote_backend_dispatcher_error():
         error, unsent = asyncio.run(opx.dispatch_plan(be, plan, mode))
         assert error and "check the orchestrator queue" in error
         assert [s.sequence_name for s in unsent] == ["A", "B"]
+
+
+@pytest.mark.parametrize("panel", ["_library_panel", "_spec_panel"])
+def test_param_forms_are_two_column_grids_with_an_index(panel):
+    # The Build and Specs forms share one layout: a two-column grid whose
+    # fields carry the faint `[n]` index column. The index column is the only
+    # thing that renders `_PARAM_INDEX_WIDTH`, so its absence means `index=`
+    # was not passed to `_param_field`.
+    rendered = str(getattr(opx, panel)().render())
+    assert "RadixThemesGrid" in rendered
+    assert 'columns:"2"' in rendered
+    assert opx._PARAM_INDEX_WIDTH in rendered

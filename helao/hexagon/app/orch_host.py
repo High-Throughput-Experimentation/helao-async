@@ -188,6 +188,9 @@ class OrchHost(ActionHost):
         self.globalstatusmodel = GlobalStatusModel(orchestrator=self.server)
         self.globalstatusmodel._sort_status()
         self.interrupt_q = asyncio.Queue()
+        #: Uuids whose dispatch answered a failure (see DispatchRunner);
+        #: late `active` pushes for them are dropped until re-dispatch.
+        self.retired_failed_uuids: set = set()
         self.incoming_status = asyncio.Queue()
         self.incoming = None
 
@@ -720,7 +723,7 @@ class OrchHost(ActionHost):
                     "param_value"
                 ]
             }
-            active.action.action_params.update(pdict)
+            active.set_output(**pdict)
             self.global_params.update(pdict)
             finished_action = await active.finish()
             return finished_action.as_dict()

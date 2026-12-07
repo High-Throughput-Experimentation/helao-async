@@ -51,6 +51,8 @@ An optional second UI stack, opt-in per config via a `reflex:` server key alongs
 
 `/group` shows the group's orchestrator as a live graph with experiment/action timelines and Start/Stop/E-stop, fed by the orchestrator's `/ws_orch` stream; a config with no orchestrator renders a note there.
 
+`/runners` lists and launches runner scripts from `helao/deploy/<deployment>/runners/`, where the deployment is the one holding the config; the contract, launcher and Stop semantics are in `helao/core/runners/runner.md`.
+
 Read `helao/ui/reflex/CLAUDE.md` before editing anything under `helao/ui/reflex/`. The bundle stamp, the mixin rule for panel state, the lazy-`add_page` trap, the WebGL context cap, and the paged-queue index rules live there, and each one fails silently.
 
 ### Colours
@@ -101,6 +103,7 @@ Server output is rooted at the YAML's `root:` key (e.g. `C:\INST_hlo`):
 - `STATES/` — pickled PID files and other runtime state.
 - `RUNS` — the single per-run output tree consumed by `NativeSyncer`. Manual/diagnostic runs go to `DIAG` instead, which is **never synced**: `move_dir` skips the syncer handoff for a manual record, so a DIAG run has no `.prg` and no upload. Records are written there once and never move; lifecycle state lives in the per-server journals. `RUNS_*` (e.g. `RUNS_SYNCED`) is legacy read-only vocabulary for existing archives; see `helao/core/models/run_dir.py`.
 - Record format (spec `docs/superpowers/specs/2026-10-23-json-storage-format-design.md`): records are `-act/-exp/-seq/-prc.json` (pretty) and data is `X.meta.json` + `X.jsonl`; an existing `.yml` record stays YAML; `.prg` stays YAML; S3 still gets `X.hlo.json`. Never glob `-act.yml`/`.hlo` directly — use `meta_glob`/`meta_kind`/`resolve_data_file`/`read_hlo`.
+- Sequence and experiment records do not carry `planned_*` or `dispatched_*_abbr` (spec `docs/superpowers/specs/2026-11-24-record-schema-slimming-design.md`): every writer goes through `HelaoDict.record_dict()`. They carry `experiment_list` / `action_list` (dispatched uuids) instead, and a write-once `<ts>-seq.plan.json` / `<ts>-exp.plan.json` beside the record (named in `aux_files`, shipped to `<kind>/{uuid}.plan.json`) holds the stripped plan.
 
 **What the syncer uploads to `raw_data/` is the record's own `files` list (`HelaoYml.upload_files`, minus nosync entries), not a directory glob.** The consequences that have bitten in production — transient staging files getting shipped, the `staging_path` length rule, and the once-unbounded push loop — are in `helao/hexagon/adapters/native/CLAUDE.md`.
 
@@ -108,12 +111,14 @@ Server output is rooted at the YAML's `root:` key (e.g. `C:\INST_hlo`):
 The orchestrator is the long-lived queue-and-dispatch service used in production. `helao/core/runners/` provides an alternative "micro-orchestrator" pattern (`micro_orch.py`) for callers that want a short-lived runner with no backend service. See `helao/core/runners/runner.md`.
 
 ## Conventions worth knowing
+- `action_params` holds inputs only; produced values go through `ActionSession.set_output` (`ActionModel.set_output` for a session-less `Action`), the only writer of `action_output` (enforced by `helao/core/tests/test_action_output_single_writer.py`). The finalizer warns on params written after executor start. `to_global_params` and `process_params` read `action_output` first, then `action_params`.
 - Drivers must implement the `HelaoDriver` ABC (`connect`/`get_status`/`stop`/`reset`/`disconnect`) and return `DriverResponse` objects; pollers extend `DriverPoller` with `get_data`. No device I/O in `__init__`; set `connect_on_startup = True` to have the host connect at startup (after `_base_hook`, before the poller).
 - Action server modules expose a `makeApp(server_key) -> HelaoFastAPI` factory; Bokeh modules expose `makeBokehApp(...)`. The launchers find these by import path, so module/file names under `servers/*/` must match the `fast:` / `bokeh:` value in the config.
 - Configs may be `.yml` (loaded via `yml_load`) or `.py` (which must define a top-level `config` dict). `read_config` accepts either a full path or a bare prefix and globs `helao/deploy/*/configs/<prefix>.*`.
 - The `dummy: true` / `simulation: true` keys at the top of a config govern banner color and whether simulated drivers are used.
 - Logging: do not instantiate loggers directly; use `helao.helpers.helao_logging.make_logger(__file__)` (or the already-initialized `logging.LOGGER`) so per-server log routing and email alerts work.
 - Vendor-SDK drivers: Gamry (`comtypes`) here and Ocean Insight (`oceandirect`) in a private deployment are Windows-only. Galil (`gclib`) runs on Windows and Linux; its servers take `gclib_api` (`"1"` default: wrapper 1.0 `gclib.py()`; `"2"`: wrapper 2.x `gclib.Controller`), which must match the wrapper installed in the env. Most other code, and the `test` deployment's simulators, run on Linux. All three import their vendor package inside `connect()` (Galil: inside the channel's `open()`, which `connect()` calls), not at module scope, so the modules and their tests still import on Linux; `run_tests.py` then reports a missing package as `ENV` rather than `FAIL`.
+- Output catalog: a folder under `helao/deploy/*/servers/`, `scripts/` or `processors/` that writes or publishes data documents every field in its `README.md` under `## Outputs` (type, structure, unit, meaning, `file:line`). Changing a written field means updating that table. `helao/helpers/readme_outputs.py` plus each deployment's `tests/test_readme_outputs.py` check the section exists.
 
 ### BioLogic potentiostats: three backends
 

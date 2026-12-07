@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import time
 import zipfile
 from collections.abc import Callable
 from copy import deepcopy
@@ -44,15 +45,19 @@ from helao.core.hooks.config import find_orchestrator_entry, prefinish_config
 from helao.core.hooks.loader import load_hook_set
 from helao.core.hooks.prefinish import run_prefinish
 from helao.core.models.action_start_condition import ActionStartCondition
+from helao.core.models.group_snapshot import ERROR_STATUSES
 from helao.core.models.experiment import ExperimentModel, ShortExperimentModel
 from helao.core.models.hlostatus import HloStatus, is_terminal
+from helao.core.models.plan import experiment_plan, plan_name, sequence_plan
 from helao.core.models.run_dir import diag_root, run_root
 from helao.core.models.server import ActionServerModel
 from helao.core.rpc import RPCClient, RPCDispatcher, RPCError, derive_rpc_port
 from helao.helpers import helao_logging as logging
 from helao.helpers.artifact_hash import log_artifact_hashes
 from helao.helpers.file_utils import replace_when_free, staging_path
+from helao.helpers.global_exports import resolve_global_exports
 from helao.helpers.meta_io import dumps_meta, meta_glob, resolve_meta_path
+from helao.helpers.plan_io import write_plan_once
 from helao.helpers.premodels import Action, Experiment, Sequence
 from helao.helpers.server_keys import get_sync_server_cfg
 from helao.helpers.time_utils import gen_uuid, set_time
@@ -75,6 +80,25 @@ def _is_terminal(action_status: Optional[list[Any]]) -> bool:
     if not action_status:
         return False
     return HloStatus.active not in action_status and "active" not in action_status
+
+
+#: Undrained events kept at most; the feed drains every 100 ms.
+EVENTS_MAX = 500
+
+
+def _finish_status(statuses) -> str:
+    """The status a finish event reports: an error status wins, else ``finished``."""
+    names = {str(getattr(s, "value", s)) for s in statuses or []}
+    errors = sorted(names & ERROR_STATUSES)
+    return errors[0] if errors else "finished"
+
+
+class RunnerStopped(BaseException):
+    """Raised by :meth:`MicroOrch.dispatch_action` after :meth:`MicroOrch.request_stop`.
+
+    A ``BaseException`` on purpose: a runner's own ``except Exception`` retry
+    loop must not swallow a stop and dispatch again.
+    """
 
 
 # (server_name, action_name, nonblocking) — what start-condition checks need.
@@ -113,6 +137,7 @@ class MicroOrch:
         loader_factory: Optional[Callable[[str], Any]] = None,
         prefinish_experiment_hooks: Optional[dict] = None,
         prefinish_sequence_hooks: Optional[dict] = None,
+        group_urls: Optional[list[str]] = None,
     ) -> None:
         """Initialize the micro-orchestrator and register the status handler.
 
@@ -130,6 +155,9 @@ class MicroOrch:
             prefinish_sequence_hooks: Override the world config's
                 orchestrator entry for experiment/sequence pre-finish hooks;
                 same shape as the config key.
+            group_urls: Reflex backend URLs to push /group frames to;
+                ``None`` derives them from ``world_cfg`` reflex entries,
+                ``[]`` disables the feed.
         """
         self.server_key = server_key
         self.host = host
@@ -149,6 +177,9 @@ class MicroOrch:
         self._pending_meta: dict[UUID, _PendingMeta] = {}
         self._latest: dict[UUID, dict] = {}
         self._subscribed: set = set()
+        # every server an attach was tried on: a call that timed out here may
+        # still have registered us there, so stop() detaches all of these
+        self._attach_tried: set = set()
         # Single condition variable: anyone waiting on a start condition
         # gets a notify_all() whenever an action terminates.
         self._cond = asyncio.Condition()
@@ -182,6 +213,28 @@ class MicroOrch:
         self.experiment_hooks: HookSet = HookSet.empty()
         self.sequence_hooks: HookSet = HookSet.empty()
 
+        # /group runner feed (spec 2026-11-16-microorch-group-feed).
+        self.instance = str(gen_uuid())
+        self.group_urls = group_urls
+        self.active_sequence: Optional[Sequence] = None
+        self.last_sequence: Optional[Sequence] = None
+        self.active_experiment: Optional[Experiment] = None
+        self.last_experiment: Optional[Experiment] = None
+        self.finished_experiments: list[Experiment] = []
+        self.queued_experiments: list = []
+        self.planned_actions: list[Action] = []
+        self.server_estop: dict[str, bool] = {}
+        self.finish_errors: dict[str, str] = {}
+        self.stop_requested = False
+        self._stop_event = asyncio.Event()
+        # ponytail: unbounded per action; a runner is short-lived. Prune by age if one runs for days.
+        self.t_dispatch: dict[UUID, float] = {}
+        self.t_finish: dict[UUID, float] = {}
+        self._events: list[dict] = []
+        self._feed = None
+        self._feed_task: Optional[asyncio.Task] = None
+        self.dispatcher.register("get_object", self.get_object)
+
     # ------------------------------------------------------------------
     # lifecycle
     # ------------------------------------------------------------------
@@ -199,6 +252,12 @@ class MicroOrch:
             "prefinish_sequence_hooks", "sequence"
         )
         await self.dispatcher.serve(self.host, derive_rpc_port(self.port))
+        urls = self.feed_urls()
+        if urls and self._feed_task is None:
+            from helao.core.runners.runner_feed import RunnerGraphFeed
+
+            self._feed = RunnerGraphFeed(self, urls)
+            self._feed_task = asyncio.create_task(self._feed.run())
 
     def _load_prefinish(self, key: str, level: str) -> HookSet:
         override = self._prefinish_overrides[key]
@@ -214,15 +273,35 @@ class MicroOrch:
         )
 
     async def stop(self) -> None:
-        """Close the dispatcher and every cached RPC client.
+        """Detach from every server, then close the dispatcher and RPC clients.
 
-        Errors raised while closing individual clients are logged and
-        suppressed so all clients get a chance to close.
+        Detaching matters: a server keeps pushing status to a subscriber it was
+        never told left, and its push loop is serial, so one dead subscriber
+        (5 retries x 30 s) holds every later runner's status behind it.
+        Each detach is bounded by ``default_timeout``. Errors raised while
+        detaching or closing individual clients are logged and suppressed so
+        all of them get a chance.
         """
+        if self._feed_task is not None:
+            self._feed_task.cancel()
+            try:
+                await self._feed_task
+            except asyncio.CancelledError:
+                pass
+            self._feed_task = None
+        if self._feed is not None:
+            await self._feed.close()
+            self._feed = None
+        for server_name in list(self._attach_tried):
+            try:
+                await self.detach_from(server_name)
+            except Exception:
+                LOGGER.exception(f"detach_client from {server_name!r} failed")
         await self.dispatcher.close()
         clients = list(self._clients.values())
         self._clients.clear()
         self._subscribed.clear()
+        self._attach_tried.clear()
         for client in clients:
             try:
                 await client.close()
@@ -283,6 +362,7 @@ class MicroOrch:
         if server_name in self._subscribed:
             return True
         client = self._client_for(server_name)
+        self._attach_tried.add(server_name)
         try:
             await client.call(
                 "attach_client",
@@ -306,7 +386,7 @@ class MicroOrch:
         Args:
             server_name: Target action server name.
         """
-        if server_name not in self._subscribed:
+        if server_name not in self._attach_tried:
             return
         client = self._client_for(server_name)
         try:
@@ -319,6 +399,7 @@ class MicroOrch:
             )
         finally:
             self._subscribed.discard(server_name)
+            self._attach_tried.discard(server_name)
 
     # ------------------------------------------------------------------
     # update_status handler (registered on the dispatcher)
@@ -347,6 +428,9 @@ class MicroOrch:
         if actionservermodel is None:
             return False
         async with self._cond:
+            server = actionservermodel.action_server.server_name
+            if server:
+                self.server_estop[server] = bool(actionservermodel.estop)
             for endpoint in actionservermodel.endpoints.values():
                 for uuid, act in endpoint.active_dict.items():
                     self._latest[uuid] = act.as_dict()
@@ -363,10 +447,133 @@ class MicroOrch:
 
         Caller must already hold ``self._cond``'s lock.
         """
-        self._pending_meta.pop(action_uuid, None)
+        meta = self._pending_meta.pop(action_uuid, None)
+        if meta is not None:
+            # first retirement only: update_status re-reports finished actions
+            status = _finish_status(dump.get("action_status"))
+            self.finish_errors[meta[0]] = status
+            self._emit("finish", meta[0], meta[1], action_uuid, status)
         fut = self._pending.pop(action_uuid, None)
         if fut is not None and not fut.done():
             fut.set_result(dump)
+
+    # ------------------------------------------------------------------
+    # /group feed support
+    # ------------------------------------------------------------------
+
+    def _emit(self, kind: str, server: str, name: str, uuid: UUID, status: str) -> None:
+        now = time.time()
+        (self.t_dispatch if kind == "dispatch" else self.t_finish)[uuid] = now
+        self._events.append(
+            {
+                "kind": kind,
+                "server": server,
+                "action_uuid": str(uuid),
+                "action_name": name,
+                "status": status,
+                "t": now,
+            }
+        )
+        del self._events[:-EVENTS_MAX]
+
+    def request_stop(self) -> None:
+        """Dispatch nothing more; actions already dispatched are still awaited.
+
+        Exception: a server that never answered attach is treated as down, so
+        a pending attach, or a dispatch to such a server, is abandoned (see
+        :meth:`_unless_stopped`). A dispatch to a subscribed server is always
+        awaited: many endpoints run the whole action inside the handler, so
+        an unanswered dispatch there means the action is running.
+        """
+        self.stop_requested = True
+        self._stop_event.set()
+
+    async def _unless_stopped(self, coro):
+        """Await ``coro``; abandon it and raise RunnerStopped if a stop comes first.
+
+        Only for calls with no hardware effect, or to a server that never
+        answered attach (down): against a down server they would otherwise
+        hold a stop for the whole RPC timeout. Never for a dispatch to a
+        subscribed server (see :meth:`request_stop`).
+        """
+        task = asyncio.ensure_future(coro)
+        stop = asyncio.ensure_future(self._stop_event.wait())
+        try:
+            await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop.cancel()
+            if not task.done():
+                task.cancel()  # stop, or the outer task was cancelled: no orphan
+        if task.done():
+            return task.result()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise RunnerStopped("stop requested before the server answered")
+
+    def drain_events(self) -> list[dict]:
+        """Events since the last drain, oldest first."""
+        out, self._events = self._events, []
+        return out
+
+    def active_actions(self) -> dict:
+        """``{uuid: (server, action_name, nonblocking)}`` of in-flight actions."""
+        return dict(self._pending_meta)
+
+    def subscribed(self) -> set:
+        """Servers this runner has attached to."""
+        return set(self._subscribed)
+
+    def feed_urls(self) -> list[str]:
+        """Reflex backends to push frames to (``group_urls`` wins when set)."""
+        if self.group_urls is not None:
+            return list(self.group_urls)
+        servers = self.world_cfg.get("servers") or {}
+        return [
+            f"http://{c['host']}:{int(c['port']) + 1}"
+            for c in servers.values()
+            if isinstance(c, dict) and c.get("reflex")
+        ]
+
+    def feed_config(self) -> dict:
+        """This runner's settings, shown when its /group node is clicked."""
+        return {
+            "server_key": self.server_key,
+            "host": self.host,
+            "port": self.port,
+            "rpc_port": derive_rpc_port(self.port),
+            "default_timeout": self.default_timeout,
+            "finished_timeout": self.finished_timeout,
+            "poll_interval": self.poll_interval,
+            "group_urls": self.feed_urls(),
+            "prefinish_experiment_hooks": sorted(self.experiment_hooks.hooks),
+            "prefinish_sequence_hooks": sorted(self.sequence_hooks.hooks),
+            "world_servers": sorted((self.world_cfg.get("servers") or {}).keys()),
+        }
+
+    def get_object(self, kind: str, uuid: str) -> Optional[dict]:
+        """RPC ``get_object``: a sequence, experiment or action this runner holds."""
+        if kind == "sequence":
+            cands = [self.active_sequence, self.last_sequence]
+            for s in cands:
+                if s is not None and str(s.sequence_uuid) == uuid:
+                    return s.as_dict()
+        elif kind == "experiment":
+            cands = [
+                self.active_experiment,
+                self.last_experiment,
+                *reversed(self.finished_experiments),
+            ]
+            for e in cands:
+                if e is not None and str(e.experiment_uuid) == uuid:
+                    return e.as_dict()
+        elif kind == "action":
+            for k, dump in self._latest.items():
+                if str(k) == uuid:
+                    return dump
+            for a in self.planned_actions:
+                if str(a.action_uuid) == uuid:
+                    return a.as_dict()
+        return None
 
     # ------------------------------------------------------------------
     # start-condition gating (mirrors Orch.loop_task_dispatch_action)
@@ -464,7 +671,13 @@ class MicroOrch:
                 after initialization.
             Exception: Any exception raised by the underlying RPC call is
                 re-raised after cleaning up the pending future.
+            RunnerStopped: A stop was requested before the call, during the
+                attach, or during a dispatch to a server that never answered
+                attach or pushed status (treated as down; see
+                :meth:`request_stop`).
         """
+        if self.stop_requested:
+            raise RunnerStopped("stop requested")
         action.init_act()
         server_name = action.action_server.server_name
         action_name = action.action_name
@@ -473,7 +686,7 @@ class MicroOrch:
         assert action_name is not None, "action.action_name must be set"
         assert action_uuid is not None, "init_act must have assigned action_uuid"
 
-        await self.attach_to(server_name)
+        await self._unless_stopped(self.attach_to(server_name))
 
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
@@ -485,6 +698,7 @@ class MicroOrch:
                 bool(action.nonblocking),
             )
             self.last_action_uuid = action_uuid
+            self._emit("dispatch", server_name, action_name, action_uuid, "active")
 
         client = self._client_for(server_name)
         rpc_args: dict[str, Any] = dict(params or {})
@@ -493,13 +707,28 @@ class MicroOrch:
         try:
             # `args=` (not `**rpc_args`) so an action param named `timeout`
             # cannot collide with call()'s own `timeout` kwarg.
-            result = await client.call(method, timeout=timeout, args=rpc_args)
-        except Exception:
+            call = client.call(method, timeout=timeout, args=rpc_args)
+            # alive = answered attach, or has pushed status to us (an attach
+            # that timed out client-side but registered server-side)
+            if server_name in self._subscribed or server_name in self.server_estop:
+                result = await call  # alive: the action may be running inline
+            else:  # never answered: treat as down, Stop may abandon
+                result = await self._unless_stopped(call)
+        except (Exception, RunnerStopped) as exc:
+            status = "aborted" if isinstance(exc, RunnerStopped) else "errored"
+            if status == "aborted":
+                LOGGER.warning(
+                    f"stop: abandoned unanswered dispatch {method} ({action_uuid}); "
+                    "server never answered attach, the action may still be running"
+                )
             async with self._cond:
                 self._pending_meta.pop(action_uuid, None)
                 pending = self._pending.pop(action_uuid, None)
                 if pending is not None and not pending.done():
                     pending.cancel()
+                if status == "errored":
+                    self.finish_errors[server_name] = "errored"
+                self._emit("finish", server_name, action_name, action_uuid, status)
                 self._cond.notify_all()
             raise
 
@@ -657,6 +886,8 @@ class MicroOrch:
         Returns:
             A list of action dumps, one per dispatched action, in order.
         """
+        if self.stop_requested:
+            raise RunnerStopped("stop requested")
         if experiment is None:
             experiment = Experiment()
 
@@ -698,14 +929,70 @@ class MicroOrch:
 
         for i, act in enumerate(actions):
             self._stage_action(act, order=i)
+        await self._write_plan(
+            experiment,
+            lambda: experiment_plan(experiment.experiment_uuid, actions),
+            "exp",
+        )
+        self.active_experiment = experiment
+        self.planned_actions = list(actions)
+        try:
+            return await self._dispatch_experiment_actions(
+                experiment, actions, await_completion, dispatch_timeout, wait_timeout
+            )
+        finally:
+            self.last_experiment = experiment
+            self.active_experiment = None
+            self.finished_experiments.append(experiment)
 
+    async def _dispatch_experiment_actions(
+        self,
+        experiment: Experiment,
+        actions: list[Action],
+        await_completion: bool,
+        dispatch_timeout: float,
+        wait_timeout: Optional[float],
+    ) -> Any:
+        """Dispatch staged actions, wait, finish: the tail of :meth:`run_experiment`."""
         results: list[dict] = []
-        for act in actions:
-            self._apply_from_global(act)
-            await self._wait_for_start_condition(act)
-            result = await self.dispatch_action(act, timeout=dispatch_timeout)
-            results.append(result)
-            self._capture_to_global(result, act.to_global_params)
+        dispatched: list[Action] = []
+        try:
+            for act in actions:
+                self._apply_from_global(act)
+                await self._wait_for_start_condition(act)
+                result = await self.dispatch_action(act, timeout=dispatch_timeout)
+                results.append(result)
+                dispatched.append(act)
+                self._capture_to_global(result, act.to_global_params)
+        except RunnerStopped:
+            for act, immediate in zip(dispatched, results):
+                status = (
+                    immediate.get("action_status")
+                    if isinstance(immediate, dict)
+                    else None
+                )
+                dump = immediate
+                if not _is_terminal(status) and not act.nonblocking:
+                    dump = await self.wait_for_action(
+                        act.action_uuid, timeout=wait_timeout
+                    )
+                if isinstance(dump, dict):
+                    try:
+                        experiment.dispatched_actions.append(
+                            Action.model_validate(dump)
+                        )
+                    except Exception:
+                        LOGGER.exception("could not rebuild Action from terminal dump")
+            yml_path = await self._finish_experiment(
+                experiment, status=HloStatus.aborted
+            )
+            self._track_run(
+                "experiment",
+                experiment.experiment_uuid,
+                experiment.experiment_name,
+                yml_path,
+            )
+            raise
 
         if not await_completion:
             return results
@@ -776,10 +1063,41 @@ class MicroOrch:
 
         sequence.init_seq(time_offset=0)
 
-        planned = seq_func(**supplied)
+        planned = list(seq_func(**supplied))  # a generator must not be spent twice
+        await self._write_plan(
+            sequence, lambda: sequence_plan(sequence.sequence_uuid, planned), "seq"
+        )
+        self.active_sequence = sequence
+        self.finished_experiments = []
+        self.queued_experiments = list(planned)
+        try:
+            return await self._run_planned(
+                sequence,
+                planned,
+                experiment_lib,
+                await_completion,
+                dispatch_timeout,
+                wait_timeout,
+            )
+        finally:
+            self.last_sequence = sequence
+            self.active_sequence = None
+            self.queued_experiments = []
 
+    async def _run_planned(
+        self,
+        sequence: Sequence,
+        planned: list,
+        experiment_lib: dict,
+        await_completion: bool,
+        dispatch_timeout: float,
+        wait_timeout: Optional[float],
+    ) -> Any:
+        """Run each planned experiment, then finish the sequence: the tail of :meth:`run_sequence`."""
         raw_results: list[Any] = []
         for plan in planned:
+            if self.queued_experiments:
+                self.queued_experiments.pop(0)
             exp_func = experiment_lib.get(plan.experiment_name)
             if exp_func is None:
                 raise KeyError(
@@ -799,15 +1117,36 @@ class MicroOrch:
                     else:
                         exp.experiment_params[v] = val
 
-            exp_result = await self.run_experiment(
-                exp_func,
-                experiment=exp,
-                await_completion=await_completion,
-                dispatch_timeout=dispatch_timeout,
-                wait_timeout=wait_timeout,
-                _sequence=sequence,
-                **(exp.experiment_params),
-            )
+            prev = self.last_experiment
+            try:
+                exp_result = await self.run_experiment(
+                    exp_func,
+                    experiment=exp,
+                    await_completion=await_completion,
+                    dispatch_timeout=dispatch_timeout,
+                    wait_timeout=wait_timeout,
+                    _sequence=sequence,
+                    **(exp.experiment_params),
+                )
+            except RunnerStopped:
+                # last_experiment: run_experiment may have adopted a copy of exp
+                last = self.last_experiment
+                if (
+                    last is not prev
+                    and last is not None
+                    and last.sequence_uuid == sequence.sequence_uuid
+                ):
+                    sequence.dispatched_experiments.append(last.get_exp())
+                yml_path = await self._finish_sequence(
+                    sequence, status=HloStatus.aborted
+                )
+                self._track_run(
+                    "sequence",
+                    sequence.sequence_uuid,
+                    sequence.sequence_name,
+                    yml_path,
+                )
+                raise
             if await_completion:
                 # exp_result is a HelaoExperiment whose .json is the persisted
                 # ExperimentModel dict (already carrying aggregated
@@ -911,28 +1250,23 @@ class MicroOrch:
         """Pull keys named in ``to_global_params`` out of *result* into ``self.global_params``."""
         if not isinstance(result, dict) or not to_global_params:
             return
-        action_params = result.get("action_params") or {}
-        action_output = result.get("action_output") or {}
-        if isinstance(to_global_params, list):
-            for k in to_global_params:
-                if k in action_params:
-                    self.global_params[k] = action_params[k]
-                elif k in action_output:
-                    self.global_params[k] = action_output[k]
-        elif isinstance(to_global_params, dict):
-            for k1, k2 in to_global_params.items():
-                if k1 in action_params:
-                    self.global_params[k2] = action_params[k1]
-                elif k1 in action_output:
-                    self.global_params[k2] = action_output[k1]
+        self.global_params.update(
+            resolve_global_exports(
+                to_global_params,
+                result.get("action_params") or {},
+                result.get("action_output") or {},
+            )
+        )
 
     # ------------------------------------------------------------------
     # artifact persistence (mirrors Base.write_exp / write_seq)
     # ------------------------------------------------------------------
 
-    async def _finish_experiment(self, experiment: Experiment) -> str:
+    async def _finish_experiment(
+        self, experiment: Experiment, status: HloStatus = HloStatus.finished
+    ) -> str:
         """Mark finished, run pre-finish hooks, write the yml, hand it to SYNC."""
-        experiment.reset_experiment_status(HloStatus.finished)
+        experiment.reset_experiment_status(status)
         experiment.experiment_finished_timestamp = set_time(offset=0)
         manual = bool(experiment.manual_action)
         await run_prefinish(
@@ -948,9 +1282,11 @@ class MicroOrch:
         await self._notify_sync(yml_path, manual)
         return yml_path
 
-    async def _finish_sequence(self, sequence: Sequence) -> str:
+    async def _finish_sequence(
+        self, sequence: Sequence, status: HloStatus = HloStatus.finished
+    ) -> str:
         """Sequence twin of :meth:`_finish_experiment`."""
-        sequence.reset_sequence_status(HloStatus.finished)
+        sequence.reset_sequence_status(status)
         sequence.sequence_finished_timestamp = set_time(offset=0)
         manual = bool(sequence.manual_action)
         await run_prefinish(
@@ -1020,15 +1356,45 @@ class MicroOrch:
             await f.write(output_str)
         await replace_when_free(tmp_file, output_file)
 
+    def _record_file(self, record, kind: str) -> str:
+        """``<record_root>/<record dir>/<ts>-<kind>.json`` (DIAG for a manual record)."""
+        root = self._record_root(manual=bool(record.manual_action))
+        if kind == "seq":
+            rel, stamp = record.get_sequence_dir(), record.sequence_timestamp
+        else:
+            rel, stamp = record.get_experiment_dir(), record.experiment_timestamp
+        return os.path.join(
+            root, rel, f"{stamp.strftime('%y%m%d.%H%M%S%f')}-{kind}.json"
+        )
+
+    async def _write_plan(self, record, make_payload: Callable[[], dict], kind: str):
+        """Write-once plan sidecar beside the record, listed in ``aux_files``.
+
+        A failure is logged, never fatal: the plan is an aid, the run goes on.
+        """
+        owner = getattr(record, f"{'sequence' if kind == 'seq' else 'experiment'}_uuid")
+        target = "<unresolved>"
+        try:
+            record_file = self._record_file(record, kind)
+            target = os.path.join(os.path.dirname(record_file), plan_name(record_file))
+            await write_plan_once(
+                target,
+                make_payload(),
+                self._write_meta_atomic,
+                kind=f"{kind}_plan",
+                owner_uuid=owner,
+            )
+        except Exception:
+            LOGGER.error(f"could not write plan sidecar {target}", exc_info=True)
+            return
+        name = os.path.basename(target)
+        if name not in record.aux_files:
+            record.aux_files.append(name)
+
     async def _write_exp(self, experiment: Experiment) -> str:
         """Write ``<record_root>/<exp_dir>/<ts>-exp.json`` (or an in-flight ``.yml``); return its path."""
-        exp_dict = experiment.get_exp().clean_dict()
-        root = self._record_root(manual=bool(experiment.manual_action))
-        output_path = os.path.join(root, experiment.get_experiment_dir())
-        output_file = os.path.join(
-            output_path,
-            f"{experiment.experiment_timestamp.strftime('%y%m%d.%H%M%S%f')}-exp.json",
-        )
+        exp_dict = experiment.get_exp().record_dict()
+        output_file = self._record_file(experiment, "exp")
         output_dict = {"file_type": "experiment"}
         output_dict.update(exp_dict)
         # clean_dict drops empty dicts, but the localfs loader indexes
@@ -1048,13 +1414,8 @@ class MicroOrch:
 
     async def _write_seq(self, sequence: Sequence) -> str:
         """Write ``<record_root>/<seq_dir>/<ts>-seq.json`` (or an in-flight ``.yml``); return its path."""
-        seq_dict = sequence.get_seq().clean_dict()
-        root = self._record_root(manual=bool(sequence.manual_action))
-        output_path = os.path.join(root, sequence.get_sequence_dir())
-        output_file = os.path.join(
-            output_path,
-            f"{sequence.sequence_timestamp.strftime('%y%m%d.%H%M%S%f')}-seq.json",
-        )
+        seq_dict = sequence.get_seq().record_dict()
+        output_file = self._record_file(sequence, "seq")
         output_dict = {"file_type": "sequence"}
         output_dict.update(seq_dict)
         # See _write_exp: keep an empty sequence_params for strict read-back.

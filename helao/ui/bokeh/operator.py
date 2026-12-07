@@ -1452,8 +1452,7 @@ class BokehOperator:
             )
         )
 
-    @staticmethod
-    def _pair_param_cells(blocks: list) -> list:
+    def _pair_param_cells(self, blocks: list) -> list:
         """Group consecutive parameter cells into two-column rows.
 
         Only blocks carrying :data:`PARAM_CELL_NAME` are paired; anything else
@@ -1464,7 +1463,8 @@ class BokehOperator:
 
         A cell left over at the end of a run is paired with a spacer instead of
         being widened, so the last input in an odd-length form has the same
-        width as every other one.
+        width as every other one. The spacer takes the cell's tint and flex
+        rules, so the empty half reads as part of the field, not a white gap.
 
         Args:
             blocks: The dynamic-parameter section of a param layout, in order.
@@ -1473,10 +1473,22 @@ class BokehOperator:
             list: The same blocks, with parameter cells wrapped in two-up rows.
         """
 
+        def _filler():
+            return Spacer(
+                sizing_mode="stretch_width",
+                styles={"background-color": self.color_sq_param_inputs},
+                stylesheets=[
+                    InlineStyleSheet(
+                        css=":host { flex: 1 1 0% !important;"
+                        " align-self: stretch !important; }"
+                    )
+                ],
+            )
+
         def _pair(first, second):
             return row(
                 first,
-                second if second is not None else Spacer(sizing_mode="stretch_width"),
+                second if second is not None else _filler(),
                 spacing=0,
                 sizing_mode="stretch_width",
                 # The cells inside carry no horizontal margin of their own, so

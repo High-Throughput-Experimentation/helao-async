@@ -119,8 +119,10 @@ SHUTDOWN_POST_ORDER = ["orchestrator", "action"]
 # is doing. A child writing to a full pipe blocks inside write(); for a helao
 # server that means its asyncio loop stops serving HTTP, status websockets and
 # driver polling *while the process stays alive and its PID stays valid*, so
-# neither Pidd._pid_is_server nor server_is_idle would notice. Only the display
-# is gated -- drained lines go to an in-memory buffer and are flushed on resume.
+# neither Pidd._pid_is_server nor server_is_idle would notice. Readers only read
+# and enqueue into a bounded buffer (oldest lines dropped and counted); a single
+# writer thread is the only code that ever blocks on the terminal, and it holds
+# output while the display is gated (menu isolation) until resume.
 
 # Launcher-side buffer holding output produced while the display is suppressed.
 CONSOLE_BUFFER_MAX_BYTES = 1024 * 1024
@@ -187,9 +189,13 @@ class ConsoleMux:
         self._display = threading.Event()
         self._display.set()
         self._lock = threading.Lock()
+        self._cv = threading.Condition(self._lock)
+        self._writer = None
+        self._writing = False
         self._buffer = deque()
         self._buffered_bytes = 0
         self._dropped_lines = 0
+        self._failed_lines = 0
         self._pipes = {}  # server_key -> binary pipe object being drained
         self._suppress_reason = None
 
@@ -270,6 +276,7 @@ class ConsoleMux:
             self._grow_pipe(proc.stdout)
             self._pipes[server_key] = proc.stdout
             self.enabled = True
+            self._start_writer()
             threading.Thread(
                 target=self._reader,
                 args=(server_key, proc.stdout),
@@ -321,20 +328,108 @@ class ConsoleMux:
                 pass
 
     def _emit(self, text):
-        """Forward ``text`` now, or buffer it while the display is suppressed."""
-        if self._display.is_set():
-            try:
-                self.stream.write(text)
-                self.stream.flush()
-            except Exception:
-                pass
-            return
-        with self._lock:
+        """Queue ``text`` for the writer thread; never touches the terminal.
+
+        The buffer is bounded: past :data:`CONSOLE_BUFFER_MAX_BYTES` the oldest
+        lines are dropped and counted, so a blocked or paused terminal costs
+        console lines (records still reach LOGS/) but never stops a reader from
+        draining its pipe.
+        """
+        with self._cv:
             self._buffer.append(text)
             self._buffered_bytes += len(text)
             while self._buffered_bytes > CONSOLE_BUFFER_MAX_BYTES and self._buffer:
                 self._buffered_bytes -= len(self._buffer.popleft())
                 self._dropped_lines += 1
+            self._cv.notify_all()
+
+    def _start_writer(self):
+        """Start the single terminal-writer thread, once."""
+        with self._lock:
+            if self._writer is not None:
+                return
+            self._writer = threading.Thread(
+                target=self._write_loop, name="console_mux__writer", daemon=True
+            )
+        self._writer.start()
+
+    def _write_loop(self):
+        """Sole writer to the terminal; the only thread allowed to block on it.
+
+        Holds output while the display is suppressed (menu isolation).
+        """
+        while True:
+            with self._cv:
+                while not (self._buffer and self._display.is_set()):
+                    self._cv.wait()
+                pending, dropped = list(self._buffer), self._dropped_lines
+                failed, self._failed_lines = self._failed_lines, 0
+                self._buffer.clear()
+                self._buffered_bytes = 0
+                self._dropped_lines = 0
+                self._writing = True
+            try:
+                self._write_out(pending, dropped, failed)
+            finally:
+                with self._cv:
+                    self._writing = False
+                    self._cv.notify_all()
+
+    def _write_out(self, pending, dropped, failed=0):
+        """Write ``pending`` (and a dropped-lines note) to the stream, unlocked.
+
+        A chunk that fails to write is counted as dropped, not allowed to take
+        the rest of the batch with it. If isolation starts mid-batch the
+        untaken remainder goes back to the front of the buffer.
+        """
+        try:
+            if dropped:
+                self.stream.write(
+                    f"... {dropped} line(s) dropped: launcher console buffer "
+                    f"({CONSOLE_BUFFER_MAX_BYTES // 1024} KiB) overflowed while "
+                    f"the menu was open or the terminal was blocked; see the "
+                    f"per-server logs under LOGS/.\n"
+                )
+            if failed:
+                self.stream.write(
+                    f"... {failed} line(s) lost: the terminal rejected the write "
+                    f"(e.g. an encoding error); see the per-server logs under "
+                    f"LOGS/.\n"
+                )
+        except Exception:
+            pass
+        failed = 0
+        for i, chunk in enumerate(pending):
+            if not self._display.is_set():
+                with self._cv:
+                    self._buffer.extendleft(reversed(pending[i:]))
+                    self._buffered_bytes += sum(len(c) for c in pending[i:])
+                break
+            try:
+                self.stream.write(chunk)
+            except Exception:
+                failed += 1
+        if failed:
+            with self._cv:
+                self._failed_lines += failed
+        try:
+            self.stream.flush()
+        except Exception:
+            pass
+
+    def drain(self, timeout=1.0):
+        """Wait up to ``timeout`` s for queued output to reach the terminal.
+
+        For exit paths only. Never waits past ``timeout``, so a blocked
+        terminal cannot delay exit.
+        """
+        end = time.monotonic() + timeout
+        with self._cv:
+            while (self._buffer or self._writing) and self._display.is_set():
+                left = end - time.monotonic()
+                if left <= 0:
+                    return
+                self._cv.wait(left)
 
     # -- pressure -----------------------------------------------------------
 
@@ -376,28 +471,11 @@ class ConsoleMux:
 
     # -- isolation ----------------------------------------------------------
 
-    def _flush(self):
-        """Write out everything buffered, noting any dropped lines."""
-        with self._lock:
-            pending, dropped = list(self._buffer), self._dropped_lines
-            self._buffer.clear()
-            self._buffered_bytes = 0
-            self._dropped_lines = 0
-        try:
-            if dropped:
-                self.stream.write(
-                    f"... {dropped} line(s) dropped: launcher console buffer "
-                    f"({CONSOLE_BUFFER_MAX_BYTES // 1024} KiB) overflowed while "
-                    f"the menu was open; see the per-server logs under LOGS/.\n"
-                )
-            for chunk in pending:
-                self.stream.write(chunk)
-            self.stream.flush()
-        except Exception:
-            pass
-
     def resume(self, reason=None):
-        """End suppression: leave the alternate screen and flush the buffer.
+        """End suppression: leave the alternate screen and wake the writer.
+
+        The writer thread flushes the held output asynchronously; this returns
+        before that has happened.
 
         Idempotent and safe to call from the watchdog thread while the menu's
         blocking menu read is still pending -- that intentionally restores the
@@ -418,8 +496,9 @@ class ConsoleMux:
                 self.stream.flush()
             except Exception:
                 pass
-        self._display.set()
-        self._flush()
+        with self._cv:
+            self._display.set()
+            self._cv.notify_all()
         if reason:
             _mux_log("warning", f"Menu isolation ended early: {reason}")
 
@@ -1937,13 +2016,33 @@ def server_is_idle(group, server_entry):
     - orchestrator: ``/global_status`` shows loop_state 'stopped' and no active
       actions. Pending (not-yet-dispatched) queue items are preserved across the
       restart via the --restore path, so they do not block idleness.
-    - visualizer/operator: always idle (stateless bokeh subscribers).
+    - reflex (any group): not idle only on ``{"busy": true}`` from
+      ``/runners_busy`` (backend port + 1), a timeout, or an unreadable reply;
+      non-2xx (older process without the route) and refused connections are idle.
+    - visualizer/operator: otherwise always idle (stateless bokeh subscribers).
 
     Any query failure returns False (fail safe: do not restart what we cannot
     confirm is idle)."""
+    host, port = server_entry["host"], server_entry["port"]
+    if "reflex" in server_entry:
+        # A reflex server launches runner processes as children; a restart
+        # SIGTERMs its process group and kills them mid-action (spec D4). Its
+        # backend is on port + 1.
+        try:
+            resp = requests.get(
+                f"http://{host}:{int(port) + 1}/runners_busy", timeout=5
+            )
+            if not resp.ok:  # older Reflex process without the route: no runners
+                return True
+            return not resp.json().get("busy", True)
+        except requests.exceptions.Timeout:
+            return False  # alive but unresponsive: do not restart
+        except requests.exceptions.ConnectionError:
+            return True  # backend down: a restart is wanted
+        except Exception:
+            return False
     if group in ("visualizer", "operator"):
         return True
-    host, port = server_entry["host"], server_entry["port"]
     try:
         if group == "orchestrator":
             resp = requests.post(f"http://{host}:{port}/global_status", timeout=10)
@@ -2746,6 +2845,7 @@ def main():
             except KeyboardInterrupt:
                 LAUNCH_LOGGER.info("Interrupted, terminating orchestration group.")
                 teardown_group()
+                CONSOLE.drain()
             return
         result = None
         while result not in ["\x18", "\x04"]:
@@ -2813,6 +2913,7 @@ def main():
         if result == "\x18":
             LAUNCH_LOGGER.info("Detected CTRL-x, terminating orchestration group.")
             teardown_group()
+            CONSOLE.drain()
         else:
             # CTRL-d leaves every server running on purpose. Announce that
             # *before* this process exits: each child armed a kernel
@@ -2841,6 +2942,7 @@ def main():
             )
             # children spill to their own files until a --reconnect launcher
             # binds the endpoint again
+            CONSOLE.drain()
             if collector is not None:
                 collector.stop()
 
@@ -2928,6 +3030,7 @@ def main():
             signame = signal.Signals(shutdown_signal.get("signum", 0)).name
             LAUNCH_LOGGER.info(f"Received {signame}; terminating orchestration group.")
             teardown_group()
+            CONSOLE.drain()
             # The keypress thread is still blocked reading stdin and is not a
             # daemon, so returning would hang here forever. Everything is torn
             # down and reaped by now, so leave immediately and deliberately.

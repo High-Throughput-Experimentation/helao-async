@@ -43,6 +43,7 @@ from helao.core.models.hlostatus import HloStatus
 from helao.core.models.run_dir import redirect_manual_dir
 from helao.helpers import helao_logging as logging
 from helao.helpers.dispatcher import async_private_dispatcher
+from helao.helpers.global_exports import resolve_global_exports
 from helao.helpers.premodels import Action
 from helao.helpers.time_utils import set_time
 from helao.helpers.yml_tools import move_dir
@@ -248,6 +249,27 @@ class NativeActionFinalizer:
         async with self.active.finish_lock:
             return await self.active._finish(finish_uuid_list=finish_uuid_list)
 
+    def _warn_param_writes(self) -> None:
+        """Warn on action_params keys added or changed after executor start (spec §4.7)."""
+        snap = self.active.params_snapshot
+        if snap is None:
+            return
+        for action in self.active.action_list:
+            changed = []
+            for k, v in action.action_params.items():
+                try:
+                    same = k in snap and bool(snap[k] == v)
+                except Exception:
+                    same = False
+                if not same:
+                    changed.append(k)
+            if changed:
+                LOGGER.warning(
+                    f"action {action.action_name} ({action.action_uuid}) wrote "
+                    f"action_params keys {sorted(changed)} during the run; produced "
+                    "values belong in action_output via ActionSession.set_output"
+                )
+
     async def _finish(
         self,
         finish_uuid_list: Optional[list[UUID]] = None,
@@ -278,37 +300,19 @@ class NativeActionFinalizer:
 
                 # send globalparams
                 if action.to_global_params:
-                    export_params = {}
-                    if isinstance(action.to_global_params, list):
-                        for k in action.to_global_params:
-                            if k in action.action_params:
-                                LOGGER.info(f"updating {k} in orch global vars")
-                                export_params[k] = action.action_params[k]
-                            elif k in action.action_output:
-                                LOGGER.info(f"updating {k} in orch global vars")
-                                export_params[k] = action.action_output[k]
-                            else:
-                                LOGGER.info(
-                                    f"key {k} not found in action output or params"
-                                )
-                    elif isinstance(action.to_global_params, dict):
-                        for k1, k2 in action.to_global_params.items():
-                            if k1 in action.action_params:
-                                LOGGER.info(f"updating {k2} in global vars")
-                                export_params[k2] = action.action_params[k1]
-                            elif k1 in action.action_output:
-                                LOGGER.info(f"updating {k2} in global vars")
-                                export_params[k2] = action.action_output[k1]
-                            else:
-                                LOGGER.info(
-                                    f"key {k1} not found in action output or params"
-                                )
+                    export_params = resolve_global_exports(
+                        action.to_global_params,
+                        action.action_params,
+                        action.action_output,
+                    )
                     # Skip the RPC when nothing resolved (e.g. an estop interrupts
                     # before the action produces its to_global_params output): an
                     # empty json_dict reaches update_global_params with no args and
                     # its required `params` cannot be filled -> TypeError. An empty
                     # update is a no-op anyway.
                     if export_params:
+                        for k in export_params:
+                            LOGGER.info(f"updating {k} in orch global vars")
                         _, error_code = await async_private_dispatcher(
                             server_key=action.orch_key,
                             host=action.orch_host,
@@ -396,6 +400,7 @@ class NativeActionFinalizer:
                 )
             LOGGER.info("all active action are done, closing active")
 
+            self._warn_param_writes()
             # DB server call to finish_yml if DB exists
             for action in self.active.action_list:
                 try:

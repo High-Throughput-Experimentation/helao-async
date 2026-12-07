@@ -199,6 +199,9 @@ class ActionHost(HelaoFastAPI):
         self.local_action_queue = zdeque([])
         #: Per-endpoint parking, keyed by endpoint name.
         self.endpoint_queues: dict = {}
+        #: Held across a queue drain so ``log_status_task`` and the unwedge
+        #: path (``ActionAdmission``) never pop two parked actions at once.
+        self.drain_lock = asyncio.Lock()
         #: Route descriptors; populated by init_endpoint_status at startup.
         self.fast_urls: list = []
         #: Captured at startup; the executor runner's create_task target.
@@ -286,6 +289,8 @@ class ActionHost(HelaoFastAPI):
         #: over this set would mean a server that accepts every subscription
         #: and broadcasts to nobody, with both halves logging success.
         self.status_clients: set = set()
+        #: In-flight estop model pushes; held so they are not collected mid-run.
+        self._estop_pushes: set = set()
         #: Background loop handles, created at startup (legacy: Base.myinit).
         self.bufferer: Optional[asyncio.Task] = None
         self.status_logger: Optional[asyncio.Task] = None
@@ -492,6 +497,14 @@ class ActionHost(HelaoFastAPI):
         """Write the sequence's ``-seq.yml``."""
         await self.meta_writer.write_seq(sequence)
 
+    async def write_seq_plan(self, sequence) -> str:
+        """Write the sequence's write-once ``-seq.plan.json``; return its basename."""
+        return await self.meta_writer.write_seq_plan(sequence)
+
+    async def write_exp_plan(self, experiment, actions) -> str:
+        """Write the experiment's write-once ``-exp.plan.json``; return its basename."""
+        return await self.meta_writer.write_exp_plan(experiment, actions)
+
     # -- file connection keys ------------------------------------------------
 
     def new_file_conn_key(self, key: str):
@@ -688,6 +701,43 @@ class ActionHost(HelaoFastAPI):
         async for live_msg in self.live_q.subscribe():
             self.live_buffer.update(live_msg)
 
+    async def _push_full_model(self) -> None:
+        """Send the full model once to each current subscriber; warn on failure."""
+        for client_servkey, client_host, client_port in self.status_clients.copy():
+            try:
+                _, error_code = await self.send_statuspackage(
+                    client_servkey, client_host, client_port, action_name=None
+                )
+                failure = None if error_code == ErrorCodes.none else error_code
+            except Exception as exc:
+                failure = repr(exc)
+            if failure is not None:
+                LOGGER.warning(
+                    f"estop status push to {client_servkey} "
+                    f"({client_host}:{client_port}) failed: {failure}"
+                )
+
+    def _evict_dead_client(self, combo_key: tuple) -> None:
+        """Drop a subscriber whose whole retry round failed; warn naming it.
+
+        The orchestrator is spared: it is the one subscriber the server must
+        keep (``log_status_task`` re-attaches it only when the set is empty,
+        and an unresponsive orchestrator is recoverable, a silently dropped
+        one is not); it is matched by key so a host/port spelling difference
+        cannot evict it. Cost (accepted by the user, 2026-11-17): any other
+        subscriber that stays unresponsive for a whole retry round is
+        evicted, and MicroOrch never re-attaches, so a live runner that
+        blocked its event loop that long waits forever on its next action
+        and must be force-killed.
+        """
+        if combo_key[0] == self.orch_key:
+            return
+        self.status_clients.discard(combo_key)
+        LOGGER.warning(
+            f"evicted unresponsive status subscriber {combo_key[0]} "
+            f"({combo_key[1]}:{combo_key[2]})."
+        )
+
     async def regular_status_task(
         self, delay: float = 10, retry_limit: int = 5
     ) -> None:
@@ -704,6 +754,8 @@ class ActionHost(HelaoFastAPI):
                     )
                     if response and error_code == ErrorCodes.none:
                         break
+                else:
+                    self._evict_dead_client(combo_key)
             await asyncio.sleep(delay)
 
     async def log_status_task(self, retry_limit: int = 5) -> None:
@@ -771,6 +823,7 @@ class ActionHost(HelaoFastAPI):
                             f"Failed to push status message to {client_servkey} "
                             f"after {retry_limit} attempts."
                         )
+                        self._evict_dead_client(combo_key)
                     # Per-client pacing, as legacy had. It yields to the event
                     # loop (C4a): a blocking sleep here froze every coroutine
                     # on the server for 0.3 s per client per status.
@@ -783,31 +836,43 @@ class ActionHost(HelaoFastAPI):
                 ].clear_finished()
                 LOGGER.debug("all log_status_task messages sent.")
 
-                active_nonqueued = {
-                    endpoint: [
-                        auuid
-                        for auuid, act in endmod.active_dict.items()
-                        if not act.action_params.get("queued_on_actserv", False)
-                        or act.action_params.get("queued_launch", False)
-                    ]
-                    for endpoint, endmod in self.actionservermodel.endpoints.items()
-                }
-                active_nq = [x for y in active_nonqueued.values() for x in y]
-
-                if not self.server_params.get("allow_concurrent_actions", True):
-                    if len(self.local_action_queue) > 0 and not active_nq:
-                        await self.process_unified_queue()
-                else:
-                    if len(
-                        self.endpoint_queues[status_msg.action_name]
-                    ) > 0 and not active_nonqueued.get(status_msg.action_name, []):
-                        await self.process_endpoint_queue(status_msg)
+                await self.drain_endpoint_queues(status_msg)
 
             LOGGER.info("log_status_task done.")
 
         except Exception as e:
             tb = "".join(traceback.format_exception(type(e), e, e.__traceback__))
             LOGGER.error(f"status logger task was cancelled with error: {repr(e), tb,}")
+
+    async def drain_endpoint_queues(self, status_msg) -> None:
+        """Dispatch a queued action if the endpoint (or server) just freed up.
+
+        Run after every status, and by ``ActionAdmission`` when it retires a
+        raised handler's uuid locally. Serialized under ``drain_lock``, and the
+        decision is made after the lock is taken: the dispatch awaits the whole
+        relaunched action, so a second drain waits for it and then sees the
+        endpoint busy or the queue empty.
+        """
+        async with self.drain_lock:
+            active_nonqueued = {
+                endpoint: [
+                    auuid
+                    for auuid, act in endmod.active_dict.items()
+                    if not act.action_params.get("queued_on_actserv", False)
+                    or act.action_params.get("queued_launch", False)
+                ]
+                for endpoint, endmod in self.actionservermodel.endpoints.items()
+            }
+            active_nq = [x for y in active_nonqueued.values() for x in y]
+
+            if not self.server_params.get("allow_concurrent_actions", True):
+                if len(self.local_action_queue) > 0 and not active_nq:
+                    await self.process_unified_queue()
+            else:
+                if len(
+                    self.endpoint_queues[status_msg.action_name]
+                ) > 0 and not active_nonqueued.get(status_msg.action_name, []):
+                    await self.process_endpoint_queue(status_msg)
 
     def stop_executor(self, executor_id: str) -> dict:
         """Legacy's spelling; the estop handler and clients both use it."""
@@ -1277,6 +1342,14 @@ class ActionHost(HelaoFastAPI):
                 for executor_id in list(self.executors):
                     self.stop_executor_by_id(executor_id)
                 estopped = await self.estop_actives()
+            # Latch or release, tell every subscriber with the full model:
+            # only a latch that ends an active action sends any status, so an
+            # idle latch and every release would otherwise leave subscribers
+            # (a MicroOrch runner) on the old estop value. Background: an
+            # unreachable subscriber must not delay this response.
+            push = asyncio.get_running_loop().create_task(self._push_full_model())
+            self._estop_pushes.add(push)
+            push.add_done_callback(self._estop_pushes.discard)
             LOGGER.info(
                 f"E-STOP {'latch' if switch else 'release'} on {server_key}: "
                 f"driver={driver_resp!r}, estopped_actions={estopped}"
@@ -1450,9 +1523,11 @@ class ActionHost(HelaoFastAPI):
             action.error_code = ErrorCodes.critical_error
             if HloStatus.errored not in action.action_status:
                 action.append_action_status(HloStatus.errored)
-            action.action_output["error_message"] = (
-                "The action server stopped while the action was running; the "
-                "record was reconciled at the next server startup."
+            action.set_output(
+                error_message=(
+                    "The action server stopped while the action was running; the "
+                    "record was reconciled at the next server startup."
+                )
             )
             await self.write_act(action, reason="reconcile_interrupted")
             LOGGER.warning(f"Reconciled interrupted action {uuid} ({act_dir}).")

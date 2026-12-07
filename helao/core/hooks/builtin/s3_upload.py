@@ -229,7 +229,32 @@ class Hook(FinishHook):
 
         LOGGER.debug(f"Patching model for {prog.yml.target.name}")
         patched_meta = {MOD_PATCH.get(k, k): v for k, v in meta.items()}
-        meta = MOD_MAP[prog.yml.type](**patched_meta).clean_dict(strip_private=True)
+        # a legacy local record carries only the abbr lists; record_dict strips
+        # them, so derive the uuid lists first (mirrors premodels get_exp/get_seq)
+        fold = {
+            "experiment": ("action_list", "dispatched_actions_abbr", "action_uuid"),
+            "sequence": (
+                "experiment_list",
+                "dispatched_experiments_abbr",
+                "experiment_uuid",
+            ),
+        }.get(prog.yml.type)
+        if fold and not patched_meta.get(fold[0]):
+            patched_meta[fold[0]] = list(
+                dict.fromkeys(
+                    d[fold[2]]
+                    for d in patched_meta.get(fold[1]) or []
+                    if isinstance(d, dict) and d.get(fold[2])
+                )
+            )
+        level = prog.yml.type
+        if level in syncer.postfinish:
+            chain_name = prog.yml.meta.get(f"{level}_name", "NA")
+            patched_meta["postfinish_hooks"] = [
+                hook_name
+                for hook_name, _, _ in syncer.postfinish[level].select(chain_name)
+            ]
+        meta = MOD_MAP[prog.yml.type](**patched_meta).record_dict(strip_private=True)
 
         # patch technique lists in meta
         tech_name = meta.get("technique_name", "NA")
@@ -241,6 +266,22 @@ class Hook(FinishHook):
         if not prog.s3_done or force_s3:
             LOGGER.debug(f"Pushing prog.yml->json to S3 for {prog.yml.target.name}")
             uuid_key = patched_meta[f"{prog.yml.type}_uuid"]
+            # plan sidecars named in aux_files go up first (spec §3.3); a
+            # missing one is reported, never retried forever
+            if prog.yml.type in ("experiment", "sequence"):
+                for name in meta.get("aux_files") or []:
+                    if not str(name).endswith(".plan.json"):
+                        continue
+                    plan_path = prog.yml.targetdir / name
+                    if not plan_path.is_file():
+                        LOGGER.warning(
+                            f"plan sidecar {name} named by {prog.yml.target.name} "
+                            "is not on disk; skipped"
+                        )
+                        continue
+                    plan_key = f"{prog.yml.type}/{uuid_key}.plan.json"
+                    if not await syncer.to_s3(plan_path, plan_key):
+                        raise RuntimeError(f"Failed to upload {plan_key}")
             meta_s3_key = f"{prog.yml.type}/{uuid_key}.json"
             s3_success = await syncer.to_s3(meta, meta_s3_key)
             if not s3_success:
