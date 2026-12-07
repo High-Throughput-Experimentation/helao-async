@@ -36,6 +36,14 @@ def repo(tmp_path):
         "os.environ.get('HOOKED'), os.environ.get('CONDA_STUB'))))\n",
         encoding="utf-8",
     )
+    (r / "helao_env.py").write_text(
+        "import os, sys\n"
+        "log = os.environ.get('CONDA_LOG')\n"
+        "if log:\n"
+        "    open(log, 'a').write('helao_env ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(int(os.environ.get('HE_RC', '0')))\n",
+        encoding="utf-8",
+    )
     return r
 
 
@@ -126,7 +134,7 @@ def test_activate_without_pixi_names_it(repo, tmp_path):
     assert "pixi" in r.stderr and "setup_env" in r.stderr
 
 
-def test_helao_sh_falls_back_to_conda_with_a_warning(repo, tmp_path):
+def test_helao_sh_falls_back_to_conda_quietly(repo, tmp_path):
     bindir = tmp_path / "bin"
     _exe(
         bindir / "conda",
@@ -139,7 +147,7 @@ def test_helao_sh_falls_back_to_conda_with_a_warning(repo, tmp_path):
     )
     r = _run([str(repo / "helao.sh"), "x"], _env(tmp_path, [bindir]), repo)
     assert r.returncode == 0, r.stderr
-    assert "still on conda" in r.stderr
+    assert "still on conda" not in r.stderr
     assert (tmp_path / "out.txt").read_text() == repr((["x"], None, "activate helao"))
 
 
@@ -160,19 +168,8 @@ def test_toml_without_lock_is_not_a_workspace(repo, tmp_path):
     _workspace(repo, lock=False)
     r = _run([str(repo / "helao.sh"), "x"], _env(tmp_path, [bindir]), repo)
     assert r.returncode == 0, r.stderr
-    assert "still on conda" in r.stderr
+    assert "still on conda" not in r.stderr
     assert (tmp_path / "out.txt").read_text() == repr((["x"], None, "activate helao"))
-
-
-def test_update_env_refuses_without_a_workspace(repo, tmp_path):
-    log = tmp_path / "pixi.log"
-    bindir = tmp_path / "bin"
-    _stub_pixi_run(bindir, log)
-    r = _run([str(repo / "update_env.sh")], _env(tmp_path, [bindir]), repo)
-    assert r.returncode != 0
-    assert "no pixi env yet on this host; run setup_env" in r.stderr
-    assert not (repo / ".helao-env" / "pixi.toml").exists()
-    assert not log.exists()
 
 
 def test_helao_sh_without_any_env_says_run_setup_env(repo, tmp_path):
@@ -194,18 +191,18 @@ def test_setup_env_copies_base_once_then_runs_helao_env_in_the_env(repo, tmp_pat
     bindir = tmp_path / "bin"
     _stub_pixi_run(bindir, log)
     env = _env(tmp_path, [bindir])
-    r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
+    r = _run([str(repo / "setup_env.sh"), "--pixi", "demo1"], env, repo)
     assert r.returncode == 0, r.stderr
     ws = repo / ".helao-env"
     assert (ws / "pixi.toml").read_text() == "[workspace]\n"  # copied base
     assert (ws / "pixi.lock").read_text() == "version: 6\n"
     run = f"run --frozen --manifest-path {ws / 'pixi.toml'} python {repo / 'helao_env.py'}"
-    assert log.read_text().splitlines() == [f"{run} setup demo1"]
+    assert log.read_text().splitlines() == [f"{run} setup --backend pixi demo1"]
     (ws / "pixi.toml").write_text("[workspace]\n# composed\n", encoding="utf-8")
     r = _run([str(repo / "update_env.sh")], env, repo)
     assert r.returncode == 0, r.stderr
     assert (ws / "pixi.toml").read_text().endswith("# composed\n")  # not re-copied
-    assert log.read_text().splitlines()[-1] == f"{run} update"
+    assert log.read_text().splitlines()[-1] == f"{run} update --backend pixi"
 
 
 def test_setup_env_stops_when_helao_env_fails(repo, tmp_path):
@@ -213,7 +210,9 @@ def test_setup_env_stops_when_helao_env_fails(repo, tmp_path):
     bindir = tmp_path / "bin"
     _stub_pixi_run(bindir, log)
     Path(f"{log}.rc").write_text("2", encoding="utf-8")
-    r = _run([str(repo / "setup_env.sh"), "x"], _env(tmp_path, [bindir]), repo)
+    r = _run(
+        [str(repo / "setup_env.sh"), "--pixi", "x"], _env(tmp_path, [bindir]), repo
+    )
     assert r.returncode != 0 and "complete" not in r.stdout
 
 
@@ -226,7 +225,9 @@ def test_failed_first_run_removes_the_new_manifest(repo, tmp_path):
     bindir = tmp_path / "bin"
     _stub_pixi_run(bindir, log)
     _fail_run(log)
-    r = _run([str(repo / "setup_env.sh"), "x"], _env(tmp_path, [bindir]), repo)
+    r = _run(
+        [str(repo / "setup_env.sh"), "--pixi", "x"], _env(tmp_path, [bindir]), repo
+    )
     assert r.returncode == 2
     assert not (repo / ".helao-env" / "pixi.toml").exists()
     assert not (repo / ".helao-env" / "pixi.lock").exists()
@@ -255,7 +256,9 @@ def test_workspace_without_lock_is_reseeded(repo, tmp_path):
     ws = repo / ".helao-env"
     ws.mkdir()
     (ws / "pixi.toml").write_text("stale\n", encoding="utf-8")
-    r = _run([str(repo / "setup_env.sh"), "x"], _env(tmp_path, [bindir]), repo)
+    r = _run(
+        [str(repo / "setup_env.sh"), "--pixi", "x"], _env(tmp_path, [bindir]), repo
+    )
     assert r.returncode == 0, r.stderr
     assert (ws / "pixi.toml").read_text() == "[workspace]\n"
     assert (ws / "pixi.lock").read_text() == "version: 6\n"
@@ -266,7 +269,7 @@ def test_pixi_path_reaches_the_child(repo, tmp_path):
     log = tmp_path / "pixi.log"
     bindir = tmp_path / "bin"
     stub = _exe(bindir / "pixi", f'echo "PIXI=$PIXI" >> "{log}"\n')
-    r = _run([str(repo / "setup_env.sh")], _env(tmp_path, [bindir]), repo)
+    r = _run([str(repo / "setup_env.sh"), "--pixi"], _env(tmp_path, [bindir]), repo)
     assert r.returncode == 0, r.stderr
     assert log.read_text().strip() == f"PIXI={stub}"
 
@@ -275,7 +278,9 @@ def test_setup_uses_pixi_in_home_bin(repo, tmp_path):
     log = tmp_path / "pixi.log"
     home = tmp_path / "home"
     _stub_pixi_run(home / ".pixi" / "bin", log)
-    r = _run([str(repo / "setup_env.sh"), "x"], _env(tmp_path, [], home=home), repo)
+    r = _run(
+        [str(repo / "setup_env.sh"), "--pixi", "x"], _env(tmp_path, [], home=home), repo
+    )
     assert r.returncode == 0, r.stderr
     assert log.read_text().startswith("run --frozen")
 
@@ -283,6 +288,171 @@ def test_setup_uses_pixi_in_home_bin(repo, tmp_path):
 def test_failed_pixi_install_stops_before_the_workspace(repo, tmp_path):
     bindir = tmp_path / "bin"
     _exe(bindir / "curl", "exit 6\n")
-    r = _run([str(repo / "setup_env.sh"), "x"], _env(tmp_path, [bindir]), repo)
+    r = _run(
+        [str(repo / "setup_env.sh"), "--pixi", "x"], _env(tmp_path, [bindir]), repo
+    )
     assert r.returncode != 0 and "pixi install failed" in r.stderr
     assert not (repo / ".helao-env" / "pixi.toml").exists()
+
+
+# --- conda default, pixi opt-in (spec 2026-12-07) ----------------------------
+
+CONDA_PREFIX = "/x/miniforge3/envs/helao"
+
+
+def _conda_install(tmp_path, has_env=True, set_exe=True):
+    """Stub miniforge: conda.sh defines a logging conda(); a bin dir holds uv
+    and python. Returns (log, env)."""
+    log = tmp_path / "conda.log"
+    root = tmp_path / "mf"
+    prof = root / "etc" / "profile.d"
+    prof.mkdir(parents=True)
+    listing = "helao   /x/miniforge3/envs/helao" if has_env else "base   /x/miniforge3"
+    (prof / "conda.sh").write_text(
+        "conda() {\n"
+        f'  echo "conda $*" >> "{log}"\n'
+        '  case "$1 $2" in\n'
+        f'    "env list") echo "{listing}";;\n'
+        f'    "activate helao") export CONDA_DEFAULT_ENV=helao CONDA_PREFIX={CONDA_PREFIX};;\n'
+        "  esac\n"
+        "  return 0\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    bindir = tmp_path / "cbin"
+    _exe(bindir / "uv", f'echo "uv $*" >> "{log}"\n')
+    os.symlink(sys.executable, bindir / "python")
+    _exe(root / "bin" / "conda", "exit 0\n")
+    path_dirs = [bindir] if set_exe else [bindir, root / "bin"]
+    env = _env(tmp_path, path_dirs)
+    if set_exe:
+        env["CONDA_EXE"] = str(root / "bin" / "conda")
+    env["CONDA_LOG"] = str(log)
+    return log, env
+
+
+def test_setup_env_defaults_to_conda(repo, tmp_path):
+    log, env = _conda_install(tmp_path)
+    r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
+    assert r.returncode == 0, r.stderr
+    assert log.read_text().splitlines() == [
+        "conda env list",
+        "conda activate helao",
+        f"uv pip install --python {CONDA_PREFIX}/bin/python -r {repo / 'requirements.txt'}",
+        "helao_env setup --backend conda demo1",
+        f"conda env config vars set PYTHONPATH={repo}",
+        f"conda env config vars set HELAOLAUNCH={repo / 'helao.sh'}",
+        "conda deactivate",
+    ]
+    assert not (repo / ".helao-env").exists()
+    assert "'helao' environment setup is complete" in r.stdout
+
+
+def test_setup_env_creates_a_missing_conda_env(repo, tmp_path):
+    log, env = _conda_install(tmp_path, has_env=False)
+    r = _run([str(repo / "setup_env.sh")], env, repo)
+    assert r.returncode == 0, r.stderr
+    lines = log.read_text().splitlines()
+    assert lines[1] == (
+        f"conda env create --solver=rattler -f {repo / 'helao_dev_linux-64.yml'} -n helao"
+    )
+    assert "helao_env setup --backend conda" in lines
+
+
+def test_update_env_without_a_workspace_updates_conda(repo, tmp_path):
+    log, env = _conda_install(tmp_path)
+    r = _run([str(repo / "update_env.sh")], env, repo)
+    assert r.returncode == 0, r.stderr
+    lines = log.read_text().splitlines()
+    assert lines[1] == (
+        f"conda env update --solver=rattler -n helao -f {repo / 'helao_dev_linux-64.yml'}"
+    )
+    assert "helao_env update --backend conda" in lines
+    assert "'helao' environment update is complete" in r.stdout
+
+
+def test_update_env_with_a_workspace_uses_pixi_even_with_conda(repo, tmp_path):
+    _workspace(repo)
+    clog, env = _conda_install(tmp_path)
+    plog = tmp_path / "pixi.log"
+    bindir = tmp_path / "bin"
+    _stub_pixi_run(bindir, plog)
+    env["PATH"] = f"{bindir}:{env['PATH']}"
+    r = _run([str(repo / "update_env.sh")], env, repo)
+    assert r.returncode == 0, r.stderr
+    assert (
+        plog.read_text().splitlines()[0].endswith("helao_env.py update --backend pixi")
+    )
+    assert not clog.exists()
+
+
+@pytest.mark.parametrize(
+    "args", [["--pixi", "a", "b"], ["a", "--pixi", "b"], ["a", "b", "--pixi"]]
+)
+def test_pixi_flag_anywhere_selects_pixi_and_is_stripped(repo, tmp_path, args):
+    log = tmp_path / "pixi.log"
+    bindir = tmp_path / "bin"
+    _stub_pixi_run(bindir, log)
+    r = _run([str(repo / "setup_env.sh"), *args], _env(tmp_path, [bindir]), repo)
+    assert r.returncode == 0, r.stderr
+    assert (
+        log.read_text()
+        .splitlines()[0]
+        .endswith("helao_env.py setup --backend pixi a b")
+    )
+
+
+def test_setup_without_pixi_refuses_on_a_pixi_host(repo, tmp_path):
+    _workspace(repo)
+    log, env = _conda_install(tmp_path)
+    r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
+    assert r.returncode == 1
+    assert (
+        "this host uses pixi (.helao-env); run setup_env --pixi <prefixes>, "
+        "or delete .helao-env to return to conda"
+    ) in r.stderr
+    assert not log.exists()
+
+
+def test_toml_without_lock_counts_as_conda_for_setup(repo, tmp_path):
+    _workspace(repo, lock=False)
+    log, env = _conda_install(tmp_path)
+    r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
+    assert r.returncode == 0, r.stderr
+    assert "helao_env setup --backend conda demo1" in log.read_text().splitlines()
+
+
+def test_update_with_pixi_flag_fails(repo, tmp_path):
+    log, env = _conda_install(tmp_path)
+    r = _run([str(repo / "update_env.sh"), "--pixi"], env, repo)
+    assert r.returncode == 1
+    assert (
+        "--pixi is a setup_env option; run setup_env --pixi <prefixes> "
+        "to move this host to pixi"
+    ) in r.stderr
+    assert not log.exists()
+
+
+def test_conda_setup_stops_when_helao_env_fails(repo, tmp_path):
+    log, env = _conda_install(tmp_path)
+    env["HE_RC"] = "2"
+    r = _run([str(repo / "setup_env.sh"), "x"], env, repo)
+    assert r.returncode != 0
+    assert not any("config vars set" in l for l in log.read_text().splitlines())
+    assert "complete" not in r.stdout
+
+
+def test_conda_setup_without_conda_names_both_ways_out(repo, tmp_path):
+    r = _run([str(repo / "setup_env.sh")], _env(tmp_path, []), repo)
+    assert r.returncode == 1
+    assert (
+        "ERROR: conda not found; install miniforge, or run setup_env --pixi <prefixes>"
+        in r.stderr
+    )
+
+
+def test_conda_found_on_path_without_conda_exe(repo, tmp_path):
+    log, env = _conda_install(tmp_path, set_exe=False)
+    r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
+    assert r.returncode == 0, r.stderr
+    assert "helao_env setup --backend conda demo1" in log.read_text().splitlines()

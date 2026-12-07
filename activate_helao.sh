@@ -1,8 +1,8 @@
 # Activate the helao environment in the calling shell. Source it:
 #     source "$HA_DIR/activate_helao.sh"
-# Returns 0 when activated, 1 otherwise. Prefers the pixi workspace
-# <repo>/.helao-env; falls back to a conda env named helao while hosts move
-# over (spec 2026-11-11-pixi-env-design.md, "Transition fallback").
+# Returns 0 when activated, 1 otherwise. Uses the pixi workspace
+# <repo>/.helao-env when its pixi.toml and pixi.lock exist (opt-in via
+# setup_env --pixi), else the conda env named helao (the default).
 _helao_dir=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 _helao_ws="$_helao_dir/.helao-env/pixi.toml"
 _helao_lock="$_helao_dir/.helao-env/pixi.lock"
@@ -18,7 +18,6 @@ if [ -f "$_helao_ws" ] && [ -f "$_helao_lock" ]; then
     return 0
 fi
 if command -v conda >/dev/null 2>&1 && conda env list 2>/dev/null | grep -qE '[/\\]envs[/\\]helao$'; then
-    echo "WARNING: helao is still on conda; run setup_env.sh to move to pixi" >&2
     eval "$(conda shell.bash hook)"
     conda activate helao
     return 0
