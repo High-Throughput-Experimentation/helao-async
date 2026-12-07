@@ -456,3 +456,32 @@ def test_conda_found_on_path_without_conda_exe(repo, tmp_path):
     r = _run([str(repo / "setup_env.sh"), "demo1"], env, repo)
     assert r.returncode == 0, r.stderr
     assert "helao_env setup --backend conda demo1" in log.read_text().splitlines()
+
+
+def test_interrupted_first_pixi_setup_leaves_no_workspace(repo, tmp_path):
+    """Ctrl-C (SIGINT to the process group) while the first `pixi run` installs
+    must not leave .helao-env/pixi.toml + pixi.lock behind: they would flip
+    the host's backend to a pixi env without its station packages."""
+    bindir = tmp_path / "bin"
+    _exe(bindir / "pixi", 'if [ "$1" = run ]; then kill -INT 0; sleep 5; fi\n')
+    r = subprocess.run(
+        ["bash", str(repo / "setup_env.sh"), "--pixi", "x"],
+        env=_env(tmp_path, [bindir]),
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        start_new_session=True,
+    )
+    assert r.returncode != 0
+    assert not (repo / ".helao-env" / "pixi.toml").exists()
+    assert not (repo / ".helao-env" / "pixi.lock").exists()
+
+
+def test_activate_finds_conda_via_conda_exe_only(repo, tmp_path):
+    """note1 and stations may have conda only in CONDA_EXE, not on PATH."""
+    hidden = tmp_path / "miniforge" / "bin"
+    env = _env(tmp_path, [tmp_path / "empty"])
+    env["CONDA_EXE"] = str(_stub_conda(hidden))
+    r = _run([str(repo / "helao.sh"), "x"], env, repo)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "out.txt").read_text() == repr((["x"], None, "activate helao"))

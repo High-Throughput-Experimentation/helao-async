@@ -80,6 +80,7 @@ set CREATED=1
 copy /y "%HA_DIR%\pixi.lock" "%WS%\" >nul || exit /b 1
 copy /y "%HA_DIR%\pixi.toml" "%WS%\" >nul || exit /b 1
 :haveenv
+rem cmd has no trap: on Ctrl-C answer N to "Terminate batch job" so the cleanup below runs.
 "%PIXI%" run --frozen --manifest-path "%WS%\pixi.toml" python "%HA_DIR%\helao_env.py" %HELAO_ENV_MODE% --backend pixi %ARGS%
 set RC=%ERRORLEVEL%
 if "%RC%"=="0" goto :ok

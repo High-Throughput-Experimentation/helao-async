@@ -17,8 +17,9 @@ if [ -f "$_helao_ws" ] && [ -f "$_helao_lock" ]; then
     eval "$_helao_hook"
     return 0
 fi
-if command -v conda >/dev/null 2>&1 && conda env list 2>/dev/null | grep -qE '[/\\]envs[/\\]helao$'; then
-    eval "$(conda shell.bash hook)"
+_helao_conda=${CONDA_EXE:-$(command -v conda || true)}
+if [ -n "$_helao_conda" ] && "$_helao_conda" env list 2>/dev/null | grep -qE '[/\\]envs[/\\]helao$'; then
+    eval "$("$_helao_conda" shell.bash hook)"
     conda activate helao
     return 0
 fi

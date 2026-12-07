@@ -1,5 +1,6 @@
-"""Text checks on the cmd scripts; nothing runs cmd on Linux. Behaviour is
-checked by hand on a Windows host (plan Task 5, Step 5)."""
+"""Text checks on the cmd scripts; nothing runs cmd on Linux. Their behaviour
+has not been run under cmd yet: that stays an open manual gate on a Windows
+host (conda setup, --pixi refusal, update autodetect)."""
 
 from pathlib import Path
 

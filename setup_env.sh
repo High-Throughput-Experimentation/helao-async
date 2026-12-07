@@ -42,11 +42,17 @@ if [ "$USE_PIXI" = 1 ]; then
         cp "$HA_DIR/pixi.lock" "$WS/" || exit 1
         cp "$HA_DIR/pixi.toml" "$WS/" || exit 1
     fi
+    # A first setup interrupted mid-run must not leave the manifest behind: its
+    # presence alone switches the host to pixi.
+    if [ "$CREATED" = 1 ]; then
+        trap 'rm -f "$WS/pixi.toml" "$WS/pixi.lock" "$WS/.seed"; exit 130' INT TERM
+    fi
     # Run helao_env.py in the env. pixi installs it from the lock on first use, and
     # the env's location is pixi's business (detached-environments may move it).
     PIXI="$PIXI" "$PIXI" run --frozen --manifest-path "$WS/pixi.toml" \
         python "$HA_DIR/helao_env.py" "$MODE" --backend pixi "${ARGS[@]}"
     rc=$?
+    trap - INT TERM
     if [ "$rc" -ne 0 ]; then
         if [ "$CREATED" = 1 ]; then
             rm -f "$WS/pixi.toml" "$WS/pixi.lock" "$WS/.seed"
