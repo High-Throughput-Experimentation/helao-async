@@ -134,7 +134,7 @@ def test_main_update_without_records_tells_a_migrating_host_to_pass_prefixes(
     assert he.main(["--backend", "pixi", "update"]) == 0
     out = capsys.readouterr().out
     assert "setup_env --pixi <config prefix>" in out and "conda" in out
-    assert seen == [(set(), {"states_files": [], "dry_run": False})]
+    assert seen == [(set(), {"backend": "pixi", "states_files": [], "dry_run": False})]
 
 
 def test_main_setup_without_prefixes_installs_base_only(monkeypatch, capsys):
