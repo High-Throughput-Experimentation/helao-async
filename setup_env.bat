@@ -1,8 +1,69 @@
 @echo off
+rem Create or update the helao environment, then install the packages of the
+rem given station config prefixes. Conda (env helao) is the default; --pixi
+rem selects a per-host pixi workspace in .helao-env\. update_env.bat runs this
+rem with HELAO_ENV_MODE=update, which takes the backend from the host: pixi
+rem when .helao-env\pixi.toml and pixi.lock exist, else conda.
 setlocal
 set "HA_DIR=%~dp0"
 if "%HA_DIR:~-1%"=="\" set "HA_DIR=%HA_DIR:~0,-1%"
 if not defined HELAO_ENV_MODE set HELAO_ENV_MODE=setup
+set "WS=%HA_DIR%\.helao-env"
+set USE_PIXI=0
+set "ARGS="
+:argloop
+if "%~1"=="" goto :argsdone
+if /i "%~1"=="--pixi" (set USE_PIXI=1) else (set "ARGS=%ARGS% %1")
+shift
+goto :argloop
+:argsdone
+set HAVE_WS=0
+if exist "%WS%\pixi.toml" if exist "%WS%\pixi.lock" set HAVE_WS=1
+if /i not "%HELAO_ENV_MODE%"=="update" goto :setupmode
+if "%USE_PIXI%"=="1" (
+    echo --pixi is a setup_env option; run setup_env --pixi ^<prefixes^> to move this host to pixi 1>&2
+    exit /b 1
+)
+set USE_PIXI=%HAVE_WS%
+goto :dispatch
+:setupmode
+if "%USE_PIXI%"=="0" if "%HAVE_WS%"=="1" (
+    echo this host uses pixi ^(.helao-env^); run setup_env --pixi ^<prefixes^>, or delete .helao-env to return to conda 1>&2
+    exit /b 1
+)
+:dispatch
+if "%USE_PIXI%"=="1" goto :pixi
+
+:conda
+where conda >nul 2>&1
+if ERRORLEVEL 1 (
+    echo ERROR: conda not found; install miniforge, or run setup_env --pixi ^<prefixes^> 1>&2
+    exit /b 1
+)
+conda env list | findstr /r /c:"^helao.*envs\\helao$" >nul
+if ERRORLEVEL 1 (
+    echo 'helao' conda environment was not found, creating it now...
+    call conda env create --solver=rattler -f "%HA_DIR%\helao_dev_win-64.yml" -n helao || exit /b 1
+) else if /i "%HELAO_ENV_MODE%"=="update" (
+    call conda env update --solver=rattler -n helao -f "%HA_DIR%\helao_dev_win-64.yml" || exit /b 1
+)
+call conda activate helao
+if /I not "%CONDA_DEFAULT_ENV%"=="helao" (
+    echo ERROR: expected conda env 'helao', got '%CONDA_DEFAULT_ENV%' 1>&2
+    exit /b 1
+)
+uv pip install --python "%CONDA_PREFIX%\python.exe" -r "%HA_DIR%\requirements.txt"
+if ERRORLEVEL 1 exit /b 1
+set "PYTHONPATH=%HA_DIR%"
+python "%HA_DIR%\helao_env.py" %HELAO_ENV_MODE% --backend conda %ARGS%
+if ERRORLEVEL 1 exit /b 1
+echo setting PYTHONPATH in 'helao' conda environment vars
+call conda env config vars set PYTHONPATH=%HA_DIR%
+call conda env config vars set HELAOLAUNCH=%HA_DIR%\helao.bat
+call conda deactivate
+goto :ok
+
+:pixi
 set "PIXI="
 for /f "delims=" %%P in ('where pixi 2^>nul') do if not defined PIXI set "PIXI=%%P"
 if not defined PIXI if exist "%USERPROFILE%\.pixi\bin\pixi.exe" set "PIXI=%USERPROFILE%\.pixi\bin\pixi.exe"
@@ -12,17 +73,14 @@ powershell -ExecutionPolicy ByPass -c "irm -useb https://pixi.sh/install.ps1 | i
 set "PIXI=%USERPROFILE%\.pixi\bin\pixi.exe"
 if not exist "%PIXI%" (echo ERROR: pixi install failed; install pixi from https://pixi.sh and rerun setup_env.bat 1>&2 & exit /b 1)
 :havepixi
-set "WS=%HA_DIR%\.helao-env"
 set CREATED=
-if /i "%HELAO_ENV_MODE%"=="update" if not exist "%WS%\pixi.toml" goto :noenv
-if /i "%HELAO_ENV_MODE%"=="update" if not exist "%WS%\pixi.lock" goto :noenv
-if exist "%WS%\pixi.toml" if exist "%WS%\pixi.lock" goto :haveenv
+if "%HAVE_WS%"=="1" goto :haveenv
 if not exist "%WS%" mkdir "%WS%" || exit /b 1
 set CREATED=1
 copy /y "%HA_DIR%\pixi.lock" "%WS%\" >nul || exit /b 1
 copy /y "%HA_DIR%\pixi.toml" "%WS%\" >nul || exit /b 1
 :haveenv
-"%PIXI%" run --frozen --manifest-path "%WS%\pixi.toml" python "%HA_DIR%\helao_env.py" %HELAO_ENV_MODE% %*
+"%PIXI%" run --frozen --manifest-path "%WS%\pixi.toml" python "%HA_DIR%\helao_env.py" %HELAO_ENV_MODE% --backend pixi %ARGS%
 set RC=%ERRORLEVEL%
 if "%RC%"=="0" goto :ok
 if defined CREATED (
@@ -30,9 +88,7 @@ if defined CREATED (
     echo setup failed; removed the new .helao-env manifest so helao.bat keeps using the previous environment
 )
 exit /b %RC%
-:noenv
-echo no pixi env yet on this host; run setup_env ^<config prefix^> ... first (a host moving from conda must name its prefixes once) 1>&2
-exit /b 1
+
 :ok
 echo.
 echo 'helao' environment %HELAO_ENV_MODE% is complete
