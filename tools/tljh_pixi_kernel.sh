@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Register a pixi environment as a JupyterLab kernel for every TLJH user.
+# Register a pixi environment as a JupyterLab kernel for every JupyterHub (TLJH) user.
 #
 # Run with sudo, after the pixi workspace is installed as a normal user:
 #   sudo bash tools/tljh_pixi_kernel.sh [WORKSPACE] [ENV] [KERNEL_NAME] [DISPLAY_NAME]
 # Defaults: <repo>/.helao-env  default  helao-pixi  "Python (helao pixi)"
+# To keep the kernel name saved notebooks already use (e.g. the one nb_conda_kernels gave
+# the old conda env), pass it as KERNEL_NAME together with its old display name.
 #
 # What it does:
 #   1. As $SUDO_USER (not root): freezes `pixi shell-hook` into
@@ -13,16 +15,20 @@
 #   2. As root: writes TLJH_PREFIX/share/jupyter/kernels/KERNEL_NAME/ via
 #      `ipykernel install` (logos, metadata), then replaces argv so the kernel
 #      sources the activation script before starting ipykernel.
+# TLJH_PREFIX defaults to /usr/local: /usr/local/share/jupyter/kernels is on the system
+# Jupyter path, so every user server finds the kernel, whichever env it runs from. The
+# kernels dir is created if missing. The listing check uses $JUPYTER, else the hub's
+# pixi env jupyter, else TLJH's conda base jupyter.
 # Re-run it after any change to [activation] or to packages that ship
 # activation scripts. Remove the kernel with:
-#   sudo rm -r /opt/tljh/user/share/jupyter/kernels/KERNEL_NAME
+#   sudo rm -r /usr/local/share/jupyter/kernels/KERNEL_NAME
 set -euo pipefail
 
 WORKSPACE=${1:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/.helao-env}
 ENV_NAME=${2:-default}
 KERNEL_NAME=${3:-helao-pixi}
 DISPLAY_NAME=${4:-"Python (helao pixi)"}
-TLJH_PREFIX=${TLJH_PREFIX:-/opt/tljh/user}
+TLJH_PREFIX=${TLJH_PREFIX:-/usr/local}
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -36,7 +42,8 @@ if [ -z "${PIXI:-}" ]; then
 fi
 [ -x "$PIXI" ] || die "pixi not found at $PIXI (run: sudo PIXI=/path/to/pixi bash tools/tljh_pixi_kernel.sh)"
 [ -f "$WORKSPACE/pixi.toml" ] || die "no pixi.toml in $WORKSPACE"
-[ -d "$TLJH_PREFIX/share/jupyter/kernels" ] || die "TLJH kernels dir missing: $TLJH_PREFIX/share/jupyter/kernels"
+[ -d "$TLJH_PREFIX" ] || die "kernel prefix missing: $TLJH_PREFIX"
+install -d -m 0755 "$TLJH_PREFIX/share/jupyter/kernels"
 
 # 1. activation script, generated as the workspace owner so pixi never writes root-owned files
 ACTIVATE="$WORKSPACE/activate-$ENV_NAME.sh"
@@ -95,6 +102,14 @@ chmod 0755 "$(dirname "$SPEC")"
 chmod 0644 "$(dirname "$SPEC")"/*
 
 echo "kernel '$KERNEL_NAME' installed: $SPEC"
-"$TLJH_PREFIX/bin/jupyter" kernelspec list 2>/dev/null | grep -E "^\s+$KERNEL_NAME\s" \
-    || echo "WARNING: jupyter kernelspec list does not show $KERNEL_NAME"
+if [ -z "${JUPYTER:-}" ]; then
+    for J in /opt/pixi_environments/hub/.pixi/envs/default/bin/jupyter /opt/tljh/user/bin/jupyter; do
+        if [ -x "$J" ]; then JUPYTER=$J; break; fi
+    done
+fi
+if [ -n "${JUPYTER:-}" ] && "$JUPYTER" kernelspec list 2>/dev/null | grep -E "^\s+$KERNEL_NAME\s"; then
+    :
+else
+    echo "WARNING: jupyter kernelspec list (${JUPYTER:-no jupyter found}) does not show $KERNEL_NAME"
+fi
 echo "users: reload JupyterLab and pick '$DISPLAY_NAME'"

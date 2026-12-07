@@ -44,7 +44,7 @@ def _calls(log: Path) -> list[list[str]]:
     return out
 
 
-def _stubs(tmp_path: Path) -> dict:
+def _stubs(tmp_path: Path, kernels_dir: bool = True) -> dict:
     """Stub sudo/chown/pixi, a fake env OUTSIDE any workspace, and an empty TLJH tree."""
     detached = tmp_path / "detached"
     (detached / "bin").mkdir(parents=True)
@@ -65,7 +65,9 @@ def _stubs(tmp_path: Path) -> dict:
     )
     _exe(tmp_path / "stub/chown", "exit 0\n")
     tljh = tmp_path / "tljh"
-    (tljh / "share/jupyter/kernels").mkdir(parents=True)
+    tljh.mkdir()
+    if kernels_dir:
+        (tljh / "share/jupyter/kernels").mkdir(parents=True)
     env = {
         **os.environ,
         "PATH": f"{tmp_path / 'stub'}:{os.environ['PATH']}",
@@ -163,3 +165,44 @@ def test_kernel_script_refuses_without_sudo(tmp_path):
         ["bash", str(SCRIPT), str(tmp_path)], capture_output=True, text=True
     )
     assert r.returncode != 0 and "sudo" in r.stderr
+
+
+def test_kernel_script_defaults_to_usr_local():
+    # /usr/local/share/jupyter/kernels is on the system Jupyter path of every user server
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "TLJH_PREFIX=${TLJH_PREFIX:-/usr/local}" in text
+
+
+@needs_unshare
+def test_kernel_script_creates_missing_kernels_dir_and_lists_with_jupyter(tmp_path):
+    pytest.importorskip("ipykernel")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "pixi.toml").write_text("", encoding="utf-8")
+    st = _stubs(tmp_path, kernels_dir=False)
+    _exe(
+        tmp_path / "stub/jupyter",
+        'echo "Available kernels:"; echo "  helao-z    /x/helao-z"\n',
+    )
+    env = {**st["env"], "JUPYTER": str(tmp_path / "stub/jupyter")}
+    r = _run(SCRIPT, env, str(ws), "default", "helao-z", "Z")
+    assert r.returncode == 0, r.stderr
+    kdir = st["tljh"] / "share/jupyter/kernels"
+    assert (kdir / "helao-z/kernel.json").is_file()
+    assert stat.S_IMODE(kdir.stat().st_mode) == 0o755
+    assert "helao-z" in r.stdout
+    # the script's own listing warning; ipykernel warns on stderr that the tmp prefix is off-path
+    assert "WARNING: jupyter kernelspec list" not in r.stdout
+
+
+@needs_unshare
+def test_kernel_script_refuses_missing_prefix(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "pixi.toml").write_text("", encoding="utf-8")
+    st = _stubs(tmp_path)
+    env = {**st["env"], "TLJH_PREFIX": str(tmp_path / "nope")}
+    r = _run(SCRIPT, env, str(ws), "default", "helao-w", "W")
+    assert r.returncode != 0
+    assert "kernel prefix missing" in r.stderr
+    assert not list(ws.glob("activate-default.sh*"))
