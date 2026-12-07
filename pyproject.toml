@@ -10,10 +10,13 @@ requires-python = ">=3.14"
 
 # Dependencies are deliberately NOT listed here, and there is no
 # [build-system]: this repo is not pip-installable, it runs off PYTHONPATH
-# (set into the pixi env by setup_env.sh / setup_env.bat).
+# (set into the helao env by setup_env.sh / setup_env.bat: conda env config
+# vars, or the pixi workspace's activation).
 #
-# The authoritative dependency list is the base pixi.toml (its pixi.lock
-# pins it), which builds the `helao` env. Duplicating them
+# The authoritative dependency lists are the base env specs that build the
+# `helao` env: helao_dev_<platform>.yml + requirements.txt for conda (the
+# default), pixi.toml + pixi.lock for pixi; test_env_parity.py keeps the two
+# in step. Duplicating them
 # here would create a second source of truth that silently drifts. (pyMeCom,
 # which is not on PyPI, is installed from a GitHub archive URL listed in the
 # hte tec server folder's requirements.txt.)

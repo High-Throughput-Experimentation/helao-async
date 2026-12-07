@@ -18,7 +18,7 @@ else
     TARGET="$1"
 fi
 
-# Activate the helao env (pixi, or conda during the transition) if there is one.
+# Activate the helao env (conda by default, pixi when .helao-env/ exists) if there is one.
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/activate_helao.sh" 2>/dev/null || true
 

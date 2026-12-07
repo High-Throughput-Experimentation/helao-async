@@ -30,7 +30,7 @@ bash update_env.sh [<config prefix> ...]           # backend detected from the h
 
 The backend rule: a host is on pixi when `.helao-env/pixi.toml` and `.helao-env/pixi.lock` both exist, otherwise on conda. `activate_helao.sh`/`.bat` and `update_env` apply it. A plain `setup_env` on a pixi host refuses and names both ways out (`--pixi`, or delete `.helao-env`). `update_env --pixi` is an error, because changing backend is always an explicit `setup_env` run.
 
-Every wrapper (`helao.sh`/`.bat`, `hipy.bat`, `switch.*`, `reset_unstable.bat`) activates through `activate_helao.sh`/`.bat`: `pixi shell-hook --frozen` or `conda activate helao`. `python` then runs directly, never under `pixi run` or `conda run`, so the launcher's process tree is what `helao/helpers/CLAUDE.md` assumes. `setup_env`/`update_env` run `helao_env.py` through `pixi run --frozen` on purpose (the env may be detached); only launch must avoid `pixi run`. Never hardcode `.helao-env/.pixi/envs/...`.
+Every wrapper (`helao.sh`/`.bat`, `hipy.bat`, `switch.*`, `reset_unstable.bat`) activates through `activate_helao.sh`/`.bat`: `pixi shell-hook --frozen` or `conda activate helao`. `python` then runs directly, never under `pixi run` or `conda run`, so the launcher's process tree is what `helao/helpers/CLAUDE.md` assumes. On a pixi host `setup_env`/`update_env` run `helao_env.py` through `pixi run --frozen` on purpose (the env may be detached); on conda they run it in the activated `helao` env. Only launch must avoid `pixi run`/`conda run`. Never hardcode `.helao-env/.pixi/envs/...`.
 
 Launching an orchestration group (matches the prefix of a YAML in `helao/deploy/*/configs/`):
 
