@@ -54,6 +54,7 @@ from helao.hexagon.app.orch_global_params import (
 )
 from helao.helpers import dispatcher
 from helao.helpers import helao_logging as logging
+from helao.helpers.plate_api import PlateAPIUnavailable
 from helao.helpers.premodels import Action, Experiment
 from helao.helpers.time_utils import gen_uuid
 from helao.helpers.zdeque import zdeque
@@ -70,6 +71,9 @@ from helao.hexagon.domain.dispatch_policy import (
 )
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
+
+#: Seconds to wait before each retry of an unreachable plate API.
+PLATE_RETRY_DELAYS = (2, 5, 10)
 
 # ===========================================================================
 # 4. DispatchRunner (async effect shell)
@@ -738,20 +742,73 @@ class DispatchRunner:
             self._log_step_abandoned("experiment")
             return ErrorCodes.estop
 
-        if orch.verify_plates and orch_unpack.PLATE_API.has_access:
-            plate_found = orch.verify_plate_in_params(
-                orch.active_experiment.experiment_params
-            )
-            if not plate_found:
-                stop_message = "experiment contains a plate_id parameter but plate_id could not be found"
-                orch.current_stop_message = stop_message
-                LOGGER.warning(stop_message)
-                await orch.stop()
-                orch.globalstatusmodel.loop_state = LoopStatus.stopped
-                await orch.intend_none()
-                return ErrorCodes.not_available
+        def gone() -> bool:
+            if orch.active_experiment is None:
+                self._log_step_abandoned("experiment")
+                return True
+            return False
 
-        return None
+        return await self._check_plate(
+            orch.active_experiment.experiment_params, "experiment", gone
+        )
+
+    async def _check_plate(self, paramd: dict, kind: str, gone) -> Optional[ErrorCodes]:
+        """Plate gate shared by the sequence and experiment dispatch steps.
+
+        The plate API calls block, so they run in a worker thread. An
+        unreachable API is retried after each of ``PLATE_RETRY_DELAYS``
+        seconds. Every await is a window for an E-STOP to finalize the record,
+        so ``gone()`` is re-checked after each one.
+
+        Returns:
+            ``None`` to go on, ``estop`` when ``gone()`` reports the record
+            finalized, or ``not_available`` (after stopping the orch) when the
+            plate is missing or the API stays unreachable.
+        """
+        orch = self.orch
+        if not orch.verify_plates:
+            return None
+        api = orch_unpack.PLATE_API
+        has_access = await asyncio.to_thread(lambda: api.has_access)
+        if gone():
+            return ErrorCodes.estop
+        if not has_access:
+            return None
+
+        stop_message = None
+        for attempt, delay in enumerate((*PLATE_RETRY_DELAYS, None), start=1):
+            try:
+                found = await asyncio.to_thread(orch.verify_plate_in_params, paramd)
+            except PlateAPIUnavailable as exc:
+                if delay is None:
+                    stop_message = (
+                        f"{kind} plate check failed: plate API unreachable "
+                        f"after {attempt} attempts ({exc})"
+                    )
+                else:
+                    LOGGER.warning(
+                        f"plate API unreachable ({exc}); retry {attempt} of "
+                        f"{len(PLATE_RETRY_DELAYS)} in {delay} s"
+                    )
+                    await asyncio.sleep(delay)
+                    if gone():
+                        return ErrorCodes.estop
+                    continue
+            else:
+                if not found:
+                    stop_message = f"{kind} contains a plate_id parameter but plate_id could not be found"
+            break
+
+        if gone():
+            return ErrorCodes.estop
+        if stop_message is None:
+            return None
+        orch.current_stop_message = stop_message
+        LOGGER.warning(stop_message)
+        await orch.stop()
+        orch.globalstatusmodel.loop_state = LoopStatus.stopped
+        await orch.intend_none()
+        return ErrorCodes.not_available
 
     # =======================================================================
     # sequence coordinator -- migrated S7 body (self.->self.orch.)
@@ -897,18 +954,13 @@ class DispatchRunner:
             if self._sequence_gone(activated):
                 return ErrorCodes.estop
 
-            if orch.verify_plates and orch_unpack.PLATE_API.has_access:
-                plate_found = orch.verify_plate_in_params(
-                    orch.active_sequence.sequence_params
-                )
-                if not plate_found:
-                    stop_message = "sequence contains a plate_id parameter but plate_id could not be found"
-                    orch.current_stop_message = stop_message
-                    LOGGER.warning(stop_message)
-                    await orch.stop()
-                    orch.globalstatusmodel.loop_state = LoopStatus.stopped
-                    await orch.intend_none()
-                    return ErrorCodes.not_available
+            rc = await self._check_plate(
+                orch.active_sequence.sequence_params,
+                "sequence",
+                lambda: self._sequence_gone(activated),
+            )
+            if rc is not None:
+                return rc
 
             unpacker = orch.aloop.create_task(orch.seq_unpacker())
             LOGGER.info("waiting for experiment queue to populate")

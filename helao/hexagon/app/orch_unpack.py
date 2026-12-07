@@ -113,6 +113,10 @@ def verify_plate_in_params(paramd: dict) -> bool:
 
     Returns:
         ``True`` if no plate parameter is present or a platemap was found.
+
+    Raises:
+        PlateAPIUnavailable: The live plate API could not answer, so the
+            caller can retry instead of reading the outage as "not found".
     """
     plate_found = False
     if "solid_plate_id" in paramd or "plate_id" in paramd:
@@ -121,7 +125,7 @@ def verify_plate_in_params(paramd: dict) -> bool:
             for pid_key in ["solid_plate_id", "plate_id"]:
                 pid_val = paramd.get(pid_key, None)
                 if pid_val is not None:
-                    platemap = PLATE_API.get_platemap_plateid(pid_val)
+                    platemap = PLATE_API.get_platemap_plateid(pid_val, strict=True)
                     if platemap:
                         plate_found = True
                         LOGGER.info(

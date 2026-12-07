@@ -126,20 +126,24 @@ class HTEPlateAPI:
             return None
         return rec
 
-    def get_info(self, plateid: int) -> dict | None:
+    def get_info(self, plateid: int, strict: bool = False) -> dict | None:
         """Fetch the plate info record from the live Plate API.
 
         Args:
             plateid: Numeric plate identifier.
+            strict: Re-raise ``PlateAPIUnavailable`` instead of returning
+                ``None``, so a caller can retry an outage. Legacy ids still
+                return ``None``: their callers fall back to the legacy files.
 
         Returns:
             The decoded JSON info dict, or ``None`` when the plate does not
-            exist (404) or the API cannot be reached. Use ``lookup_plate`` to
-            tell those apart.
+            exist (404) or (unless ``strict``) the API cannot be reached.
         """
         try:
             return self.lookup_plate(plateid)
         except PlateAPIUnavailable:
+            if strict and plateid >= self.legacy_plateid_threshold:
+                raise
             LOGGER.error("Cannot find plateid info.", exc_info=True)
             return None
 
@@ -215,13 +219,14 @@ class HTEPlateAPI:
         map_df["sample_no"] = map_df.Sample
         return map_df.to_dict(orient="records")
 
-    def get_info_plateid(self, plateid: int):
+    def get_info_plateid(self, plateid: int, strict: bool = False):
         """Return the platemap dict-list associated with ``plateid``.
 
         Falls back to ``HTELegacyAPI`` for legacy plate ids and to ``None``
-        when no ``screening_map_id`` is published for the plate.
+        when no ``screening_map_id`` is published for the plate. ``strict``
+        is passed to ``get_info``.
         """
-        infod = self.get_info(plateid)
+        infod = self.get_info(plateid, strict=strict)
         if infod is None:
             if plateid < self.legacy_plateid_threshold:
                 return self.legacy_api.get_info_plateid(plateid)
@@ -231,9 +236,12 @@ class HTEPlateAPI:
         screening_map_id = infod["screening_map_id"]
         return self.get_platemapdlist(screening_map_id)
 
-    def get_platemap_plateid(self, plateid: int):
-        """Return the platemap for ``plateid``, using legacy paths when needed."""
-        infolist = self.get_info_plateid(plateid)
+    def get_platemap_plateid(self, plateid: int, strict: bool = False):
+        """Return the platemap for ``plateid``, using legacy paths when needed.
+
+        With ``strict``, an unreachable live API raises ``PlateAPIUnavailable``.
+        """
+        infolist = self.get_info_plateid(plateid, strict=strict)
         if infolist is None:
             if plateid < self.legacy_plateid_threshold:
                 return self.legacy_api.get_platemap_plateid(plateid)

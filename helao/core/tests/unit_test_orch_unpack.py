@@ -62,7 +62,7 @@ def _check_verify_plate_in_params_no_access() -> bool:
 def _check_verify_plate_in_params_valid_platemap() -> bool:
     calls = []
 
-    def _get_platemap_plateid(pid_val):
+    def _get_platemap_plateid(pid_val, strict=False):
         calls.append(pid_val)
         return {"some": "platemap"}
 
@@ -80,7 +80,7 @@ def _check_verify_plate_in_params_valid_platemap() -> bool:
 def _check_verify_plate_in_params_access_but_no_platemap() -> bool:
     orig = orch_unpack.PLATE_API
     orch_unpack.PLATE_API = SimpleNamespace(
-        has_access=True, get_platemap_plateid=lambda pid_val: None
+        has_access=True, get_platemap_plateid=lambda pid_val, strict=False: None
     )
     try:
         # solid_plate_id branch, has_access True but no platemap found for either key
