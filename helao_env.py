@@ -1,18 +1,21 @@
 """Install the packages a station's servers need, from its config prefixes.
 
-    python helao_env.py setup  <prefix|deployment/prefix|path> ...
-    python helao_env.py update [<prefix> ...]
+    python helao_env.py setup  --backend {conda,pixi} <prefix|deployment/prefix|path> ...
+    python helao_env.py update --backend {conda,pixi} [<prefix> ...]
 
-Called by setup_env/update_env with the base pixi env's python. The host
-workspace <repo>/.helao-env/pixi.toml is composed from the tracked base
-pixi.toml plus the env files of the configs' server folders
-(pixi_compose.py), its lock is seeded from the tracked pixi.lock, and
-`pixi install` applies it. A prefix resolves against every
-helao/deploy/*/configs/; one found in several deployments is asked about on
-a terminal and is an error without one. Resolved config paths are recorded
-in <root>/STATES/setup_env_prefixes.json per config root; the env var
-HELAO_STATION_PREFIXES (set by the env's activation) lists those files, so a
-later update with no arguments reinstalls the same set.
+Called by setup_env/update_env inside the base env, which names the backend.
+conda (the default env `helao`): one merged `conda env update` from the
+server folders' environment*.yml, then `uv pip install` per folder
+requirements.txt. pixi (opt-in, `setup_env --pixi`): the host workspace
+<repo>/.helao-env/pixi.toml is composed from the tracked base pixi.toml plus
+the same env files (pixi_compose.py), its lock is seeded from the tracked
+pixi.lock, and `pixi install` applies it. A prefix resolves against every
+helao/deploy/*/configs/; one found in several deployments is asked about on a
+terminal and is an error without one. Resolved config paths are recorded in
+<root>/STATES/setup_env_prefixes.json per config root; the env var
+HELAO_STATION_PREFIXES lists those files (conda: set in the env's config
+vars; pixi: set by the workspace's activation), so a later update with no
+arguments reinstalls the same set.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -156,9 +160,39 @@ def _pixi() -> str:
     )
 
 
-def _run(cmd: list[str]) -> None:
+def merge_environment(folders) -> dict | None:
+    """One conda env spec from every folder's environment.yml, then
+    environment_<platform>.yml (union, order kept)."""
+    channels: list[str] = []
+    deps: list[str] = []
+    pip: list[str] = []
+    for folder in sorted(folders):
+        for name in ("environment.yml", f"environment_{platform_tag()}.yml"):
+            f = Path(folder) / name
+            if not f.is_file():
+                continue
+            data = _yaml().load(f.read_text(encoding="utf-8")) or {}
+            channels += [c for c in data.get("channels", []) if c not in channels]
+            for d in data.get("dependencies", []):
+                if isinstance(d, dict):
+                    pip += [p for p in d.get("pip", []) if p not in pip]
+                elif d not in deps:
+                    deps.append(d)
+    if not deps and not pip:
+        return None
+    return {
+        "channels": channels or ["conda-forge"],
+        "dependencies": deps + ([{"pip": pip}] if pip else []),
+    }
+
+
+def _conda() -> str:
+    return os.environ.get("CONDA_EXE", "conda")
+
+
+def _run(cmd: list[str], env: dict | None = None) -> None:
     print("+ " + " ".join(cmd), flush=True)
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, env=env)
 
 
 def pip_env_overrides(folder) -> dict[str, str]:
@@ -184,6 +218,22 @@ def pip_env_overrides(folder) -> dict[str, str]:
         (str(k).upper() if win else str(k)): "" if v is None else str(v)
         for k, v in data.items()
     }
+
+
+def _child_env(over: dict[str, str]) -> dict[str, str] | None:
+    """os.environ plus expanded overrides; an empty value unsets the variable."""
+    if not over:
+        return None
+    subs = {"{prefix}": sys.prefix, "{PATH}": os.environ.get("PATH", "")}
+    env = dict(os.environ)
+    for k, v in over.items():
+        for a, b in subs.items():
+            v = v.replace(a, b)
+        env[k] = v
+    for k, v in over.items():
+        if v == "":
+            env.pop(k, None)
+    return env
 
 
 def _warn(msg: str) -> None:
@@ -401,6 +451,66 @@ def ensure_hte(
 
 
 def install(
+    folders, *, backend: str, states_files=(), runner=None, dry_run: bool = False
+):
+    """Install the folders' packages into the running env with ``backend``."""
+    if backend == "conda":
+        return install_conda(folders, runner=runner or _run, dry_run=dry_run)
+    return install_pixi(
+        folders, states_files=states_files, runner=runner, dry_run=dry_run
+    )
+
+
+def install_conda(folders, runner=_run, dry_run: bool = False) -> list[list[str]]:
+    """Conda first (one merged update), then uv per folder requirements.txt.
+
+    A folder's pip_env_<platform>.yml overrides reach only that folder's uv
+    command; the runner is called ``runner(cmd, env)`` (env None = inherit).
+    """
+    cmds: list[list[str]] = []
+    overs: list[dict] = []
+    env = merge_environment(folders)
+    tmpdir = Path(tempfile.mkdtemp())
+    try:
+        if env is not None:
+            tmp = tmpdir / "station_env.yml"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                _yaml().dump(env, fh)
+            cmds.append(
+                [
+                    _conda(),
+                    "env",
+                    "update",
+                    "--solver=rattler",
+                    "--prefix",
+                    sys.prefix,
+                    "-f",
+                    str(tmp),
+                ]
+            )
+            overs.append({})
+        for folder in sorted(folders):
+            req = Path(folder) / "requirements.txt"
+            over = pip_env_overrides(folder)  # also warns on a stray pip_env file
+            if req.is_file():
+                cmds.append(
+                    ["uv", "pip", "install", "--python", sys.executable, "-r", str(req)]
+                )
+                overs.append(over)
+        for cmd, over in zip(cmds, overs):
+            if dry_run:
+                note = "".join(f"  [env {k}={v}]" for k, v in over.items())
+                print("+ " + " ".join(cmd) + note, flush=True)
+                if cmd is cmds[0] and env is not None:
+                    print(f"  conda dependencies: {env['dependencies']}", flush=True)
+            else:
+                runner(cmd, _child_env(over))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return cmds
+
+
+def install_pixi(
     folders, states_files=(), runner=None, dry_run: bool = False, workspace=None
 ) -> dict:
     """Compose <workspace>/pixi.toml, seed its lock, run `pixi install`, and
@@ -506,12 +616,17 @@ def _write_states(states: Path, cfg) -> None:
     states.write_text(json.dumps(sorted(known), indent=2), encoding="utf-8")
 
 
-def record(configs) -> list[Path]:
+def record(configs, *, backend: str, runner=None) -> list[Path]:
     """Add ``configs`` to <root>/STATES/setup_env_prefixes.json; return every
-    states file (those already in HELAO_STATION_PREFIXES plus those written)."""
+    states file (those already in HELAO_STATION_PREFIXES plus those written).
+
+    conda keeps the pointer in the env's config vars, so it is set here;
+    pixi's comes from the composed workspace's activation.
+    """
     from helao.helpers.config_loader import read_config
 
     files = set(_states_files(os.environ))
+    wrote = False
     for cfg in configs:
         root = read_config(str(cfg)).get("root")
         if not root:
@@ -520,7 +635,22 @@ def record(configs) -> list[Path]:
         states = (REPO_ROOT / root).resolve() / "STATES" / STATES_FILE
         _write_states(states, cfg)
         files.add(states)
-    return sorted(files)
+        wrote = True
+    out = sorted(files)
+    if backend == "conda" and wrote:
+        (runner or _run)(
+            [
+                _conda(),
+                "env",
+                "config",
+                "vars",
+                "set",
+                "--prefix",
+                sys.prefix,
+                f"{ENV_VAR}={os.pathsep.join(map(str, out))}",
+            ]
+        )
+    return out
 
 
 _PANEL_KEYS = ("action_vis", "live_vis", "control_vis")
@@ -596,6 +726,7 @@ def main(argv=None) -> int:
 
     p = argparse.ArgumentParser(prog="helao_env.py")
     p.add_argument("mode", choices=["setup", "update"])
+    p.add_argument("--backend", choices=["conda", "pixi"], required=True)
     p.add_argument("prefixes", nargs="*")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
@@ -661,18 +792,28 @@ def main(argv=None) -> int:
         ):
             act(required=unresolved or hte_used)
         if not configs:
+            base = (
+                "pixi.toml"
+                if a.backend == "pixi"
+                else f"helao_dev_{platform_tag()}.yml + requirements.txt"
+            )
             if a.mode == "setup":
                 print(
-                    "no config prefix given: base env only (pixi.toml). Add "
+                    f"no config prefix given: base env only ({base}). Add "
                     "config prefixes to setup_env to also install a station's "
                     "server packages."
                 )
-            else:
+            elif a.backend == "pixi":
                 print(
                     "no station configs given or recorded: base env only. A "
-                    "host moving from conda must run setup_env <config prefix> "
+                    "host moving from conda must run setup_env --pixi <config prefix> "
                     "... once; the record is <root>/STATES/setup_env_prefixes.json, only its "
                     "HELAO_STATION_PREFIXES pointer lived in the conda env."
+                )
+            else:
+                print(
+                    f"no station configs given or recorded: base env only ({base}). "
+                    "Run setup_env <config prefix> ... to add a station."
                 )
         folders: set[Path] = set()
         for cfg in configs:
@@ -680,9 +821,9 @@ def main(argv=None) -> int:
         states = _states_files(os.environ)
         if a.prefixes:  # computed, not written: record() runs after install
             states = sorted(set(states) | set(states_paths(configs)))
-        install(folders, states_files=states, dry_run=a.dry_run)
+        install(folders, backend=a.backend, states_files=states, dry_run=a.dry_run)
         if a.prefixes and not a.dry_run:
-            record(configs)
+            record(configs, backend=a.backend)
         for folder in sorted(folders):
             if (folder / "README.md").is_file():
                 print(f"vendor notes: {folder / 'README.md'}")

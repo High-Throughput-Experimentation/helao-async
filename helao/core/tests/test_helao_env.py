@@ -95,8 +95,8 @@ def test_record_creates_states_and_returns_every_states_file(tmp_path, monkeypat
     other = tmp_path / "other_states.json"
     other.write_text("[]", encoding="utf-8")
     monkeypatch.setenv(he.ENV_VAR, str(other))
-    he.record([cfg1])
-    files = he.record([cfg2])
+    he.record([cfg1], backend="pixi")
+    files = he.record([cfg2], backend="pixi")
     mine = root / "STATES" / he.STATES_FILE
     data = json.loads(mine.read_text(encoding="utf-8"))
     assert data == sorted([str(cfg1.resolve()), str(cfg2.resolve())])
@@ -108,7 +108,7 @@ def test_relative_root_resolves_against_repo_root(tmp_path, monkeypatch):
     monkeypatch.delenv(he.ENV_VAR, raising=False)
     cfg = tmp_path / "c.yml"
     cfg.write_text("root: rel_root\nservers: {}\n", encoding="utf-8")
-    he.record([cfg])
+    he.record([cfg], backend="pixi")
     assert (tmp_path / "rel_root" / "STATES" / he.STATES_FILE).is_file()
 
 
@@ -131,9 +131,9 @@ def test_main_update_without_records_tells_a_migrating_host_to_pass_prefixes(
     monkeypatch.delenv(he.ENV_VAR, raising=False)
     seen = []
     monkeypatch.setattr(he, "install", lambda folders, **k: seen.append((folders, k)))
-    assert he.main(["update"]) == 0
+    assert he.main(["--backend", "pixi", "update"]) == 0
     out = capsys.readouterr().out
-    assert "setup_env <config prefix>" in out and "conda" in out
+    assert "setup_env --pixi <config prefix>" in out and "conda" in out
     assert seen == [(set(), {"states_files": [], "dry_run": False})]
 
 
@@ -143,13 +143,13 @@ def test_main_setup_without_prefixes_installs_base_only(monkeypatch, capsys):
         he, "install", lambda folders, **k: calls.append(("install", folders))
     )
     monkeypatch.setattr(he, "record", lambda *a, **k: calls.append(("record",)))
-    assert he.main(["setup"]) == 0
+    assert he.main(["--backend", "pixi", "setup"]) == 0
     assert calls == [("install", set())]
     assert "no config prefix given" in capsys.readouterr().out
 
 
 def test_main_bad_prefix_exits_2(capsys):
-    assert he.main(["setup", "definitely_not_a_config"]) == 2
+    assert he.main(["--backend", "pixi", "setup", "definitely_not_a_config"]) == 2
     assert "error:" in capsys.readouterr().err
 
 
@@ -172,7 +172,7 @@ def test_malformed_states_json_names_the_file(tmp_path, monkeypatch, capsys):
     states = tmp_path / "s.json"
     states.write_text("[not json", encoding="utf-8")
     monkeypatch.setenv(he.ENV_VAR, str(states))
-    assert he.main(["update"]) == 2
+    assert he.main(["--backend", "pixi", "update"]) == 2
     assert "s.json" in capsys.readouterr().err
 
 
@@ -184,7 +184,7 @@ def test_record_malformed_states_json_raises_env_error(tmp_path, monkeypatch):
     cfg.write_text(f"root: {root}\nservers: {{}}\n", encoding="utf-8")
     monkeypatch.delenv(he.ENV_VAR, raising=False)
     with pytest.raises(he.EnvSetupError, match=he.STATES_FILE):
-        he.record([cfg])
+        he.record([cfg], backend="pixi")
 
 
 def test_main_missing_tool_exits_2(monkeypatch, capsys):
@@ -193,14 +193,14 @@ def test_main_missing_tool_exits_2(monkeypatch, capsys):
 
     monkeypatch.setattr(he, "_run", boom)
     monkeypatch.setattr(he, "install", lambda folders, **kw: boom(["x"]))
-    assert he.main(["setup", "test/goldenreflex"]) == 2
+    assert he.main(["--backend", "pixi", "setup", "test/goldenreflex"]) == 2
     assert "error:" in capsys.readouterr().err
 
 
 def test_main_malformed_yaml_config_exits_2(tmp_path, capsys):
     cfg = tmp_path / "bad.yml"
     cfg.write_text("servers: [unclosed\n  x: : :\n", encoding="utf-8")
-    assert he.main(["setup", str(cfg)]) == 2
+    assert he.main(["--backend", "pixi", "setup", str(cfg)]) == 2
     assert "error:" in capsys.readouterr().err
 
 
@@ -244,7 +244,7 @@ def test_pip_env_not_flat_mapping_is_a_clean_error(tmp_path, monkeypatch, body, 
     cfg = tmp_path / "c.yml"
     cfg.write_text("servers: {}\n", encoding="utf-8")
     monkeypatch.setattr(he, "server_folders", lambda c: {f})
-    assert he.main(["setup", str(cfg), "--dry-run"]) == 2
+    assert he.main(["--backend", "pixi", "setup", str(cfg), "--dry-run"]) == 2
     assert "flat VAR: value mapping" in capsys.readouterr().err
 
 
@@ -291,7 +291,7 @@ def test_install_writes_manifest_seeds_lock_and_runs_pixi(tmp_path, monkeypatch)
     f = tmp_path / "srv"
     _env(f, "dependencies: [pyserial]\n")
     cmds = []
-    he.install(
+    he.install_pixi(
         {f}, states_files=[tmp_path / "s.json"], runner=cmds.append, workspace=ws
     )
     m = tomllib.loads((ws / "pixi.toml").read_text(encoding="utf-8"))
@@ -305,7 +305,9 @@ def test_install_writes_manifest_seeds_lock_and_runs_pixi(tmp_path, monkeypatch)
 
 def test_install_dry_run_prints_and_writes_nothing(tmp_path, monkeypatch, capsys):
     ws = _ws_base(tmp_path, monkeypatch)
-    he.install(set(), dry_run=True, runner=lambda c: pytest.fail("ran"), workspace=ws)
+    he.install_pixi(
+        set(), dry_run=True, runner=lambda c: pytest.fail("ran"), workspace=ws
+    )
     out = capsys.readouterr().out
     assert "[dependencies]" in out and "pixi install --manifest-path" in out
     assert not ws.exists()
@@ -317,7 +319,7 @@ def test_install_reports_compose_conflicts_as_env_errors(tmp_path, monkeypatch):
     _env(a, "dependencies: [pyvisa=1.13]\n")
     _env(b, "dependencies: [pyvisa=1.14]\n")
     with pytest.raises(he.EnvSetupError, match="pyvisa"):
-        he.install({a, b}, runner=lambda c: None, workspace=ws)
+        he.install_pixi({a, b}, runner=lambda c: None, workspace=ws)
 
 
 def test_install_warns_on_base_drift(tmp_path, monkeypatch, capsys):
@@ -328,7 +330,7 @@ def test_install_warns_on_base_drift(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         pc, "drift", lambda *a: seen.append(a) or [("numpy", "2.2.6", "2.5.4")]
     )
-    he.install(set(), runner=lambda c: None, workspace=ws)
+    he.install_pixi(set(), runner=lambda c: None, workspace=ws)
     assert seen == [(he.BASE_LOCK, ws / "pixi.lock", "linux-64")]
     assert "base package numpy 2.2.6 -> 2.5.4" in capsys.readouterr().err
 
@@ -383,10 +385,10 @@ def test_failed_install_records_nothing_and_success_records(tmp_path, monkeypatc
         raise subprocess.CalledProcessError(1, cmd)
 
     monkeypatch.setattr(he, "_run", fail)
-    assert he.main(["setup", "x"]) == 2
+    assert he.main(["--backend", "pixi", "setup", "x"]) == 2
     assert not states.exists()
     monkeypatch.setattr(he, "_run", lambda cmd: None)
-    assert he.main(["setup", "x"]) == 0
+    assert he.main(["--backend", "pixi", "setup", "x"]) == 0
     assert json.loads(states.read_text(encoding="utf-8")) == [str(cfg.resolve())]
 
 
@@ -396,7 +398,7 @@ def test_dry_run_with_prefix_shows_states_path_and_writes_nothing(
     ws = _ws_base(tmp_path, monkeypatch)
     monkeypatch.setattr(he, "WORKSPACE", ws)
     _, states = _station_cfg(tmp_path, monkeypatch)
-    assert he.main(["setup", "x", "--dry-run"]) == 0
+    assert he.main(["--backend", "pixi", "setup", "x", "--dry-run"]) == 0
     assert str(states) in capsys.readouterr().out
     assert not states.exists() and not ws.exists()
 
@@ -412,7 +414,7 @@ def test_failed_install_restores_the_previous_workspace(tmp_path, monkeypatch):
         raise subprocess.CalledProcessError(1, cmd)
 
     with pytest.raises(subprocess.CalledProcessError):
-        he.install(set(), runner=fail, workspace=ws)
+        he.install_pixi(set(), runner=fail, workspace=ws)
     for n in ("pixi.toml", "pixi.lock", ".seed"):
         assert (ws / n).read_text(encoding="utf-8") == f"A-{n}"
 
@@ -1036,14 +1038,16 @@ def test_main_clones_hte_when_a_prefix_only_resolves_after_the_clone(
     monkeypatch.setattr(he, "resolve_config", fake_resolve)
     monkeypatch.setattr(he, "config_hte_use", lambda c: "hte")
     _stub_install(monkeypatch)
-    assert he.main(["setup", "eche10"]) == 0
+    assert he.main(["--backend", "pixi", "setup", "eche10"]) == 0
     assert calls == [{"dry_run": False}]
 
 
 def test_main_never_touches_a_tracked_hte(monkeypatch):
     monkeypatch.setattr(he, "hte_state", lambda *a, **k: "tracked")
     _stub_install(monkeypatch)
-    assert he.main(["setup"]) == 0  # the autouse stub raises if ensure_hte is reached
+    assert (
+        he.main(["--backend", "pixi", "setup"]) == 0
+    )  # the autouse stub raises if ensure_hte is reached
 
 
 def test_update_replay_clones_hte_then_reinstalls_the_replayed_configs(
@@ -1069,7 +1073,7 @@ def test_update_replay_clones_hte_then_reinstalls_the_replayed_configs(
     monkeypatch.setattr(he, "server_folders", lambda c: seen.append(c) or {folder})
     monkeypatch.setattr(he, "install", lambda folders, **k: installed.append(folders))
     monkeypatch.setattr(he, "record", lambda configs, **k: [])
-    assert he.main(["update"]) == 0
+    assert he.main(["--backend", "pixi", "update"]) == 0
     assert calls == [{"dry_run": False}]
     assert seen == [cfg]
     assert installed == [{folder}]
@@ -1131,7 +1135,7 @@ def _resolve_to(monkeypatch, cfg):
 def test_repo_with_a_non_hte_config_is_still_pulled(monkeypatch, tmp_path):
     calls, installed = _spy(monkeypatch, "repo", use="none")
     _resolve_to(monkeypatch, _cfg_file(tmp_path))
-    assert he.main(["setup", "x"]) == 0
+    assert he.main(["--backend", "pixi", "setup", "x"]) == 0
     assert calls == [{"dry_run": False}] and installed == [{Path("f")}]
 
 
@@ -1141,7 +1145,7 @@ def test_repo_pull_failure_is_tolerated_when_hte_is_not_needed(
     err = he.subprocess.CalledProcessError(1, ["git"])
     calls, installed = _spy(monkeypatch, "repo", use="none", ensure=err)
     _resolve_to(monkeypatch, _cfg_file(tmp_path))
-    assert he.main(["setup", "x"]) == 0
+    assert he.main(["--backend", "pixi", "setup", "x"]) == 0
     assert installed == [{Path("f")}]
     assert "hte not updated" in capsys.readouterr().err
 
@@ -1150,7 +1154,7 @@ def test_repo_pull_failure_aborts_when_a_config_needs_hte(monkeypatch, tmp_path)
     err = he.subprocess.CalledProcessError(1, ["git"])
     calls, installed = _spy(monkeypatch, "repo", use="hte", ensure=err)
     _resolve_to(monkeypatch, _cfg_file(tmp_path))
-    assert he.main(["setup", "x"]) == 2
+    assert he.main(["--backend", "pixi", "setup", "x"]) == 2
     assert installed == []
 
 
@@ -1160,7 +1164,7 @@ def test_no_arg_update_clones_a_missing_hte_for_non_hte_records(monkeypatch, tmp
     states.write_text(json.dumps([str(cfg)]), encoding="utf-8")
     monkeypatch.setenv(he.ENV_VAR, str(states))
     calls, installed = _spy(monkeypatch, "missing", use="none")
-    assert he.main(["update"]) == 0
+    assert he.main(["--backend", "pixi", "update"]) == 0
     assert calls == [{"dry_run": False}] and installed == [{Path("f")}]
 
 
@@ -1170,7 +1174,7 @@ def test_unknown_hte_state_degrades_with_a_warning(monkeypatch, tmp_path, capsys
 
     calls, installed = _spy(monkeypatch, boom, use="none")
     _resolve_to(monkeypatch, _cfg_file(tmp_path))
-    assert he.main(["setup", "x"]) == 0
+    assert he.main(["--backend", "pixi", "setup", "x"]) == 0
     assert calls == [] and installed == [{Path("f")}]
     assert "hte state unknown" in capsys.readouterr().err
 
@@ -1181,7 +1185,7 @@ def test_unknown_hte_state_aborts_when_hte_is_needed(monkeypatch, tmp_path):
 
     calls, installed = _spy(monkeypatch, boom, use="unresolved")
     _resolve_to(monkeypatch, _cfg_file(tmp_path))
-    assert he.main(["setup", "x"]) == 2
+    assert he.main(["--backend", "pixi", "setup", "x"]) == 2
     assert calls == [] and installed == []
 
 
@@ -1192,7 +1196,7 @@ def test_dry_run_reaches_ensure_hte_and_stops_before_resolving(monkeypatch, caps
         raise he.ConfigNotFound("no config named 'x'")
 
     monkeypatch.setattr(he, "resolve_config", nf)
-    assert he.main(["setup", "--dry-run", "x"]) == 0
+    assert he.main(["--backend", "pixi", "setup", "--dry-run", "x"]) == 0
     assert calls == [{"dry_run": True}] and installed == []
     out = capsys.readouterr().out
     assert "hte: would be pulled" in out and "base env only" not in out
@@ -1205,7 +1209,7 @@ def test_unrelated_resolve_errors_do_not_clone(monkeypatch):
         raise he.EnvSetupError("exists in several deployments")
 
     monkeypatch.setattr(he, "resolve_config", amb)
-    assert he.main(["setup", "x"]) == 2
+    assert he.main(["--backend", "pixi", "setup", "x"]) == 2
     assert calls == []
 
 
@@ -1224,7 +1228,7 @@ def test_failed_clone_without_a_prefix_warns_and_installs(
     monkeypatch.setenv(he.ENV_VAR, str(states))
     err = he.subprocess.CalledProcessError(1, ["git"])
     calls, installed = _spy(monkeypatch, "missing", use="none", ensure=err)
-    assert he.main(["update"]) == 0
+    assert he.main(["--backend", "pixi", "update"]) == 0
     assert len(calls) == 1 and installed == [{Path("f")}]
     assert "hte not updated" in capsys.readouterr().err
 
@@ -1236,7 +1240,7 @@ def test_failed_clone_aborts_when_a_recorded_config_uses_hte(monkeypatch, tmp_pa
     monkeypatch.setenv(he.ENV_VAR, str(states))
     err = he.subprocess.CalledProcessError(1, ["git"])
     calls, installed = _spy(monkeypatch, "missing", use="hte", ensure=err)
-    assert he.main(["update"]) == 2
+    assert he.main(["--backend", "pixi", "update"]) == 2
     assert installed == []
 
 
@@ -1244,7 +1248,204 @@ def test_update_dry_run_with_a_vanished_hte_config_stops_early(monkeypatch, caps
     calls, installed = _spy(monkeypatch, "missing", use="none")
     monkeypatch.setattr(he, "_recorded_paths_exist", lambda: False)
     monkeypatch.setattr(he, "stored_configs", lambda: [])
-    assert he.main(["update", "--dry-run"]) == 0
+    assert he.main(["--backend", "pixi", "update", "--dry-run"]) == 0
     assert calls == [{"dry_run": True}] and installed == []
     out = capsys.readouterr().out
     assert "hte: would be pulled" in out and "base env only" not in out
+
+
+# --- conda backend (restored from unstable, spec 2026-12-07) ---------------
+
+
+def test_merge_unions_channels_deps_and_pip(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _env(a, "channels: [conda-forge]\ndependencies: [pyserial, {pip: [x==1]}]\n")
+    _env(
+        b,
+        "channels: [conda-forge, other]\ndependencies: [pyserial, pyvisa=1.13, {pip: [x==2]}]\n",
+    )
+    env = he.merge_environment({a, b})
+    assert env is not None
+    assert env["channels"] == ["conda-forge", "other"]
+    assert env["dependencies"][:2] == ["pyserial", "pyvisa=1.13"]
+    assert env["dependencies"][-1] == {"pip": ["x==1", "x==2"]}
+
+
+def test_merge_none_when_no_env_files(tmp_path):
+    assert he.merge_environment({tmp_path}) is None
+
+
+def test_platform_file_merged_only_for_matching_platform(tmp_path, monkeypatch):
+    a = tmp_path / "a"
+    _env(a, "dependencies: [base]\n")
+    (a / "environment_win-64.yml").write_text("dependencies: [winonly]\n", "utf-8")
+    (a / "environment_linux-64.yml").write_text("dependencies: [linonly]\n", "utf-8")
+    monkeypatch.setattr(he, "platform_tag", lambda: "win-64")
+    assert he.merge_environment({a})["dependencies"] == ["base", "winonly"]
+    monkeypatch.setattr(he, "platform_tag", lambda: "linux-64")
+    assert he.merge_environment({a})["dependencies"] == ["base", "linonly"]
+
+
+def test_install_conda_runs_conda_once_then_uv_per_folder(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _env(a, "dependencies: [pyserial]\n")
+    b.mkdir()
+    (b / "requirements.txt").write_text("nidaqmx\n", encoding="utf-8")
+    cmds = []
+    he.install_conda({a, b}, runner=lambda c, e=None: cmds.append(c))
+    assert [c[1:3] for c in cmds] == [["env", "update"], ["pip", "install"]]
+    assert cmds[0][cmds[0].index("--prefix") + 1] == sys.prefix
+    assert cmds[1][-1] == str(b / "requirements.txt")
+
+
+def test_install_conda_removes_tmp_dir_and_dry_run_prints_plus_form(tmp_path, capsys):
+    a = tmp_path / "a"
+    _env(a, "dependencies: [pyserial]\n")
+    seen = []
+    he.install_conda(
+        {a}, runner=lambda cmd, env=None: seen.append(Path(cmd[-1]).parent)
+    )
+    assert not seen[0].exists()
+    he.install_conda({a}, dry_run=True)
+    assert capsys.readouterr().out.startswith("+ ")
+
+
+def test_pip_env_reaches_only_its_folder_and_expands(tmp_path, monkeypatch):
+    monkeypatch.setattr(he, "platform_tag", lambda: "linux-64")
+    monkeypatch.setenv("PATH", "/orig")
+    monkeypatch.setenv("FC_LD", "keepme")
+    monkeypatch.delenv("CC", raising=False)
+    a = _pip_folder(tmp_path, "a", 'CC: gcc\nFC_LD: ""\nPATH: "{prefix}/bin;{PATH}"\n')
+    b = _pip_folder(tmp_path, "b", None)
+    _env(tmp_path / "c", "dependencies: [pyserial]\n")
+    calls = []
+    he.install_conda(
+        {a, b, tmp_path / "c"}, runner=lambda c, e=None: calls.append((c, e))
+    )
+    by_dir = {
+        Path(c[-1]).parent.name if c[1] == "pip" else "conda": e for c, e in calls
+    }
+    assert by_dir["conda"] is None and by_dir["b"] is None
+    env = by_dir["a"]
+    assert env["CC"] == "gcc"
+    assert "FC_LD" not in env
+    assert env["PATH"] == f"{sys.prefix}/bin;/orig"
+    assert "CC" not in os.environ and os.environ["FC_LD"] == "keepme"
+
+
+def test_install_conda_dry_run_shows_templates_and_conda_deps(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(he, "platform_tag", lambda: "linux-64")
+    a = _pip_folder(tmp_path, "a", "CC: gcc\nPATH: '{prefix}\\Library;{PATH}'\n")
+    _env(a, "dependencies: [pyserial]\n")
+    he.install_conda({a}, dry_run=True)
+    out = capsys.readouterr().out
+    assert "CC=gcc" in out and "PATH={prefix}\\Library;{PATH}" in out
+    assert "['pyserial']" in out
+
+
+def test_gpsim_folder_conda_env_brings_pytorch_and_gpytorch():
+    cfg = he.resolve_config("test/demo1")
+    env = he.merge_environment(he.server_folders(cfg))
+    assert env is not None
+    assert {"pytorch-cpu", "gpytorch"} <= set(env["dependencies"])
+
+
+def test_install_dispatches_on_backend(monkeypatch):
+    seen = []
+    monkeypatch.setattr(he, "install_conda", lambda f, **k: seen.append("conda"))
+    monkeypatch.setattr(he, "install_pixi", lambda f, **k: seen.append("pixi"))
+    he.install(set(), backend="conda")
+    he.install(set(), backend="pixi", states_files=[Path("s")])
+    assert seen == ["conda", "pixi"]
+
+
+def _two_cfgs(tmp_path):
+    root = tmp_path / "rel_root"
+    cfgs = []
+    for n in ("c1", "c2"):
+        c = tmp_path / f"{n}.yml"
+        c.write_text(f"root: {root}\nservers: {{}}\n", encoding="utf-8")
+        cfgs.append(c)
+    return root, cfgs
+
+
+def test_record_conda_sets_the_env_var_to_every_states_file(tmp_path, monkeypatch):
+    root, (cfg1, cfg2) = _two_cfgs(tmp_path)
+    other = tmp_path / "other_states.json"
+    other.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv(he.ENV_VAR, str(other))
+    calls = []
+    he.record([cfg1], backend="conda", runner=calls.append)
+    files = he.record([cfg2], backend="conda", runner=calls.append)
+    mine = root / "STATES" / he.STATES_FILE
+    data = json.loads(mine.read_text(encoding="utf-8"))
+    assert data == sorted([str(cfg1.resolve()), str(cfg2.resolve())])
+    assert files == sorted([other, mine])
+    assert calls[-1][:4] == [he._conda(), "env", "config", "vars"]
+    assert calls[-1][-1] == f"{he.ENV_VAR}=" + os.pathsep.join(
+        sorted([str(other), str(mine)])
+    )
+
+
+def test_record_pixi_runs_nothing(tmp_path, monkeypatch):
+    monkeypatch.delenv(he.ENV_VAR, raising=False)
+    _, (cfg1, _) = _two_cfgs(tmp_path)
+    calls = []
+    he.record([cfg1], backend="pixi", runner=calls.append)
+    assert calls == []
+
+
+def test_record_conda_without_root_runs_nothing(tmp_path, monkeypatch):
+    monkeypatch.delenv(he.ENV_VAR, raising=False)
+    cfg = tmp_path / "c.yml"
+    cfg.write_text("servers: {}\n", encoding="utf-8")
+    calls = []
+    assert he.record([cfg], backend="conda", runner=calls.append) == []
+    assert calls == []
+
+
+def test_main_requires_backend(capsys):
+    with pytest.raises(SystemExit) as exc:
+        he.main(["setup"])
+    assert exc.value.code == 2
+    assert "--backend" in capsys.readouterr().err
+
+
+def test_main_rejects_a_leaked_pixi_flag():
+    with pytest.raises(SystemExit):
+        he.main(["--backend", "conda", "setup", "--pixi"])
+
+
+def test_main_passes_the_backend_to_install_and_record(monkeypatch, tmp_path):
+    cfg = tmp_path / "c.yml"
+    cfg.write_text("root: x\nservers: {}\n", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(he, "hte_state", lambda *a, **k: "repo")
+    monkeypatch.setattr(he, "ensure_hte", lambda **k: "pulled")
+    monkeypatch.setattr(he, "config_hte_use", lambda c: "none")
+    monkeypatch.setattr(he, "resolve_config", lambda arg, *a, **k: cfg)
+    monkeypatch.setattr(he, "server_folders", lambda c: set())
+    monkeypatch.setattr(he, "states_paths", lambda c: [])
+    monkeypatch.setattr(
+        he, "install", lambda folders, **k: seen.append(("install", k["backend"]))
+    )
+    monkeypatch.setattr(
+        he, "record", lambda configs, **k: seen.append(("record", k["backend"]))
+    )
+    assert he.main(["--backend", "conda", "setup", "x"]) == 0
+    assert seen == [("install", "conda"), ("record", "conda")]
+
+
+def test_main_conda_messages_name_the_conda_base(monkeypatch, capsys):
+    monkeypatch.delenv(he.ENV_VAR, raising=False)
+    monkeypatch.setattr(he, "hte_state", lambda *a, **k: "repo")
+    monkeypatch.setattr(he, "ensure_hte", lambda **k: "pulled")
+    monkeypatch.setattr(he, "install", lambda folders, **k: None)
+    assert he.main(["--backend", "conda", "setup"]) == 0
+    out = capsys.readouterr().out
+    assert f"helao_dev_{he.platform_tag()}.yml" in out and "pixi.toml" not in out
+    assert he.main(["--backend", "conda", "update"]) == 0
+    out = capsys.readouterr().out
+    assert "setup_env" in out and "moving from conda" not in out
