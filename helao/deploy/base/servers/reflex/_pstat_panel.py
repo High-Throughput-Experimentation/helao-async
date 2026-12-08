@@ -19,6 +19,7 @@ from helao.deploy.base.servers.reflex._action import (
     X_COLUMN,
     latest_action_uuid,
     segment_trace_groups,
+    split_on_restart,
 )
 from helao.deploy.base.servers.reflex._pstat import (
     axis_defaults,
@@ -33,6 +34,10 @@ from helao.helpers import config_loader
 
 #: Plots drawn per channel. More would not fit side by side legibly.
 MAX_CHANNELS = 4
+
+#: Marker size in pixels for ``markers`` overlays; xy's default (4) is lost
+#: on a line drawn in a different colour underneath.
+MARKER_SIZE = 7.0
 
 #: Label of the stop button on a single-potentiostat panel before any action
 #: has been seen. The Bokeh panel names the running action once it knows it
@@ -58,7 +63,12 @@ def world_config() -> dict:
 
 
 def make_pstat_panel(
-    prefix: str, title: str, columns: list, axis_map: dict, per_channel: bool
+    prefix: str,
+    title: str,
+    columns: list,
+    axis_map: dict,
+    per_channel: bool,
+    markers=None,
 ):
     """Build one potentiostat panel's module contract.
 
@@ -68,6 +78,13 @@ def make_pstat_panel(
         columns: Columns this server streams, in selector order.
         axis_map: Action name -> default ``(x, y)`` pair.
         per_channel: Whether to draw one plot pair per hardware channel.
+        markers: Optional ``segment -> ([(label, color, mask), ...], note)``.
+            Each mask selects points of the running action's trace to draw as
+            a scatter over it, e.g. instrument overloads; ``note`` (may be
+            empty) is appended to that chart's heading. Return the same
+            labels on every call, masks all False when nothing is flagged:
+            the labels are part of the chart's layout token, so a label that
+            changes rebuilds the chart and resets the operator's zoom.
 
     Returns:
         tuple: ``(state_base, build, panel_id)`` for the module to publish.
@@ -184,16 +201,51 @@ def make_pstat_panel(
                 merged = {**segment, X_COLUMN: segment_x}
                 return xy_pair(merged, self.x_column, self.y_column)
 
+            def marker_traces(segment_x, segment) -> tuple:
+                """Scatter traces and heading note for the running action.
+
+                Each trace is the selected y, NaN wherever its mask is False;
+                plots.traces drops non-finite points, leaving the flagged ones.
+                """
+                x, picked = pick(segment_x, segment)
+                if markers is None or not picked:
+                    return [], ""
+                (y,) = picked.values()
+                y = np.asarray(y, dtype=float)
+                marks, note = markers({**segment, X_COLUMN: segment_x})
+                traces = [
+                    {
+                        "label": name,
+                        "x": x,
+                        "y": np.where(mask, y, np.nan),
+                        "kind": "scatter",
+                        "color": color,
+                        "size": MARKER_SIZE,
+                    }
+                    for name, color, mask in marks
+                ]
+                return traces, note
+
             figures = []
             for label, source in sources:
                 x_all = source.get(X_COLUMN, np.empty(0))
                 series_all = {k: v for k, v in source.items() if k != X_COLUMN}
                 # suffix_names=False: the chart title already names the
                 # segment, so repeating it in every legend entry is noise.
-                for suffix, traces in segment_trace_groups(
+                groups = segment_trace_groups(
                     x_all, series_all, pick, suffix_names=False
-                ):
-                    figures.append((f"{label} {suffix}".strip(), traces))
+                )
+                note = ""
+                if markers is not None:
+                    # Running action only (the first group), as in Bokeh.
+                    _, current = split_on_restart(x_all, series_all)
+                    marks, note = marker_traces(*current)
+                    groups[0][1].extend(marks)
+                for index, (suffix, traces) in enumerate(groups):
+                    heading = f"{label} {suffix}".strip()
+                    if index == 0 and note:
+                        heading = f"{heading} · {note}"
+                    figures.append((heading, traces))
             return figures
 
         def _update_stop_targets(self, snapshot: dict) -> None:

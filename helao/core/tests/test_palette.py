@@ -231,6 +231,11 @@ def test_marker_swatches() -> None:
     )
 
 
+def test_condition_markers_avoid_the_pstat_line_hues() -> None:
+    assert len(set(palette.CONDITION_MARKERS)) == len(palette.CONDITION_MARKERS)
+    assert not set(palette.CONDITION_MARKERS) & set(SERIES[:4])
+
+
 def test_semantic_button_constants() -> None:
     assert palette.BUTTON_PRIMARY_BG == TW["sky-700"]
     assert palette.BUTTON_SUCCESS_BG == TW["green-700"]

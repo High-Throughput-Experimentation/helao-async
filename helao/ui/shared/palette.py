@@ -849,6 +849,20 @@ MARKER_SWATCHES: Final[tuple[str, ...]] = (
 )
 
 # ---------------------------------------------------------------------------
+# Instrument-condition markers
+# ---------------------------------------------------------------------------
+# Points drawn over a live potentiostat trace where the instrument flagged a
+# condition (Gamry overload categories, most severe first). None is a SERIES
+# hue the potentiostat panels draw lines in (slots 0-3), so a marker never
+# reads as part of a line.
+CONDITION_MARKERS: Final[tuple[str, ...]] = (
+    TW["fuchsia-600"],
+    TW["teal-600"],
+    TW["amber-500"],
+    TW["slate-500"],
+)
+
+# ---------------------------------------------------------------------------
 # Qualitative series palette
 # ---------------------------------------------------------------------------
 # One 10-entry tuple replaces plots.py's 8-entry PALETTE, both Category10[10]

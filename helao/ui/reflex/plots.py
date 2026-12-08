@@ -445,7 +445,10 @@ def traces(
     so each has its own x column and a shared axis would misalign them.
 
     Args:
-        series: Sequence of ``{"label": str, "x": array, "y": array}``.
+        series: Sequence of ``{"label": str, "x": array, "y": array}``. An
+            item may also carry ``"kind"``, ``"color"`` and ``"size"`` (one
+            scalar, pixels) to override ``kind`` and its series colour, e.g.
+            markers over a line.
         kind: ``"line"`` or ``"scatter"``.
         x_label: X axis label.
         y_label: Y axis label.
@@ -467,9 +470,16 @@ def traces(
         raise ValueError(
             f"unknown trace kind {kind!r}; expected one of {sorted(TRACE_KINDS)}"
         )
-    builder = getattr(xy, TRACE_KINDS[kind])
     marks = []
     for idx, item in enumerate(series):
+        item_kind = item.get("kind", kind)
+        if item_kind not in TRACE_KINDS:
+            raise ValueError(
+                f"unknown trace kind {item_kind!r}; "
+                f"expected one of {sorted(TRACE_KINDS)}"
+            )
+        builder = getattr(xy, TRACE_KINDS[item_kind])
+        extra = {"size": float(item["size"])} if "size" in item else {}
         xs = _as_float_array(item["x"])
         ys = _as_float_array(item["y"])
         # Checked before the finite filter: a length mismatch is a caller bug,
@@ -487,7 +497,8 @@ def traces(
                 x=fx,
                 y=fy,
                 name=item["label"],
-                color=series_color(idx),
+                color=item.get("color") or series_color(idx),
+                **extra,
             )
         )
     figure = _chart(marks, _axes(x_label, y_label, False))
