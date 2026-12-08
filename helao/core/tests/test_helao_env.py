@@ -331,6 +331,27 @@ def test_install_writes_manifest_seeds_lock_and_runs_pixi(tmp_path, monkeypatch)
     ]
 
 
+def test_host_has_cuda_reads_pixi_virtual_packages():
+    gpu = '{"virtual_packages": ["__unix=0=0", "__cuda=13.5=0", "__cuda_arch=8.6=0"]}'
+    cpu = '{"virtual_packages": ["__unix=0=0", "__linux=7.0.0=0"]}'
+    assert he.host_has_cuda(gpu) is True
+    assert he.host_has_cuda(cpu) is False
+    assert he.host_has_cuda("not json") is True  # unreadable: keep CUDA builds
+
+
+def test_install_on_a_cpu_host_composes_the_plain_platform(tmp_path, monkeypatch):
+    import tomllib
+
+    ws = _ws_base(tmp_path, monkeypatch)
+    monkeypatch.setattr(he, "host_has_cuda", lambda info=None: False)
+    f = tmp_path / "srv"
+    _env(f, "dependencies: [pytorch=*=cuda129*]\n")
+    he.install_pixi({f}, runner=lambda c: None, workspace=ws)
+    m = tomllib.loads((ws / "pixi.toml").read_text(encoding="utf-8"))
+    assert m["workspace"]["platforms"] == ["linux-64"]
+    assert m["dependencies"]["pytorch"] == "*"
+
+
 def test_install_dry_run_prints_and_writes_nothing(tmp_path, monkeypatch, capsys):
     ws = _ws_base(tmp_path, monkeypatch)
     he.install_pixi(

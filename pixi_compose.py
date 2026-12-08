@@ -111,13 +111,16 @@ def compose(
     states_files=(),
     pip_env_for=None,
     warn=None,
+    cuda: bool = True,
 ) -> dict:
     """Host manifest: ``base`` for ``platform`` only, plus every folder's
     root env files merged into the default environment.
 
     ``pip_env_for(folder) -> {VAR: template}`` supplies a folder's pip_env
     overrides (``{prefix}``/``{PATH}`` templates); ``warn(msg)`` reports a
-    folder overriding a base spec.
+    folder overriding a base spec. ``cuda=False`` (a host with no GPU) drops
+    the ``cuda*`` build of every spec, keeping its version, so the host
+    composes its plain platform with CPU builds.
     """
     warn = warn or _stderr
     win = platform.startswith("win")
@@ -190,6 +193,11 @@ def compose(
             owners[key] = (folder, v)
             act[k] = v
 
+    if not cuda:
+        for name, spec in deps.items():
+            if _cuda_of(spec):
+                deps[name] = spec["version"]
+                warn(f"{name}: no CUDA on this host, dropped build {spec['build']!r}")
     if "pytorch-cpu" in deps and _cuda_of(deps.get("pytorch")):
         del deps["pytorch-cpu"]  # CUDA pytorch overrides pytorch-cpu
     cudas = {c for c in map(_cuda_of, deps.values()) if c}

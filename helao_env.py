@@ -510,6 +510,27 @@ def install_conda(folders, runner=_run, dry_run: bool = False) -> list[list[str]
     return cmds
 
 
+def host_has_cuda(info: str | None = None) -> bool:
+    """Whether pixi sees ``__cuda`` on this host (``pixi info --json``; honours
+    CONDA_OVERRIDE_CUDA). An unreadable answer keeps the CUDA builds."""
+    try:
+        if info is None:
+            info = subprocess.run(
+                [_pixi(), "info", "--json"], capture_output=True, text=True, check=True
+            ).stdout
+        vps = json.loads(info)["virtual_packages"]
+    except (
+        EnvSetupError,
+        OSError,
+        subprocess.CalledProcessError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ):
+        return True
+    return any(str(v).startswith("__cuda=") for v in vps)
+
+
 def install_pixi(
     folders, states_files=(), runner=None, dry_run: bool = False, workspace=None
 ) -> dict:
@@ -534,6 +555,7 @@ def install_pixi(
             states_files,
             pip_env_for=pip_env_overrides,
             warn=_warn,
+            cuda=host_has_cuda(),
         )
     except pc.ComposeError as exc:
         raise EnvSetupError(str(exc)) from exc

@@ -219,6 +219,25 @@ def test_cuda_platform_entry_is_named_and_keyed(tmp_path):
     assert pc.platform_key(pc.compose(BASE, set(), "linux-64", tmp_path)) == "linux-64"
 
 
+def test_host_without_cuda_drops_cuda_builds_and_warns(tmp_path):
+    # a CPU host (sage) running a config whose folder pins CUDA torch
+    cpu = _folder(tmp_path, "sim", environment__yml="dependencies: [pytorch-cpu]\n")
+    gpu = _folder(
+        tmp_path,
+        "gpu",
+        **{
+            "environment_linux-64__yml": "dependencies: [pytorch=2.12=cuda129*, torchvision=*=cuda129*]\n"
+        },
+    )
+    said = []
+    m = pc.compose(BASE, {cpu, gpu}, "linux-64", tmp_path, warn=said.append, cuda=False)
+    assert m["workspace"]["platforms"] == ["linux-64"]
+    deps = m["dependencies"]
+    assert deps["pytorch"] == "2.12.*" and deps["torchvision"] == "*"
+    assert "pytorch-cpu" in deps  # CPU torch wins on a CPU host
+    assert any("pytorch" in s and "no CUDA" in s for s in said)
+
+
 def test_two_cuda_versions_is_an_error(tmp_path):
     a = _folder(tmp_path, "a", environment__yml="dependencies: [pytorch=*=cuda129*]\n")
     b = _folder(
