@@ -331,12 +331,22 @@ def test_install_writes_manifest_seeds_lock_and_runs_pixi(tmp_path, monkeypatch)
     ]
 
 
-def test_host_has_cuda_reads_pixi_virtual_packages():
+def test_host_has_cuda_reads_pixi_virtual_packages(monkeypatch):
+    monkeypatch.setattr(he, "_nvidia_driver", lambda: False)
     gpu = '{"virtual_packages": ["__unix=0=0", "__cuda=13.5=0", "__cuda_arch=8.6=0"]}'
     cpu = '{"virtual_packages": ["__unix=0=0", "__linux=7.0.0=0"]}'
+    arch_only = '{"virtual_packages": ["__unix=0=0", "__cuda_arch=8.6=0"]}'
     assert he.host_has_cuda(gpu) is True
     assert he.host_has_cuda(cpu) is False
+    assert he.host_has_cuda(arch_only) is False
     assert he.host_has_cuda("not json") is True  # unreadable: keep CUDA builds
+
+
+def test_a_gpu_host_with_a_broken_driver_keeps_cuda(monkeypatch):
+    # driver present but pixi sees no __cuda (kernel/module mismatch): the
+    # install must fail loudly on the cuda platform, not fall back to CPU torch
+    monkeypatch.setattr(he, "_nvidia_driver", lambda: True)
+    assert he.host_has_cuda('{"virtual_packages": ["__unix=0=0"]}') is True
 
 
 def test_install_on_a_cpu_host_composes_the_plain_platform(tmp_path, monkeypatch):

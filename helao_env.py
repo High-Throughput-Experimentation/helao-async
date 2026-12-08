@@ -510,9 +510,17 @@ def install_conda(folders, runner=_run, dry_run: bool = False) -> list[list[str]
     return cmds
 
 
+def _nvidia_driver() -> bool:
+    return bool(shutil.which("nvidia-smi")) or Path("/proc/driver/nvidia").exists()
+
+
 def host_has_cuda(info: str | None = None) -> bool:
     """Whether pixi sees ``__cuda`` on this host (``pixi info --json``; honours
-    CONDA_OVERRIDE_CUDA). An unreadable answer keeps the CUDA builds."""
+    CONDA_OVERRIDE_CUDA). An unreadable answer keeps the CUDA builds, and so
+    does an installed NVIDIA driver that pixi cannot see (a kernel/module
+    mismatch): that install must fail loudly, not fall back to CPU torch."""
+    if _nvidia_driver():
+        return True
     try:
         if info is None:
             info = subprocess.run(
