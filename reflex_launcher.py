@@ -470,6 +470,25 @@ def _serve_frontend(bundle_dir: str, host: str, port: int):
     )
 
 
+def serve_frontend_then(bundle_dir: str, host: str, port: int, cleanup) -> None:
+    """Serve the frontend until stopped, then run ``cleanup`` (the backend
+    teardown), however the stop arrives.
+
+    uvicorn catches SIGTERM (SIGBREAK on Windows), shuts down, restores the
+    handler it found and re-raises the signal. With the default handler that
+    re-raise ends the process on the spot, skipping ``finally`` -- the backend
+    teardown never ran and the ``reflex run`` worker kept ``port + 1``. A
+    handler that raises SystemExit makes the re-raise unwind through it.
+    """
+    for name in ("SIGTERM", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: sys.exit(0))
+    try:
+        _serve_frontend(bundle_dir, host, port)
+    finally:
+        cleanup()
+
+
 if __name__ == "__main__":
     # Same handling as fast_launcher/bokeh_launcher: launch.py sets
     # HELAO_FORCE_COLOR when it pumps our output through its own tty stdout, so
@@ -755,7 +774,4 @@ if __name__ == "__main__":
             daemon=True,
         ).start()
 
-    try:
-        _serve_frontend(bundle, servHost, servPort)
-    finally:
-        _shutdown_backend()
+    serve_frontend_then(bundle, servHost, servPort, _shutdown_backend)

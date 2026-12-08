@@ -611,3 +611,49 @@ def test_signal_group_ignores_a_group_that_is_already_gone():
     """Shutdown runs the group kill unconditionally; a vanished group is the
     normal case, not an error."""
     rl.signal_group(2**22 - 1, signal.SIGTERM)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGTERM delivery is POSIX-only")
+def test_sigterm_still_runs_the_backend_cleanup(tmp_path):
+    """launch.py stops this launcher with SIGTERM. uvicorn catches it, shuts
+    down, restores the default handler and re-raises it, which used to end the
+    process before ``finally`` -- so the backend teardown never ran and the
+    ``reflex run`` worker kept ``port + 1`` (seen on note1, 2026-12-07)."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "index.html").write_text("<html></html>", encoding="utf-8")
+    marker = tmp_path / "cleaned"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    child = (
+        "import sys, pathlib, reflex_launcher as rl\n"
+        "m = pathlib.Path(sys.argv[1])\n"
+        "rl.serve_frontend_then(sys.argv[2], '127.0.0.1', int(sys.argv[3]),"
+        " lambda: m.write_text('cleaned'))\n"
+    )
+    repo = os.path.dirname(os.path.abspath(rl.__file__))
+    env = {**os.environ, "PYTHONPATH": repo}
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child, str(marker), str(bundle), str(port)],
+        env=env,
+        cwd=repo,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+                break
+            except OSError:
+                assert proc.poll() is None, "frontend exited before serving"
+                time.sleep(0.2)
+        else:
+            pytest.fail("frontend never bound its port")
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert marker.is_file(), "SIGTERM ended the launcher before the backend cleanup"
