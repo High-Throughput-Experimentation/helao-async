@@ -21,6 +21,7 @@ arguments reinstalls the same set.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import platform
@@ -522,21 +523,37 @@ def host_has_cuda(info: str | None = None) -> bool:
     if _nvidia_driver():
         return True
     try:
-        if info is None:
-            info = subprocess.run(
-                [_pixi(), "info", "--json"], capture_output=True, text=True, check=True
-            ).stdout
-        vps = json.loads(info)["virtual_packages"]
-    except (
-        EnvSetupError,
-        OSError,
-        subprocess.CalledProcessError,
-        ValueError,
-        KeyError,
-        TypeError,
-    ):
+        vps = json.loads(info or _pixi_info())["virtual_packages"]
+    except _INFO_ERRORS:
         return True
     return any(str(v).startswith("__cuda=") for v in vps)
+
+
+def pixi_accepts_subdir(info: str | None = None) -> bool:
+    """Whether the host pixi takes ``subdir`` in a platform entry (0.86+; 0.84
+    rejects it, 0.86 warns on ``platform``). Unknown: the old key."""
+    try:
+        ver = json.loads(info or _pixi_info())["version"]
+        return tuple(int(x) for x in str(ver).split(".")[:2]) >= (0, 86)
+    except _INFO_ERRORS:
+        return False
+
+
+_INFO_ERRORS = (
+    EnvSetupError,
+    OSError,
+    subprocess.CalledProcessError,
+    ValueError,
+    KeyError,
+    TypeError,
+)
+
+
+@functools.cache
+def _pixi_info() -> str:
+    return subprocess.run(
+        [_pixi(), "info", "--json"], capture_output=True, text=True, check=True
+    ).stdout
 
 
 def install_pixi(
@@ -564,6 +581,7 @@ def install_pixi(
             pip_env_for=pip_env_overrides,
             warn=_warn,
             cuda=host_has_cuda(),
+            subdir=pixi_accepts_subdir(),
         )
     except pc.ComposeError as exc:
         raise EnvSetupError(str(exc)) from exc

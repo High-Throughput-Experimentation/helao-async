@@ -238,6 +238,20 @@ def test_host_without_cuda_drops_cuda_builds_and_warns(tmp_path):
     assert any("pytorch" in s and "no CUDA" in s for s in said)
 
 
+def test_cuda_platform_entry_uses_subdir_for_a_new_pixi(tmp_path):
+    # pixi >= 0.86 deprecates `platform` in the entry; pixi 0.84 rejects `subdir`
+    gpu = _folder(
+        tmp_path,
+        "gpu",
+        **{"environment_linux-64__yml": "dependencies: [pytorch=*=cuda129*]\n"},
+    )
+    m = pc.compose(BASE, {gpu}, "linux-64", tmp_path, subdir=True)
+    assert m["workspace"]["platforms"] == [
+        {"name": "linux-64-cuda", "subdir": "linux-64", "cuda": "12.9"}
+    ]
+    assert pc.platform_key(m) == "linux-64-cuda"
+
+
 def test_two_cuda_versions_is_an_error(tmp_path):
     a = _folder(tmp_path, "a", environment__yml="dependencies: [pytorch=*=cuda129*]\n")
     b = _folder(

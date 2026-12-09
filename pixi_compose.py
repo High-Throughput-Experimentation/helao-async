@@ -112,6 +112,7 @@ def compose(
     pip_env_for=None,
     warn=None,
     cuda: bool = True,
+    subdir: bool = False,
 ) -> dict:
     """Host manifest: ``base`` for ``platform`` only, plus every folder's
     root env files merged into the default environment.
@@ -204,7 +205,14 @@ def compose(
     if len(cudas) > 1:
         raise ComposeError(f"conflicting CUDA builds: {sorted(cudas)}")
     m["workspace"]["platforms"] = (
-        [{"name": f"{platform}-cuda", "platform": platform, "cuda": cudas.pop()}]
+        # pixi >= 0.86 names the key `subdir` (`platform` warns); 0.84 rejects it
+        [
+            {
+                "name": f"{platform}-cuda",
+                ("subdir" if subdir else "platform"): platform,
+                "cuda": cudas.pop(),
+            }
+        ]
         if cudas
         else [platform]
     )
