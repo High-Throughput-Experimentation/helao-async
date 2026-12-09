@@ -301,6 +301,9 @@ def build_env(config_path: str, server_key: str, host: str, port: int, root):
     env["HELAO_REFLEX_FRONTEND_PORT"] = str(port)
     env["HELAO_REFLEX_BACKEND_PORT"] = str(backend_port(port))
     env["HELAO_REFLEX_API_URL"] = api_url_for(host, port)
+    # reflex >= 0.11 prod mode rejects event websockets from any origin but
+    # the backend's own (port + 1) unless deploy_url names the frontend.
+    env["REFLEX_DEPLOY_URL"] = f"http://{host}:{port}"
     if root:
         env["HELAO_REFLEX_ROOT"] = str(root)
     return env

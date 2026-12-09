@@ -75,6 +75,14 @@ def test_build_env_sets_the_ports_and_server_key():
     assert env["HELAO_REFLEX_SERVER_KEY"] == "UI"
 
 
+def test_build_env_names_the_frontend_origin_for_the_backend():
+    """reflex 0.11 prod mode accepts only the backend's own origin (port + 1)
+    unless deploy_url names the frontend; ours is served on ``port``, so
+    without this every event websocket is rejected."""
+    env = rl.build_env("golden.yml", "UI", "station5", 5010, None)
+    assert env["REFLEX_DEPLOY_URL"] == "http://station5:5010"
+
+
 def test_build_env_preserves_the_parent_environment():
     os.environ["HELAO_TEST_SENTINEL"] = "keepme"
     try:
