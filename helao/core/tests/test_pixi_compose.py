@@ -238,6 +238,40 @@ def test_host_without_cuda_drops_cuda_builds_and_warns(tmp_path):
     assert any("pytorch" in s and "no CUDA" in s for s in said)
 
 
+def test_cuda_token_inside_a_build_string(tmp_path):
+    gpu = _folder(
+        tmp_path,
+        "gpu",
+        **{
+            "environment_linux-64__yml": "dependencies: [pytorch=*=py314_cuda129*, foo=*=nocuda129]\n"
+        },
+    )
+    m = pc.compose(BASE, {gpu}, "linux-64", tmp_path)
+    assert pc.platform_key(m) == "linux-64-cuda"
+    assert m["workspace"]["platforms"][0]["cuda"] == "12.9"
+    said = []
+    m = pc.compose(BASE, {gpu}, "linux-64", tmp_path, warn=said.append, cuda=False)
+    assert m["dependencies"]["pytorch"] == "*"
+    assert m["dependencies"]["foo"] == {"version": "*", "build": "nocuda129"}
+    assert pc.platform_key(m) == "linux-64"
+    assert len([s for s in said if "pytorch" in s and "no CUDA" in s]) == 1
+
+
+def test_cpu_host_agrees_a_cuda_pin_with_a_plain_pin(tmp_path):
+    plain = _folder(tmp_path, "a", environment__yml="dependencies: [pytorch]\n")
+    gpu = _folder(
+        tmp_path, "b", environment__yml="dependencies: [pytorch=*=cuda129*]\n"
+    )
+    said = []
+    m = pc.compose(
+        BASE, {plain, gpu}, "linux-64", tmp_path, warn=said.append, cuda=False
+    )
+    assert m["dependencies"]["pytorch"] == "*"
+    assert len([s for s in said if "pytorch" in s and "no CUDA" in s]) == 1
+    with pytest.raises(pc.ComposeError, match="pytorch"):  # a GPU host still conflicts
+        pc.compose(BASE, {plain, gpu}, "linux-64", tmp_path)
+
+
 def test_cuda_platform_entry_uses_subdir_for_a_new_pixi(tmp_path):
     # pixi >= 0.86 deprecates `platform` in the entry; pixi 0.84 rejects `subdir`
     gpu = _folder(

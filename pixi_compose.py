@@ -18,7 +18,7 @@ from pathlib import Path
 #: name its metadata declares (pixi refuses a mismatch).
 URL_DIST_NAMES = {"pyMeCom": "mecom"}
 
-_CUDA_BUILD = re.compile(r"^cuda(1\d)(\d)")
+_CUDA_BUILD = re.compile(r"(?:^|_)cuda(1\d)(\d)")
 _WIN_MARKER = re.compile(r"""sys_platform\s*(==|!=)\s*['"]win32['"]""")
 _NAME = re.compile(r"^([A-Za-z0-9_.\-]+)(\[[^\]]*\])?\s*(.*)$")
 
@@ -93,7 +93,7 @@ def pypi_spec(line: str) -> tuple[str, str | dict, str | None] | None:
 
 def _cuda_of(spec) -> str | None:
     if isinstance(spec, dict):
-        m = _CUDA_BUILD.match(str(spec.get("build", "")))
+        m = _CUDA_BUILD.search(str(spec.get("build", "")))
         if m:
             return f"{m.group(1)}.{m.group(2)}"
     return None
@@ -135,8 +135,20 @@ def compose(
         **here.get("activation", {}).get("env", {}),
     }
     owners: dict[tuple[str, str], tuple[Path, object]] = {}
+    warned: set[str] = set()
+
+    def no_cuda(name: str, spec):
+        """On a CPU host, the spec without its ``cuda*`` build (warned once)."""
+        if cuda or not _cuda_of(spec):
+            return spec
+        if name not in warned:
+            warned.add(name)
+            warn(f"{name}: no CUDA on this host, dropped build {spec['build']!r}")
+        return spec["version"]
 
     def add(table: dict, kind: str, name: str, spec, folder: Path) -> None:
+        if kind == "conda":
+            spec = no_cuda(name, spec)
         key = (kind, name.lower())
         if key in owners:
             prev_folder, prev = owners[key]
@@ -194,11 +206,8 @@ def compose(
             owners[key] = (folder, v)
             act[k] = v
 
-    if not cuda:
-        for name, spec in deps.items():
-            if _cuda_of(spec):
-                deps[name] = spec["version"]
-                warn(f"{name}: no CUDA on this host, dropped build {spec['build']!r}")
+    for name, spec in deps.items():  # base specs never pass through add()
+        deps[name] = no_cuda(name, spec)
     if "pytorch-cpu" in deps and _cuda_of(deps.get("pytorch")):
         del deps["pytorch-cpu"]  # CUDA pytorch overrides pytorch-cpu
     cudas = {c for c in map(_cuda_of, deps.values()) if c}

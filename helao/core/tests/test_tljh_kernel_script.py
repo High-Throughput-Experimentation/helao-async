@@ -167,10 +167,30 @@ def test_kernel_script_refuses_without_sudo(tmp_path):
     assert r.returncode != 0 and "sudo" in r.stderr
 
 
-def test_kernel_script_defaults_to_usr_local():
-    # /usr/local/share/jupyter/kernels is on the system Jupyter path of every user server
-    text = SCRIPT.read_text(encoding="utf-8")
-    assert "TLJH_PREFIX=${TLJH_PREFIX:-/usr/local}" in text
+@needs_unshare
+def test_kernel_script_defaults_to_usr_local(tmp_path):
+    # /usr/local/share/jupyter/kernels is on the system Jupyter path of every user server.
+    # install, chmod and the env python are stubbed, so nothing reaches the real /usr/local.
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "pixi.toml").write_text("", encoding="utf-8")
+    st = _stubs(tmp_path)
+    log = tmp_path / "calls.log"
+    rec = f'printf "%s\\n" "$0" "$@" >> {log}; echo --- >> {log}\n'
+    for name in ("install", "chmod"):
+        _exe(tmp_path / "stub" / name, rec)
+    (tmp_path / "detached/bin/python").unlink()
+    _exe(tmp_path / "detached/bin/python", rec)
+    env = {k: v for k, v in st["env"].items() if k != "TLJH_PREFIX"}
+    r = _run(SCRIPT, env, str(ws), "default", "helao-d", "D")
+    assert log.exists(), r.stderr
+    calls = [" ".join(c) for c in _calls(log)]
+    assert any(
+        "/stub/install" in c and "/usr/local/share/jupyter/kernels" in c for c in calls
+    ), calls
+    assert any(
+        "-m ipykernel install --prefix /usr/local --name helao-d" in c for c in calls
+    ), calls
 
 
 @needs_unshare
