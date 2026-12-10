@@ -213,7 +213,7 @@ def test_cuda_platform_entry_is_named_and_keyed(tmp_path):
     )
     m = pc.compose(BASE, {gpu}, "linux-64", tmp_path)
     assert m["workspace"]["platforms"] == [
-        {"name": "linux-64-cuda", "platform": "linux-64", "cuda": "12.9"}
+        {"name": "linux-64-cuda", "subdir": "linux-64", "cuda": "12.9"}
     ]
     assert pc.platform_key(m) == "linux-64-cuda"
     assert pc.platform_key(pc.compose(BASE, set(), "linux-64", tmp_path)) == "linux-64"
@@ -270,20 +270,6 @@ def test_cpu_host_agrees_a_cuda_pin_with_a_plain_pin(tmp_path):
     assert len([s for s in said if "pytorch" in s and "no CUDA" in s]) == 1
     with pytest.raises(pc.ComposeError, match="pytorch"):  # a GPU host still conflicts
         pc.compose(BASE, {plain, gpu}, "linux-64", tmp_path)
-
-
-def test_cuda_platform_entry_uses_subdir_for_a_new_pixi(tmp_path):
-    # pixi >= 0.86 deprecates `platform` in the entry; pixi 0.84 rejects `subdir`
-    gpu = _folder(
-        tmp_path,
-        "gpu",
-        **{"environment_linux-64__yml": "dependencies: [pytorch=*=cuda129*]\n"},
-    )
-    m = pc.compose(BASE, {gpu}, "linux-64", tmp_path, subdir=True)
-    assert m["workspace"]["platforms"] == [
-        {"name": "linux-64-cuda", "subdir": "linux-64", "cuda": "12.9"}
-    ]
-    assert pc.platform_key(m) == "linux-64-cuda"
 
 
 def test_two_cuda_versions_is_an_error(tmp_path):

@@ -349,19 +349,11 @@ def test_a_gpu_host_with_a_broken_driver_keeps_cuda(monkeypatch):
     assert he.host_has_cuda('{"virtual_packages": ["__unix=0=0"]}') is True
 
 
-def test_pixi_accepts_subdir_from_0_86():
-    assert he.pixi_accepts_subdir('{"version": "0.86.0"}') is True
-    assert he.pixi_accepts_subdir('{"version": "0.100.1"}') is True
-    assert he.pixi_accepts_subdir('{"version": "0.84.2"}') is False
-    assert he.pixi_accepts_subdir("not json") is False  # unknown: the old key
-
-
-def test_install_writes_subdir_when_the_host_pixi_accepts_it(tmp_path, monkeypatch):
+def test_install_writes_subdir_in_the_cuda_platform_entry(tmp_path, monkeypatch):
     import tomllib
 
     ws = _ws_base(tmp_path, monkeypatch)
     monkeypatch.setattr(he, "host_has_cuda", lambda info=None: True)
-    monkeypatch.setattr(he, "pixi_accepts_subdir", lambda info=None: True)
     f = tmp_path / "srv"
     _env(f, "dependencies: [pytorch=*=cuda129*]\n")
     he.install_pixi({f}, runner=lambda c: None, workspace=ws)
