@@ -10,6 +10,7 @@ the plaintext answer: ``{}``, ``None``, ``http``/``ws``.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import functools
 import ipaddress
@@ -21,7 +22,13 @@ from dataclasses import dataclass
 from helao.helpers import config_loader
 from helao.helpers import helao_logging as logging
 
-LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
+# Resolved on first use (see _log): importing this module must not log or open a sink.
+LOGGER = None
+
+
+def _log():
+    return LOGGER or logging.LOGGER or logging.make_logger(__file__)
+
 
 _ENV = {"ca": "HELAO_TLS_CA", "cert": "HELAO_TLS_CERT", "key": "HELAO_TLS_KEY"}
 
@@ -185,6 +192,7 @@ def requests_kwargs() -> dict:
 
 
 def _url(scheme: str, host: str, port: int, path: str) -> str:
+    host = str(host)  # host=None renders as "None", as the old f-strings did
     if ":" in host and not host.startswith("["):  # IPv6 literal
         host = f"[{host}]"
     if path and not path.startswith("/"):
@@ -299,7 +307,7 @@ def check_launch(cfg: dict) -> list[str]:
         errors.append(f"tls cert {s.cert} expired on {expires:%Y-%m-%d}")
     warning = expiry_warning(cfg)
     if warning:
-        LOGGER.warning(warning)
+        _log().warning(warning)
     covered = {_host_key(name) for name in cert_sans(cert)}
     hosts = sorted(
         {
@@ -314,3 +322,81 @@ def check_launch(cfg: dict) -> list[str]:
             f"tls cert {s.cert} SANs {sorted(covered)} do not cover server host(s) {gap}"
         )
     return errors
+
+
+def startup_banner() -> str | None:
+    """The line each server logs once at startup (spec section 1), or None when off.
+
+    ``cryptography`` is imported here, not at module load, as in check_launch.
+    """
+    settings = tls_settings()
+    if settings is None:
+        return None
+    from cryptography import x509
+
+    ca = x509.load_pem_x509_certificate(settings.ca.read_bytes())
+    cert = x509.load_pem_x509_certificate(settings.cert.read_bytes())
+    expires = cert.not_valid_after_utc.date().isoformat()
+    return (
+        f"TLS: mTLS required (CA {ca.subject.rfc4514_string()}, "
+        f"cert expires {expires})"
+    )
+
+
+def explain_tls_error(exc: BaseException, host: str, port: int) -> str:
+    """One line for an operator: target, original error, trust anchor, client cert."""
+    settings = tls_settings()
+    if settings is None:
+        trusted = "the system default store (helao TLS is off)"
+        client = "not loaded (no HELAO_TLS_* and no tls: block)"
+    else:
+        trusted = str(settings.ca)
+        client = f"loaded ({settings.cert})"
+    return (
+        f"TLS failure talking to {host}:{port}: {type(exc).__name__}: {exc}. "
+        f"Trusted CA: {trusted}. Client certificate: {client}."
+    )
+
+
+def _has_ssl_cause(exc: BaseException | None) -> bool:
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, ssl.SSLError):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _same_type(exc: BaseException, message: str) -> BaseException:
+    """``exc``'s own type carrying ``message``, so every existing ``except`` matches."""
+    try:
+        request = exc.request  # type: ignore[attr-defined]  # httpx.RequestError
+    except (AttributeError, RuntimeError):  # not httpx / request unset
+        request = None
+    if request is not None:
+        return type(exc)(message, request=request)  # type: ignore[call-arg]
+    return type(exc)(message)
+
+
+@contextlib.contextmanager
+def tls_hint(host, port):
+    """Re-raise a TLS failure with explain_tls_error's text (spec section 5).
+
+    Only exceptions with an ``ssl.SSLError`` in their cause/context chain are
+    touched: they are re-raised as the same type with the hint as the message
+    and the original as ``__cause__``. Everything else passes through as is.
+    Nothing is swallowed.
+    """
+    try:
+        yield
+    except Exception as exc:
+        if not _has_ssl_cause(exc):
+            raise
+        hint = explain_tls_error(exc, host, port)
+        try:
+            hinted = _same_type(exc, hint)
+        except TypeError:  # a constructor that takes no message: keep the original
+            exc.add_note(hint)
+            raise exc
+        raise hinted from exc

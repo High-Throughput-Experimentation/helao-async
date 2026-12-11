@@ -36,11 +36,19 @@ from helao.helpers import helao_logging as logging
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
 
-def _client_context():
+def _tls_ctx(url: str):
+    """Client TLS context for a ``wss://`` URL, None for ``ws://`` (websockets
+    rejects a context on ws://, and a URL built before config load is ws://)."""
     # Lazy: importing tls at module top adds log output to every import.
     from helao.helpers.tls import client_context
 
-    return client_context()
+    return client_context() if url.startswith("wss://") else None
+
+
+def _hint(host, port):
+    from helao.helpers.tls import tls_hint
+
+    return tls_hint(host, port)
 
 
 MAX_DECOMPRESSED_BYTES = 4 * 1024 * 1024
@@ -255,6 +263,7 @@ class WsSyncClient:
         """Build the ``ws://`` (``wss://`` with TLS on) URL for the target endpoint."""
         from helao.helpers.tls import ws_url  # lazy: tls import logs at import
 
+        self.host, self.port = host, port
         self.data_url = ws_url(host, port, path)
 
     def read_messages(self) -> dict:
@@ -262,7 +271,8 @@ class WsSyncClient:
 
         Retries up to five times on connection failure, sleeping two seconds
         between attempts. Returns ``{}`` at once if no message arrives within
-        5 s of connecting.
+        5 s of connecting. A TLS failure is reported with its hint
+        (``tls_hint``).
 
         Returns:
             Decoded message dict, or ``{}`` if all retries fail.
@@ -270,7 +280,10 @@ class WsSyncClient:
         retry_limit = 5
         for retry_idx in range(retry_limit):
             try:
-                with connect(self.data_url, ssl=_client_context()) as conn:
+                with (
+                    _hint(self.host, self.port),
+                    connect(self.data_url, ssl=_tls_ctx(self.data_url)) as conn,
+                ):
                     recv_bytes = conn.recv(timeout=5)
                 if recv_bytes:
                     try:
@@ -281,8 +294,11 @@ class WsSyncClient:
             except TimeoutError:
                 # connected but the publisher is silent: no packet, not a retry
                 return {}
-            except Exception:
-                print(f"Could not connect, retrying {retry_idx+1}/{retry_limit}")
+            except Exception as exc:
+                print(
+                    f"Could not connect ({type(exc).__name__}: {exc}), "
+                    f"retrying {retry_idx+1}/{retry_limit}"
+                )
                 time.sleep(2)
         return {}
 
@@ -298,6 +314,7 @@ class WsSubscriber:
         """Start the background subscriber task targeting ``ws(s)://host:port/path``."""
         from helao.helpers.tls import ws_url  # lazy: tls import logs at import
 
+        self.host, self.port = host, port
         self.data_url = ws_url(host, port, path)
         self.recv_queue = collections.deque(maxlen=max_qlen)
         self.subscriber_task = asyncio.create_task(self.subscriber_loop())
@@ -316,25 +333,27 @@ class WsSubscriber:
         max_backoff = 30.0
         while True:
             try:
-                # ssl is None with TLS off: websockets rejects a context on ws://.
-                async with websockets.connect(
-                    self.data_url, ssl=_client_context()
-                ) as ws:
-                    if backoff != 1.0:
-                        LOGGER.info(f"WsSubscriber (re)connected to {self.data_url}")
-                    backoff = 1.0  # reset after a successful connect
-                    while True:
-                        recv_bytes = await ws.recv()
-                        try:
-                            recv_data_dict = wire_loads(recv_bytes)
-                        except WireDecodeError as exc:
-                            _log_rejected(self.data_url, exc)
-                            continue  # skip the frame, keep the connection
-                        self.recv_queue.append(recv_data_dict)
-            except Exception:
+                with _hint(self.host, self.port):
+                    async with websockets.connect(
+                        self.data_url, ssl=_tls_ctx(self.data_url)
+                    ) as ws:
+                        if backoff != 1.0:
+                            LOGGER.info(
+                                f"WsSubscriber (re)connected to {self.data_url}"
+                            )
+                        backoff = 1.0  # reset after a successful connect
+                        while True:
+                            recv_bytes = await ws.recv()
+                            try:
+                                recv_data_dict = wire_loads(recv_bytes)
+                            except WireDecodeError as exc:
+                                _log_rejected(self.data_url, exc)
+                                continue  # skip the frame, keep the connection
+                            self.recv_queue.append(recv_data_dict)
+            except Exception as exc:
                 LOGGER.warning(
                     f"WsSubscriber lost/failed connection to {self.data_url}; "
-                    f"reconnecting in {backoff:.0f}s."
+                    f"reconnecting in {backoff:.0f}s. ({type(exc).__name__}: {exc})"
                 )
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, max_backoff)

@@ -84,6 +84,13 @@ class BokehServerUiHost:
             **bokeh_tls_kwargs(),
         )
         server.start()
+        from helao.helpers import helao_logging
+        from helao.helpers.tls import startup_banner
+
+        tls_banner = startup_banner()
+        if tls_banner:
+            logger = helao_logging.LOGGER or helao_logging.make_logger(__file__)
+            logger.info(f"Bokeh UI host {host}:{port}: {tls_banner}")
         return server
 
     def stop(self, handle: object) -> None:

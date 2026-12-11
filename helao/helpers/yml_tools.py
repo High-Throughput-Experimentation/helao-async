@@ -223,7 +223,7 @@ async def yml_finisher(yml_path: str, sync_config: dict = {}, retry: int = 3) ->
     # load, and tls too, since config_loader imports this module and tls reads
     # config_loader.
     from helao.helpers.dispatcher import get_http_client
-    from helao.helpers.tls import http_url
+    from helao.helpers.tls import http_url, tls_hint
 
     req_url = http_url(dbp_host, dbp_port, "/finish_yml")
     # aiohttp's old defaults (300 s total, 30 s connect).
@@ -231,7 +231,8 @@ async def yml_finisher(yml_path: str, sync_config: dict = {}, retry: int = 3) ->
     session = await get_http_client(timeout)  # pooled: never ``async with``
     for i in range(retry):
         try:
-            resp = await session.post(req_url, params=req_params)
+            with tls_hint(dbp_host, dbp_port):
+                resp = await session.post(req_url, params=req_params)
             if resp.status_code == 200:
                 LOGGER.info(f"Finished {yml_type}: {yml_path}.")
                 return True

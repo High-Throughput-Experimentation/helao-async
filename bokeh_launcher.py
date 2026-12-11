@@ -137,6 +137,11 @@ if __name__ == "__main__":
             LOGGER.warning("failed to write loaded-modules snapshot")
 
     LOGGER.info(f" ---- starting  {server_key} ----")
+    from helao.helpers.tls import startup_banner
+
+    tls_banner = startup_banner()
+    if tls_banner:
+        LOGGER.info(tls_banner)
 
     # Server(io_loop=None) adopts IOLoop.current() -- the same loop here.
     from tornado.ioloop import IOLoop

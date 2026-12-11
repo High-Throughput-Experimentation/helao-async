@@ -150,6 +150,11 @@ if __name__ == "__main__":
     LOGGING_CONFIG["formatters"]["access"]["use_colors"] = False
 
     LOGGER.info(f" ---- starting  {server_key} ----")
+    from helao.helpers.tls import startup_banner
+
+    tls_banner = startup_banner()
+    if tls_banner:
+        LOGGER.info(tls_banner)
     # Run uvicorn's server coroutine under asyncio.run() rather than
     # uvicorn.run(). uvicorn.run() -> Server.run() feeds its own loop factory to
     # asyncio (asyncio.ProactorEventLoop on Windows), which is instantiated

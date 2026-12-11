@@ -36,7 +36,7 @@ from helao.core.rpc import (
     derive_rpc_port,
 )
 from helao.helpers import helao_logging as logging
-from helao.helpers.tls import client_context, http_url
+from helao.helpers.tls import client_context, http_url, tls_hint
 
 from .premodels import Action
 
@@ -355,7 +355,8 @@ async def async_action_dispatcher(
             session = await get_http_client(client_timeout)
             body = _json_body({"action": A.as_dict()})
             body["headers"]["X-Helao-Dispatch-Id"] = dispatch_id
-            resp = await session.post(url, params=_query_safe(params), **body)
+            with tls_hint(act_addr, act_port):
+                resp = await session.post(url, params=_query_safe(params), **body)
             if resp.status_code != 200:
                 # Status BEFORE body: an unhandled endpoint exception
                 # comes back as text/plain, and decoding it as JSON first
@@ -488,9 +489,10 @@ async def async_private_dispatcher(
     while not success and retry_count < retries:
         try:
             session = await get_http_client(client_timeout)  # pooled
-            resp = await session.post(
-                url, params=_query_safe(params_dict), **_json_body(json_dict)
-            )
+            with tls_hint(host, port):
+                resp = await session.post(
+                    url, params=_query_safe(params_dict), **_json_body(json_dict)
+                )
             if resp.status_code != 200:
                 # Status BEFORE body. FastAPI returns an unhandled
                 # endpoint exception as text/plain, so decoding first
@@ -632,11 +634,12 @@ def private_dispatcher(
     # Timeout does the same (plus write/pool). A connection failure still
     # raises to the caller, as it did before (requests).
     session = get_sync_http_client(httpx.Timeout(timeout))  # pooled per thread
-    resp = session.post(
-        url,
-        params=_query_safe(params_dict),
-        json=json_dict,
-    )
+    with tls_hint(server_host, server_port):
+        resp = session.post(
+            url,
+            params=_query_safe(params_dict),
+            json=json_dict,
+        )
     error_code = ErrorCodes.http
     try:
         response = resp.json()
@@ -668,7 +671,11 @@ async def check_endpoint(url: str) -> int:
     # would fail a dispatch whenever a busy server answered slowly.
     timeout = httpx.Timeout(300, connect=30)
     session = await get_http_client(timeout)  # pooled
-    resp = await session.head(url)
+    target = httpx.URL(url)
+    with tls_hint(
+        target.host, target.port or (443 if target.scheme == "https" else 80)
+    ):
+        resp = await session.head(url)
     return resp.status_code
 
 
