@@ -1,0 +1,174 @@
+"""helao_ca: throwaway CA, host and client issue, .p12, refusals.
+
+Spec: docs/superpowers/specs/2026-12-11-tls-encryption-design.md, sections 1 and 6.
+"""
+
+import datetime as dt
+import ssl
+import sys
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import pkcs12
+
+from helao.core.tests.tls_fixtures import handshake, make_pki
+from helao.helpers import helao_ca
+
+
+def _server_ctx(pki, cert, key):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.load_verify_locations(cafile=pki["ca"])
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
+def _client_ctx(pki, cert=None, key=None):
+    ctx = ssl.create_default_context(cafile=pki["ca"])
+    if cert is not None:
+        ctx.load_cert_chain(cert, key)
+    return ctx
+
+
+def _load(path):
+    return x509.load_pem_x509_certificate(path.read_bytes())
+
+
+def test_host_and_client_certs_complete_a_mutual_handshake(tmp_path):
+    pki = make_pki(tmp_path)
+    server = _server_ctx(pki, pki["server_cert"], pki["server_key"])
+    client = _client_ctx(pki, pki["client_cert"], pki["client_key"])
+    assert handshake(server, client) == (None, None)
+    assert handshake(server, client, hostname="127.0.0.1") == (None, None)
+
+
+def test_chain_verifies_and_foreign_does_not(tmp_path):
+    pki = make_pki(tmp_path)
+    ca = _load(pki["ca"])
+    _load(pki["server_cert"]).verify_directly_issued_by(ca)
+    _load(pki["client_cert"]).verify_directly_issued_by(ca)
+    with pytest.raises(ValueError):
+        _load(pki["foreign_client_cert"]).verify_directly_issued_by(ca)
+
+
+def test_host_cert_has_requested_and_default_sans(tmp_path):
+    pki = make_pki(tmp_path)
+    cert, _ = helao_ca.issue_server(pki["dir"], "st1", ["station1", "10.0.0.5"])
+    assert helao_ca.cert_sans(_load(cert)) == [
+        "station1",
+        "localhost",
+        "10.0.0.5",
+        "127.0.0.1",
+    ]
+
+
+def test_ekus(tmp_path):
+    pki = make_pki(tmp_path)
+    assert helao_ca.cert_ekus(_load(pki["server_cert"])) == ["serverAuth", "clientAuth"]
+    assert helao_ca.cert_ekus(_load(pki["client_cert"])) == ["clientAuth"]
+
+
+def test_client_cert_is_rejected_as_server_cert(tmp_path):
+    pki = make_pki(tmp_path)
+    server = _server_ctx(pki, pki["client_cert"], pki["client_key"])
+    client = _client_ctx(pki, pki["server_cert"], pki["server_key"])
+    # the client cert has no SAN; without this the hostname check fails first
+    # and the test would pass whatever the EKU says
+    client.check_hostname = False
+    _, client_err = handshake(server, client)
+    assert isinstance(client_err, ssl.SSLCertVerificationError)
+
+
+def test_foreign_and_certless_clients_are_rejected(tmp_path):
+    pki = make_pki(tmp_path)
+    server = _server_ctx(pki, pki["server_cert"], pki["server_key"])
+    foreign = _client_ctx(pki, pki["foreign_client_cert"], pki["foreign_client_key"])
+    assert handshake(server, foreign)[0] is not None
+    assert handshake(server, _client_ctx(pki))[0] is not None
+
+
+def test_validity_periods(tmp_path):
+    pki = make_pki(tmp_path)
+    for path, days in [
+        (pki["ca"], 3650),
+        (pki["server_cert"], 730),
+        (pki["client_cert"], 730),
+    ]:
+        cert = _load(path)
+        span = cert.not_valid_after_utc - cert.not_valid_before_utc
+        assert span == dt.timedelta(days=days) + helao_ca._SKEW, path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="mode bits do not apply on Windows")
+def test_key_files_are_0600(tmp_path):
+    pki = make_pki(tmp_path)
+    helao_ca.issue_client(pki["dir"], "alice", p12_password=b"pw")
+    for path in [
+        pki["dir"] / "ca.key",
+        pki["server_key"],
+        pki["client_key"],
+        pki["dir"] / "alice.key",
+        pki["dir"] / "alice.p12",
+    ]:
+        assert path.stat().st_mode & 0o777 == 0o600, path
+
+
+def test_overwrite_is_refused(tmp_path):
+    pki = make_pki(tmp_path)
+    ca_key = (pki["dir"] / "ca.key").read_bytes()
+    server_key = pki["server_key"].read_bytes()
+    with pytest.raises(FileExistsError, match="refusing to overwrite"):
+        helao_ca.init_ca(pki["dir"])
+    with pytest.raises(FileExistsError, match="refusing to overwrite"):
+        helao_ca.issue_server(pki["dir"], "server", [])
+    assert (pki["dir"] / "ca.key").read_bytes() == ca_key
+    assert pki["server_key"].read_bytes() == server_key
+
+
+def test_p12_round_trips_with_password(tmp_path):
+    pki = make_pki(tmp_path)
+    helao_ca.issue_client(pki["dir"], "alice", p12_password=b"s3cret")
+    data = (pki["dir"] / "alice.p12").read_bytes()
+    key, cert, extra = pkcs12.load_key_and_certificates(data, b"s3cret")
+    assert key is not None and cert is not None
+    assert cert.subject.rfc4514_string() == "CN=alice"
+    assert [c.subject for c in extra] == [_load(pki["ca"]).subject]
+    with pytest.raises(ValueError):
+        pkcs12.load_key_and_certificates(data, b"wrong")
+
+
+def test_empty_p12_password_writes_nothing(tmp_path):
+    pki = make_pki(tmp_path)
+    with pytest.raises(ValueError, match="must not be empty"):
+        helao_ca.issue_client(pki["dir"], "alice", p12_password=b"")
+    assert not any(
+        (pki["dir"] / f"alice.{ext}").exists() for ext in ("pem", "key", "p12")
+    )
+
+
+@pytest.mark.parametrize("name", ["../evil", "a/b", "a\\b", "C:x", "ca", "", ".."])
+def test_bad_names_are_refused(tmp_path, name):
+    pki = make_pki(tmp_path)
+    before = sorted(p.name for p in tmp_path.rglob("*"))
+    ca_key = (pki["dir"] / "ca.key").read_bytes()
+    with pytest.raises(ValueError, match="bad certificate name"):
+        helao_ca.issue_server(pki["dir"], name, [])
+    with pytest.raises(ValueError, match="bad certificate name"):
+        helao_ca.issue_client(pki["dir"], name, p12_password=b"pw")
+    assert sorted(p.name for p in tmp_path.rglob("*")) == before
+    assert (pki["dir"] / "ca.key").read_bytes() == ca_key
+
+
+def test_issue_without_a_ca_says_run_init(tmp_path):
+    with pytest.raises(FileNotFoundError, match="run `init"):
+        helao_ca.issue_server(tmp_path, "st1", ["station1"])
+
+
+def test_list_certs(tmp_path):
+    pki = make_pki(tmp_path)
+    rows = {r["name"]: r for r in helao_ca.list_certs(pki["dir"])}
+    assert set(rows) == {"ca", "server", "client"}
+    assert rows["server"]["eku"] == ["serverAuth", "clientAuth"]
+    assert rows["server"]["sans"] == ["localhost", "127.0.0.1"]
+    assert rows["client"]["eku"] == ["clientAuth"]
+    assert rows["server"]["not_after"] == _load(pki["server_cert"]).not_valid_after_utc
