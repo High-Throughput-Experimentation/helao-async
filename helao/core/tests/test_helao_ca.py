@@ -172,3 +172,82 @@ def test_list_certs(tmp_path):
     assert rows["server"]["sans"] == ["localhost", "127.0.0.1"]
     assert rows["client"]["eku"] == ["clientAuth"]
     assert rows["server"]["not_after"] == _load(pki["server_cert"]).not_valid_after_utc
+
+
+def _answers(monkeypatch, *replies):
+    it = iter(replies)
+    monkeypatch.setattr(helao_ca.getpass, "getpass", lambda prompt="": next(it))
+
+
+def test_cli_init_server_client_list(tmp_path, capsys):
+    d = str(tmp_path / "ca")
+    assert helao_ca.main(["init", d]) == 0
+    assert "offline" in capsys.readouterr().out
+    assert helao_ca.main(["server", d, "st1", "--san", "station1"]) == 0
+    assert helao_ca.main(["client", d, "bob"]) == 0
+    capsys.readouterr()
+    assert helao_ca.main(["list", d]) == 0
+    out = capsys.readouterr().out
+    assert "st1:" in out and "station1" in out and "serverAuth,clientAuth" in out
+    assert "bob:" in out and "ca:" in out
+
+
+def test_cli_p12_prompts_for_the_password(tmp_path, monkeypatch):
+    d = tmp_path / "ca"
+    helao_ca.init_ca(d)
+    _answers(monkeypatch, "pw", "pw")
+    assert helao_ca.main(["client", str(d), "carol", "--p12"]) == 0
+    pkcs12.load_key_and_certificates((d / "carol.p12").read_bytes(), b"pw")
+
+
+def test_cli_p12_mismatch_writes_nothing(tmp_path, monkeypatch, capsys):
+    d = tmp_path / "ca"
+    helao_ca.init_ca(d)
+    _answers(monkeypatch, "pw", "other")
+    assert helao_ca.main(["client", str(d), "carol", "--p12"]) == 1
+    assert "passwords differ" in capsys.readouterr().err
+    assert not any((d / f"carol.{ext}").exists() for ext in ("pem", "key", "p12"))
+
+
+def test_cli_empty_p12_password_exits_1(tmp_path, monkeypatch, capsys):
+    d = tmp_path / "ca"
+    helao_ca.init_ca(d)
+    _answers(monkeypatch, "", "")
+    assert helao_ca.main(["client", str(d), "carol", "--p12"]) == 1
+    assert "must not be empty" in capsys.readouterr().err
+
+
+def test_cli_refuses_overwrite_with_exit_1(tmp_path, capsys):
+    d = str(tmp_path / "ca")
+    assert helao_ca.main(["init", d]) == 0
+    assert helao_ca.main(["init", d]) == 1
+    assert "refusing to overwrite" in capsys.readouterr().err
+
+
+def test_cli_server_without_san_gets_the_loopback_names(tmp_path):
+    d = tmp_path / "ca"
+    helao_ca.init_ca(d)
+    assert helao_ca.main(["server", str(d), "lo"]) == 0
+    assert helao_ca.cert_sans(_load(d / "lo.pem")) == ["localhost", "127.0.0.1"]
+
+
+def test_cli_jupyter_client_cert_cannot_serve(tmp_path):
+    """A leaked Jupyter cert must not work as a station server certificate."""
+    pki = make_pki(tmp_path)
+    assert helao_ca.main(["client", str(pki["dir"]), "jupyter"]) == 0
+    cert, key = pki["dir"] / "jupyter.pem", pki["dir"] / "jupyter.key"
+    assert helao_ca.cert_ekus(_load(cert)) == ["clientAuth"]
+    server = _server_ctx(pki, cert, key)
+    client = _client_ctx(pki, pki["client_cert"], pki["client_key"])
+    # without this the hostname check would reject the cert and mask the EKU check
+    client.check_hostname = False
+    _, client_err = handshake(server, client)
+    assert isinstance(client_err, ssl.SSLCertVerificationError)
+    # the same cert is accepted in its intended role, as a client
+    good_server = _server_ctx(pki, pki["server_cert"], pki["server_key"])
+    assert handshake(good_server, _client_ctx(pki, cert, key)) == (None, None)
+
+
+def test_cli_without_ca_exits_1(tmp_path, capsys):
+    assert helao_ca.main(["client", str(tmp_path), "bob"]) == 1
+    assert "run `init" in capsys.readouterr().err

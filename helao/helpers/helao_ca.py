@@ -16,11 +16,14 @@ accepts them. Revocation means a new CA (``init`` elsewhere) and reissuing.
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
+import getpass
 import ipaddress
 import os
 import pathlib
 import secrets
+import sys
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -271,3 +274,76 @@ def list_certs(dir: pathlib.Path) -> list[dict]:
             }
         )
     return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m helao.helpers.helao_ca",
+        description="Private lab CA for helao's opt-in TLS.",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("init", help="create ca.key and ca.pem (ECDSA P-256, 10 years)")
+    p.add_argument("dir", type=pathlib.Path)
+    p = sub.add_parser(
+        "server", help="host certificate (serverAuth + clientAuth, 2 years)"
+    )
+    p.add_argument("dir", type=pathlib.Path)
+    p.add_argument("name")
+    p.add_argument(
+        "--san",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="hostname or IP, repeat per name; localhost and 127.0.0.1 are always added",
+    )
+    p = sub.add_parser("client", help="client certificate (clientAuth, 2 years)")
+    p.add_argument("dir", type=pathlib.Path)
+    p.add_argument("name")
+    p.add_argument(
+        "--p12",
+        action="store_true",
+        help="also write <name>.p12 for browser import; the password is prompted",
+    )
+    p = sub.add_parser("list", help="issued certificates: SANs, EKU, expiry")
+    p.add_argument("dir", type=pathlib.Path)
+    args = parser.parse_args(argv)
+
+    try:
+        if args.cmd == "init":
+            init_ca(args.dir)
+            print(
+                f"wrote {args.dir / CA_CERT} and {args.dir / CA_KEY}. Keep this "
+                f"directory offline: whoever holds {CA_KEY} can issue certificates "
+                "every helao station trusts."
+            )
+        elif args.cmd == "server":
+            cert, key = issue_server(args.dir, args.name, args.san)
+            print(f"wrote {cert} and {key}")
+        elif args.cmd == "client":
+            p12_password: bytes | None = None
+            if args.p12:
+                first = getpass.getpass("PKCS#12 password: ")
+                if first != getpass.getpass("Repeat password: "):
+                    print("error: passwords differ; nothing written", file=sys.stderr)
+                    return 1
+                p12_password = first.encode("utf-8")
+            cert, key = issue_client(args.dir, args.name, p12_password=p12_password)
+            print(f"wrote {cert} and {key}")
+            if args.p12:
+                print(f"wrote {args.dir / (args.name + '.p12')}")
+        else:
+            for row in list_certs(args.dir):
+                print(
+                    f"{row['name']}: {row['subject']}; "
+                    f"expires {row['not_after']:%Y-%m-%d}; "
+                    f"EKU {','.join(row['eku']) or '-'}; "
+                    f"SAN {','.join(row['sans']) or '-'}"
+                )
+    except (FileExistsError, FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
