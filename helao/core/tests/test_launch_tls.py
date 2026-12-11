@@ -6,6 +6,7 @@ Servers take TLS only from the config's checked tls: block; the env vars are
 for off-host clients and Jupyter kernels sharing the env.
 """
 
+import asyncio
 import pathlib
 import subprocess
 import sys
@@ -13,7 +14,14 @@ import sys
 import pytest
 
 import launch
-from helao.core.tests.tls_fixtures import make_pki
+from fastapi import FastAPI
+
+from helao.core.tests.tls_fixtures import (
+    free_port,
+    make_pki,
+    serve_uvicorn,
+    stop_uvicorn,
+)
 from helao.helpers import config_loader, tls
 
 ENV = ("HELAO_TLS_CA", "HELAO_TLS_CERT", "HELAO_TLS_KEY")
@@ -164,3 +172,46 @@ def test_strip_tls_env_runs_before_config_and_launcher():
 def test_present_empty_tls_aborts_the_launch():
     with pytest.raises(SystemExit):
         launch.abort_on_tls_errors({"root": "/r", "tls": None})
+
+
+def test_main_installs_the_config_after_the_tls_check():
+    body = pathlib.Path(launch.__file__).read_text(encoding="utf-8")
+    body = body[body.index("def main():") :]
+    assert body.index("abort_on_tls_errors(config)") < body.index(
+        "install_global_config(config)"
+    )
+
+
+def _app() -> FastAPI:
+    app = FastAPI()
+
+    @app.post("/get_status")
+    async def get_status():
+        return {"endpoints": {}}
+
+    @app.post("/hotreload_busy")
+    async def hotreload_busy():
+        return {"busy": False}
+
+    return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tls_on", [False, True])
+async def test_ready_and_idle_probes_reach_the_station(tls_on, tmp_path, monkeypatch):
+    """TLS reaches control calls only via CONFIG (launch strips the env)."""
+    if tls_on:
+        monkeypatch.setattr(config_loader, "CONFIG", _cfg(make_pki(tmp_path)))
+        tls.reset_tls_cache()
+    port = free_port()
+    server, task = await serve_uvicorn(_app(), port, **tls.uvicorn_kwargs())
+    entry = {"host": "127.0.0.1", "port": port, "fast": "sim_server"}
+    try:
+        ready = await asyncio.to_thread(
+            launch.wait_for_server_ready, "127.0.0.1", port, 10.0
+        )
+        idle = await asyncio.to_thread(launch.server_is_idle, "action", entry)
+    finally:
+        await stop_uvicorn(server, task)
+    assert ready is True
+    assert idle is True

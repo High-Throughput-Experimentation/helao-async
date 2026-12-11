@@ -63,7 +63,7 @@ from helao.ui.shared.discovery import reserved_addresses
 from helao.core.version import get_hlo_version
 from helao.helpers import helao_logging as logging
 from helao.helpers import win_job
-from helao.helpers.config_loader import read_config
+from helao.helpers.config_loader import install_global_config, read_config
 from helao.helpers.helao_dirs import helao_dirs
 from helao.helpers.log_collector import LogCollector, log_endpoint, resolve_log_port
 from helao.helpers.log_jsonl import LOG_ENDPOINT_ENV
@@ -1162,6 +1162,8 @@ def shutdown_live_members(pidd, confDict):
     Returns:
         bool: True if nothing survived the teardown.
     """
+    from helao.helpers.tls import http_url, requests_kwargs
+
     servers = confDict.get("servers", {})
     for group in SHUTDOWN_POST_ORDER:
         for key, host, port, _pid in pidd.list_active():
@@ -1170,7 +1172,9 @@ def shutdown_live_members(pidd, confDict):
             LAUNCH_LOGGER.info(f"Shutting down stale {group}/{key} at {host}:{port}.")
             try:
                 requests.post(
-                    f"http://{host}:{port}/shutdown", timeout=SHUTDOWN_POST_TIMEOUT
+                    http_url(host, port, "/shutdown"),
+                    timeout=SHUTDOWN_POST_TIMEOUT,
+                    **requests_kwargs(),
                 )
             except Exception:
                 # Already dead, wedged, or a bokeh app with no /shutdown route.
@@ -2014,10 +2018,13 @@ def server_loaded_files(server_entry, server_key, root):
     set on any failure (treated as "no known mapping", so nothing is restarted
     on a bad read rather than restarting blindly)."""
     if "fast" in server_entry:
+        from helao.helpers.tls import http_url, requests_kwargs
+
         try:
             resp = requests.post(
-                f"http://{server_entry['host']}:{server_entry['port']}/loaded_modules",
+                http_url(server_entry["host"], server_entry["port"], "/loaded_modules"),
                 timeout=10,
+                **requests_kwargs(),
             )
             if resp.status_code == 200:
                 return set(resp.json().keys())
@@ -2047,10 +2054,14 @@ def wait_for_server_ready(host, port, timeout=30.0, interval=0.5):
 
     Returns True if the server responded before the timeout, else False.
     """
+    from helao.helpers.tls import http_url, requests_kwargs
+
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            resp = requests.post(f"http://{host}:{port}/get_status", timeout=5)
+            resp = requests.post(
+                http_url(host, port, "/get_status"), timeout=5, **requests_kwargs()
+            )
             if resp.status_code == 200:
                 return True
         except Exception:
@@ -2078,6 +2089,8 @@ def server_is_idle(group, server_entry):
 
     Any query failure returns False (fail safe: do not restart what we cannot
     confirm is idle)."""
+    from helao.helpers.tls import http_url, requests_kwargs
+
     host, port = server_entry["host"], server_entry["port"]
     if "reflex" in server_entry:
         # A reflex server launches runner processes as children; a restart
@@ -2100,13 +2113,17 @@ def server_is_idle(group, server_entry):
         return True
     try:
         if group == "orchestrator":
-            resp = requests.post(f"http://{host}:{port}/global_status", timeout=10)
+            resp = requests.post(
+                http_url(host, port, "/global_status"), timeout=10, **requests_kwargs()
+            )
             if resp.status_code != 200:
                 return False
             gs = resp.json()
             return gs.get("loop_state") == "stopped" and not gs.get("active_dict")
         if group == "action":
-            resp = requests.post(f"http://{host}:{port}/get_status", timeout=10)
+            resp = requests.post(
+                http_url(host, port, "/get_status"), timeout=10, **requests_kwargs()
+            )
             if resp.status_code != 200:
                 return False
             endpoints = resp.json().get("endpoints", {})
@@ -2117,7 +2134,11 @@ def server_is_idle(group, server_entry):
             # conversions) that a restart would drop. Defer while busy. The
             # /hotreload_busy hook is optional: a 404 (older server without the
             # hook) means there is no background queue to protect.
-            bresp = requests.post(f"http://{host}:{port}/hotreload_busy", timeout=10)
+            bresp = requests.post(
+                http_url(host, port, "/hotreload_busy"),
+                timeout=10,
+                **requests_kwargs(),
+            )
             if bresp.status_code == 404:
                 return True
             if bresp.status_code != 200:
@@ -2208,6 +2229,12 @@ def main():
     confArg = positional[0]
     config = read_config(confArg)
     abort_on_tls_errors(config)
+    # tls.py reads the tls: block from config_loader.CONFIG; the launcher's own
+    # control calls (requests_kwargs/http_url) need it. Only with tls: set, so a
+    # TLS-off launcher keeps today's state exactly.
+    if "tls" in config:
+        install_global_config(config)
+    from helao.helpers.tls import http_url, requests_kwargs
 
     # Run the full unit-test suite only when the config opts in.
     if config.get("run_unit_tests") is True:
@@ -2459,7 +2486,9 @@ def main():
         # the wait so a hung driver shutdown can't stall teardown forever; the
         # server-side handler keeps running and kill_server reaps afterward.
         requests.post(
-            f"http://{S['host']}:{S['port']}/shutdown", timeout=SHUTDOWN_POST_TIMEOUT
+            http_url(S["host"], S["port"], "/shutdown"),
+            timeout=SHUTDOWN_POST_TIMEOUT,
+            **requests_kwargs(),
         )
         return S
 
@@ -2632,13 +2661,14 @@ def main():
                             # backwards -- it makes the orch POST to
                             # <action>/update_status, which 404s and spams the log.)
                             requests.post(
-                                f"http://{S['host']}:{S['port']}/attach_client",
+                                http_url(S["host"], S["port"], "/attach_client"),
                                 params={
                                     "client_servkey": orchserv,
                                     "client_host": OS["host"],
                                     "client_port": OS["port"],
                                 },
                                 timeout=10,
+                                **requests_kwargs(),
                             )
 
                 return guarded_restart(
