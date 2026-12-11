@@ -230,6 +230,24 @@ class ServerConfig(BaseModel):
     verbose: Optional[bool] = False
 
 
+class TlsConfig(BaseModel):
+    """The optional top-level ``tls:`` block: paths only, never key material.
+
+    A relative path resolves against the config's ``root``. Read through
+    :mod:`helao.helpers.tls`, never directly. Spec:
+    docs/superpowers/specs/2026-12-11-tls-encryption-design.md, section 1.
+
+    Attributes:
+        ca: CA certificate (the trust anchor).
+        cert: This host's certificate, used as server and client certificate.
+        key: The private key of ``cert``.
+    """
+
+    ca: str
+    cert: str
+    key: str
+
+
 class HelaoConfig(BaseModel):
     """Top-level schema for a HELAO orchestration-group config file.
 
@@ -248,6 +266,7 @@ class HelaoConfig(BaseModel):
         servers: Mapping of server key to :class:`ServerConfig`.
         alert_config_path: Path to the email-alert configuration, if any.
         builtin_ref_motorxy: Built-in reference XY motor coordinates.
+        tls: Opt-in mutual TLS (:class:`TlsConfig`); absent means TLS off.
     """
 
     run_type: str
@@ -261,3 +280,4 @@ class HelaoConfig(BaseModel):
     servers: Optional[dict[str, ServerConfig]] = None
     alert_config_path: Optional[str] = None
     builtin_ref_motorxy: Optional[list[float]] = None
+    tls: Optional[TlsConfig] = None

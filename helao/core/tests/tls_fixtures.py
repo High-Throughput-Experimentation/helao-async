@@ -69,3 +69,20 @@ def handshake(
     a.close()
     b.close()
     return errors.get("server"), errors.get("client")
+
+
+def tls_env(monkeypatch, pki) -> None:
+    """Turn TLS on for this test through HELAO_TLS_* (the host cert as this
+    process's cert) and clear the settings cache.
+
+    The cache list is also swapped for a fresh one through ``monkeypatch``, so
+    the original comes back when the test ends and a cached "on" never leaks
+    into the next test.
+    """
+    from helao.helpers import tls
+
+    monkeypatch.setenv("HELAO_TLS_CA", str(pki["ca"]))
+    monkeypatch.setenv("HELAO_TLS_CERT", str(pki["server_cert"]))
+    monkeypatch.setenv("HELAO_TLS_KEY", str(pki["server_key"]))
+    tls.reset_tls_cache()
+    monkeypatch.setattr(tls, "_CACHE", [])
