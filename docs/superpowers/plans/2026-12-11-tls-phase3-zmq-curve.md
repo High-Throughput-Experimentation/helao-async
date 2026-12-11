@@ -15,7 +15,7 @@ Runners (`MicroOrch`) have no HTTPS server to enroll through. When the runner's 
 **Tech Stack:** pyzmq 27.3 / libzmq 4.3.5 (`zmq.curve_keypair`, `zmq.auth.asyncio.AsyncioAuthenticator.configure_curve_callback`), FastAPI, httpx (the pooled clients from phase 2), pytest + pytest-asyncio in strict mode.
 
 **Spec:** `docs/superpowers/specs/2026-12-11-tls-encryption-design.md` (sections 2 ZMQ row, 3 "ZMQ RPC with CURVE", 5, 6 ZMQ tests).
-**Contract:** `/home/dan/.claude/jobs/69f3ae96/tmp/tls_contract.md`. It is binding. This plan consumes `helao.helpers.tls.{tls_enabled, http_url, uvicorn_kwargs, reset_tls_cache}`, `helao.core.tests.tls_fixtures.{make_pki, tls_env}` and `helao.helpers.dispatcher.{get_http_client, get_sync_http_client, aclose_all_rpc_clients, close_all_sync_rpc_clients}`. It redefines none of them.
+**Contract:** `docs/superpowers/specs/2026-12-11-tls-interface-contract.md`. It is binding. This plan consumes `helao.helpers.tls.{tls_enabled, http_url, uvicorn_kwargs, reset_tls_cache}`, `helao.core.tests.tls_fixtures.{make_pki, tls_env}` and `helao.helpers.dispatcher.{get_http_client, get_sync_http_client, aclose_all_rpc_clients, close_all_sync_rpc_clients}`. It redefines none of them.
 
 **Prerequisite:** Phases 1 and 2 are merged on `unstable`, so `helao/helpers/tls.py`, `helao/core/tests/tls_fixtures.py` and the pooled clients exist. Phase 2 also rewrote the HTTP fallbacks in `dispatcher.py` to `http_url` plus the pooled clients. This plan touches only the two RPC-client constructors there, which phase 2 leaves alone.
 

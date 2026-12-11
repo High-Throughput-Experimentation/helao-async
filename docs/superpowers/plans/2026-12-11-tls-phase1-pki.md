@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-11-tls-encryption-design.md` (sections 1, 5, 6 "Unit", 7 dependency line; section 8 phase 1).
 
-**Interface contract (binding for all 5 TLS phases):** `/home/dan/.claude/jobs/69f3ae96/tmp/tls_contract.md`. Use its names and signatures exactly; phases 2-5 consume them.
+**Interface contract (binding for all 5 TLS phases):** `docs/superpowers/specs/2026-12-11-tls-interface-contract.md`. Use its names and signatures exactly; phases 2-5 consume them.
 
 ## Global Constraints
 

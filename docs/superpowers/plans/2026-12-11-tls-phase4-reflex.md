@@ -9,7 +9,7 @@
 **Tech Stack:** Python 3.14, uvicorn 0.55, starlette 1.10 / FastAPI 0.165, httpx 0.29, websockets 17.4, reflex 0.11 (`reflex_base`).
 
 **Spec:** `docs/superpowers/specs/2026-12-11-tls-encryption-design.md` (section 4; section 6 "Reflex relay").
-**Contract:** `/home/dan/.claude/jobs/69f3ae96/tmp/tls_contract.md` (binding). This phase consumes `helao.helpers.tls.{tls_enabled, uvicorn_kwargs, reset_tls_cache}` and `helao.core.tests.tls_fixtures.{make_pki, tls_env}` and redefines none of them.
+**Contract:** `docs/superpowers/specs/2026-12-11-tls-interface-contract.md` (binding). This phase consumes `helao.helpers.tls.{tls_enabled, uvicorn_kwargs, reset_tls_cache}` and `helao.core.tests.tls_fixtures.{make_pki, tls_env}` and redefines none of them.
 
 ## Finding: does the exported bundle bake `api_url`? Yes.
 

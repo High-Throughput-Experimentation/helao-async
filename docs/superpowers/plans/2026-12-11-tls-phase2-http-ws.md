@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-11-tls-encryption-design.md` (sections 2, 3 "HTTP and WebSocket", "Pooled httpx clients", "Regression guard", 5, 6).
 
-**Contract:** `/home/dan/.claude/jobs/69f3ae96/tmp/tls_contract.md` (binding). Phase 1 provides `helao/helpers/tls.py`, `helao/helpers/helao_ca.py` and `helao/core/tests/tls_fixtures.py` with exactly the contract's names. This plan consumes them and never redefines them.
+**Contract:** `docs/superpowers/specs/2026-12-11-tls-interface-contract.md` (binding). Phase 1 provides `helao/helpers/tls.py`, `helao/helpers/helao_ca.py` and `helao/core/tests/tls_fixtures.py` with exactly the contract's names. This plan consumes them and never redefines them.
 
 ## Global Constraints
 
@@ -75,7 +75,7 @@
 
 Run this before any phase-2 change, on top of the merged phase 1. Nothing is committed.
 
-**Files:** none in the repo. Output goes to `/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity/`.
+**Files:** none in the repo. Output goes to `$CLAUDE_JOB_DIR/tmp/tls-phase2-parity/`.
 
 **Interfaces:**
 - Consumes: nothing.
@@ -84,7 +84,7 @@ Run this before any phase-2 change, on top of the merged phase 1. Nothing is com
 - [ ] **Step 1: Record nested-repo WIP so a baseline failure is not blamed on phase 2 later**
 
 ```bash
-D=/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity
+D=$CLAUDE_JOB_DIR/tmp/tls-phase2-parity
 mkdir -p "$D" /tmp/claude-1000/tls-phase2-sources
 R=/mnt/STORAGE/repos/helao/helao-async
 git -C "$R" status --short > "$D/wip-before.txt"
@@ -97,14 +97,14 @@ Expected: a short list. If any nested repo has uncommitted files, note it in the
 - [ ] **Step 2: Start the sweep (background command 1)**
 
 ```bash
-D=/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity
+D=$CLAUDE_JOB_DIR/tmp/tls-phase2-parity
 ( cd /mnt/STORAGE/repos/helao/helao-async && env -u HELAO_TLS_CA -u HELAO_TLS_CERT -u HELAO_TLS_KEY HELAO_SOURCES_ROOT=/tmp/claude-1000/tls-phase2-sources PYTHONPATH=$PWD .helao-env/.pixi/envs/default/bin/python run_tests.py > "$D/before.log" 2>&1; echo $? > "$D/before.done" )
 ```
 
 - [ ] **Step 3: Start the watcher (background command 2, a separate command)**
 
 ```bash
-D=/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity
+D=$CLAUDE_JOB_DIR/tmp/tls-phase2-parity
 for i in $(seq 1 720); do [ -f "$D/before.done" ] && break; sleep 15; done; echo "rc=$(cat "$D/before.done" 2>/dev/null || echo TIMEOUT)"; tail -5 "$D/before.log"
 ```
 
@@ -113,7 +113,7 @@ Do not detect the end with `pgrep -f`. When the watcher fires, go to Step 4 at o
 - [ ] **Step 4: Extract the failing sets**
 
 ```bash
-D=/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity
+D=$CLAUDE_JOB_DIR/tmp/tls-phase2-parity
 grep -E '^  (FAIL|TIMEOUT) ' "$D/before.log" | awk '$2 ~ /\.py$/ {print $1, $2}' | sort > "$D/before.files"
 grep -E '^ +(FAILED|ERROR) ' "$D/before.log" | awk '{print $1, $2}' | sort > "$D/before.tests"
 wc -l "$D/before.files" "$D/before.tests"; cat "$D/before.files"
@@ -2995,7 +2995,7 @@ git -C /mnt/STORAGE/repos/helao/helao-async commit -m "test(tls): AST guard agai
 
 ### Task 9: TLS-off parity sweep
 
-**Files:** none in the repo. Output goes to `/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity/`.
+**Files:** none in the repo. Output goes to `$CLAUDE_JOB_DIR/tmp/tls-phase2-parity/`.
 
 **Interfaces:**
 - Consumes: `before.files` and `before.tests` from Task 1.
@@ -3004,21 +3004,21 @@ git -C /mnt/STORAGE/repos/helao/helao-async commit -m "test(tls): AST guard agai
 - [ ] **Step 1: Start the sweep (background command 1)**
 
 ```bash
-D=/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity
+D=$CLAUDE_JOB_DIR/tmp/tls-phase2-parity
 ( cd /mnt/STORAGE/repos/helao/helao-async && env -u HELAO_TLS_CA -u HELAO_TLS_CERT -u HELAO_TLS_KEY HELAO_SOURCES_ROOT=/tmp/claude-1000/tls-phase2-sources PYTHONPATH=$PWD .helao-env/.pixi/envs/default/bin/python run_tests.py > "$D/after.log" 2>&1; echo $? > "$D/after.done" )
 ```
 
 - [ ] **Step 2: Start the watcher (background command 2, a separate command)**
 
 ```bash
-D=/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity
+D=$CLAUDE_JOB_DIR/tmp/tls-phase2-parity
 for i in $(seq 1 720); do [ -f "$D/after.done" ] && break; sleep 15; done; echo "rc=$(cat "$D/after.done" 2>/dev/null || echo TIMEOUT)"; tail -5 "$D/after.log"
 ```
 
 - [ ] **Step 3: Compare the failing sets**
 
 ```bash
-D=/home/dan/.claude/jobs/69f3ae96/tmp/tls-phase2-parity
+D=$CLAUDE_JOB_DIR/tmp/tls-phase2-parity
 grep -E '^  (FAIL|TIMEOUT) ' "$D/after.log" | awk '$2 ~ /\.py$/ {print $1, $2}' | sort > "$D/after.files"
 grep -E '^ +(FAILED|ERROR) ' "$D/after.log" | awk '{print $1, $2}' | sort > "$D/after.tests"
 diff "$D/before.files" "$D/after.files" && diff "$D/before.tests" "$D/after.tests" && echo PARITY-OK

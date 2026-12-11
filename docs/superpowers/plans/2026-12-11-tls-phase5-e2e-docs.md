@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-11-tls-encryption-design.md`: section 6 ("End to end", "Latency gate") and section 7 ("Docs and rollout").
 
-**Contract:** `/home/dan/.claude/jobs/69f3ae96/tmp/tls_contract.md`. This plan consumes these names and does not redefine them: `helao.helpers.tls.{tls_settings, reset_tls_cache, server_context, client_context, http_url}`, `helao.helpers.helao_ca.{init_ca, issue_server, issue_client}`, `helao.core.tests.tls_fixtures.{make_pki, tls_env}`, `helao.helpers.dispatcher.{aclose_all_rpc_clients, close_all_sync_rpc_clients}`, and the `tls:` config block (`ca`, `cert`, `key`; relative paths resolve against `root`). Phases 1 to 4 must be merged before this plan runs.
+**Contract:** `docs/superpowers/specs/2026-12-11-tls-interface-contract.md`. This plan consumes these names and does not redefine them: `helao.helpers.tls.{tls_settings, reset_tls_cache, server_context, client_context, http_url}`, `helao.helpers.helao_ca.{init_ca, issue_server, issue_client}`, `helao.core.tests.tls_fixtures.{make_pki, tls_env}`, `helao.helpers.dispatcher.{aclose_all_rpc_clients, close_all_sync_rpc_clients}`, and the `tls:` config block (`ca`, `cert`, `key`; relative paths resolve against `root`). Phases 1 to 4 must be merged before this plan runs.
 
 ## Global Constraints
 
