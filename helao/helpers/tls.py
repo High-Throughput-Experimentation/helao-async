@@ -347,7 +347,7 @@ def explain_tls_error(exc: BaseException, host: str, port: int) -> str:
     """One line for an operator: target, original error, trust anchor, client cert."""
     settings = tls_settings()
     if settings is None:
-        trusted = "the system default store (helao TLS is off)"
+        trusted = "the httpx/websockets default trust store (helao TLS is off)"
         client = "not loaded (no HELAO_TLS_* and no tls: block)"
     else:
         trusted = str(settings.ca)
@@ -358,10 +358,19 @@ def explain_tls_error(exc: BaseException, host: str, port: int) -> str:
     )
 
 
-def _has_ssl_cause(exc: BaseException | None) -> bool:
+def _has_ssl_cause(outer: BaseException) -> bool:
+    """An ssl.SSLError in the chain. EOF / zero-return (the peer hung up) count
+    only behind a connect-phase failure: a refused client cert shows up that way,
+    but on an established connection (ReadError) it is a mid-stream drop."""
+    import httpx
+
+    eof_ok = isinstance(outer, httpx.ConnectError)
     seen: set[int] = set()
+    exc: BaseException | None = outer
     while exc is not None and id(exc) not in seen:
-        if isinstance(exc, ssl.SSLError):
+        if isinstance(exc, ssl.SSLError) and (
+            eof_ok or not isinstance(exc, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+        ):
             return True
         seen.add(id(exc))
         exc = exc.__cause__ or exc.__context__

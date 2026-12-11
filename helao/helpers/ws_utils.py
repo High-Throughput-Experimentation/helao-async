@@ -39,7 +39,7 @@ LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LO
 def _tls_ctx(url: str):
     """Client TLS context for a ``wss://`` URL, None for ``ws://`` (websockets
     rejects a context on ws://, and a URL built before config load is ws://)."""
-    # Lazy: importing tls at module top adds log output to every import.
+    # Lazy: keep ws_utils import-light.
     from helao.helpers.tls import client_context
 
     return client_context() if url.startswith("wss://") else None
@@ -261,7 +261,7 @@ class WsSyncClient:
 
     def __init__(self, host, port, path):
         """Build the ``ws://`` (``wss://`` with TLS on) URL for the target endpoint."""
-        from helao.helpers.tls import ws_url  # lazy: tls import logs at import
+        from helao.helpers.tls import ws_url  # lazy: keep ws_utils import-light
 
         self.host, self.port = host, port
         self.data_url = ws_url(host, port, path)
@@ -312,7 +312,7 @@ class WsSubscriber:
 
     def __init__(self, host, port, path, max_qlen=500):
         """Start the background subscriber task targeting ``ws(s)://host:port/path``."""
-        from helao.helpers.tls import ws_url  # lazy: tls import logs at import
+        from helao.helpers.tls import ws_url  # lazy: keep ws_utils import-light
 
         self.host, self.port = host, port
         self.data_url = ws_url(host, port, path)

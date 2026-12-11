@@ -290,3 +290,14 @@ def test_importing_tls_has_no_logging_side_effects():
         text=True,
     )
     assert "make_logger" not in out.stdout + out.stderr, out.stderr
+
+
+def test_tls_hint_ignores_a_peer_dropping_mid_stream(monkeypatch):
+    """SSLEOFError behind a ReadError is not a cert/handshake failure: no hint."""
+    _off(monkeypatch)
+    original = httpx.ReadError("eof")
+    original.__cause__ = ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+    with pytest.raises(httpx.ReadError) as ei:
+        with tls_hint("h", 1):
+            raise original
+    assert ei.value is original and str(ei.value) == "eof"
