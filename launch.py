@@ -1326,6 +1326,61 @@ def validateConfig(PIDD, confDict, helao_repo_root):
     return True
 
 
+def strip_tls_env() -> list[str]:
+    """Remove every ``HELAO_TLS_*`` variable from this process's environment.
+
+    Returns the removed names, sorted. :func:`main` calls it first, so neither
+    the launcher's own TLS settings nor any child it spawns see them. Children
+    inherit ``os.environ``, directly or through ``ConsoleMux.child_env``.
+    Servers take TLS only from the config's ``tls:`` block, which
+    :func:`abort_on_tls_errors` has checked. JupyterHub kernels that share this
+    env keep the variables as clients.
+    """
+    names = sorted(k for k in os.environ if k.startswith("HELAO_TLS_"))
+    for name in names:
+        del os.environ[name]
+    return names
+
+
+def abort_on_tls_errors(config: dict) -> None:
+    """Exit 1 before anything starts when the config's ``tls:`` block is unusable.
+
+    Spec: docs/superpowers/specs/2026-12-11-tls-encryption-design.md,
+    "Launch checks". No ``tls:`` block: returns at once and TLS stays off.
+    """
+    if not config.get("tls"):
+        return
+    from helao.helpers.tls import check_launch
+
+    errors = check_launch(config)
+    if errors:
+        cprint(
+            "\nTLS launch check failed:\n"
+            + "\n".join(f"  - {e}" for e in errors)
+            + "\n",
+            "red",
+            attrs=["bold"],
+        )
+        sys.exit(1)
+
+
+def print_tls_banner(config: dict) -> str | None:
+    """Banner lines for TLS mode: the tag, and the near-expiry warning.
+
+    Returns the expiry warning (also printed) so :func:`main` can log it once
+    ``LAUNCH_LOGGER`` exists; the banner is not in the log.
+    """
+    if not config.get("tls"):
+        return None
+    from helao.helpers.tls import expiry_warning
+
+    cprint("TLS: mTLS required on every server\n", "green", attrs=["bold"])
+    warning = expiry_warning(config)
+    if warning:
+        cprint(f"WARNING: {warning}\n", "yellow", attrs=["bold"])
+    return warning
+
+
 def stdin_is_interactive() -> bool:
     """Whether stdin can be put in cbreak mode for the hotkey reader.
 
@@ -2104,6 +2159,9 @@ def main():
         SystemExit: If unit tests fail (when enabled in config) or if PYTHONPATH is not defined.
     """
     colorama.init(strip=not sys.stdout.isatty())  # strip colors if stdout is redirected
+    # before anything resolves TLS settings or spawns: servers use only the
+    # config's checked tls: block (logged once LAUNCH_LOGGER exists)
+    stripped_tls_env = strip_tls_env()
     if os.environ.get("CONDA_DEFAULT_ENV") != "helao":
         print(
             "launch.py launcher was not called from a 'helao' environment.",
@@ -2149,6 +2207,7 @@ def main():
         reconnect = False
     confArg = positional[0]
     config = read_config(confArg)
+    abort_on_tls_errors(config)
 
     # Run the full unit-test suite only when the config opts in.
     if config.get("run_unit_tests") is True:
@@ -2224,6 +2283,7 @@ def main():
     cprint(
         f"\n\nusing config: {config['loaded_config_path']}\n", "white", attrs=["bold"]
     )
+    tls_warning = print_tls_banner(config)
     modestring = "dummy" if config["dummy"] else "production"
     cprint(f"launching HELAO ({modestring} mode) in 5 seconds...\n\n", "white")
     time.sleep(5)
@@ -2265,6 +2325,13 @@ def main():
     LAUNCH_LOGGER = logging.make_logger(
         __file__, log_dir=helaodirs.log_root, log_level=config.get("log_level", 20)
     )
+    if stripped_tls_env:
+        LAUNCH_LOGGER.info(
+            f"removed {', '.join(stripped_tls_env)} from the launcher environment: "
+            "servers take TLS only from the config's tls: block"
+        )
+    if tls_warning:  # the banner is gone from the log; record it here
+        LAUNCH_LOGGER.warning(tls_warning)
     # Gate the launcher's own console output on menu isolation too. Its records
     # are a small share of the terminal, but the per-keypress hotkey hint would
     # otherwise print straight over the menu.
