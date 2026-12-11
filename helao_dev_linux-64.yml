@@ -12,6 +12,7 @@ dependencies:
   - botocore
   - colorama
   - colorlog
+  - cryptography
   - docformatter
   - fastapi
   - filelock

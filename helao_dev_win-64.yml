@@ -13,6 +13,7 @@ dependencies:
   - colorama
   - colorlog
   - comtypes
+  - cryptography
   - docformatter
   - fastapi
   - filelock
