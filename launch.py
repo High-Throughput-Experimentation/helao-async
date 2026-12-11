@@ -1348,7 +1348,7 @@ def abort_on_tls_errors(config: dict) -> None:
     Spec: docs/superpowers/specs/2026-12-11-tls-encryption-design.md,
     "Launch checks". No ``tls:`` block: returns at once and TLS stays off.
     """
-    if not config.get("tls"):
+    if "tls" not in config:
         return
     from helao.helpers.tls import check_launch
 
@@ -1370,7 +1370,7 @@ def print_tls_banner(config: dict) -> str | None:
     Returns the expiry warning (also printed) so :func:`main` can log it once
     ``LAUNCH_LOGGER`` exists; the banner is not in the log.
     """
-    if not config.get("tls"):
+    if "tls" not in config:
         return None
     from helao.helpers.tls import expiry_warning
 

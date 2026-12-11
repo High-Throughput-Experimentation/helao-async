@@ -6,6 +6,7 @@ Servers take TLS only from the config's checked tls: block; the env vars are
 for off-host clients and Jupyter kernels sharing the env.
 """
 
+import pathlib
 import subprocess
 import sys
 
@@ -146,8 +147,20 @@ def test_banner_returns_the_warning_for_main_to_log(tmp_path, monkeypatch):
 
 def test_main_logs_the_warning_after_the_logger_is_made():
     """The banner prints before LAUNCH_LOGGER exists, so main logs it later."""
-    src = open(launch.__file__, encoding="utf-8").read()
+    src = pathlib.Path(launch.__file__).read_text(encoding="utf-8")
     body = src[src.index("def main():") :]
     assert body.index("LAUNCH_LOGGER = logging.make_logger") < body.index(
         "LAUNCH_LOGGER.warning(tls_warning)"
     )
+
+
+def test_strip_tls_env_runs_before_config_and_launcher():
+    body = pathlib.Path(launch.__file__).read_text(encoding="utf-8")
+    body = body[body.index("def main():") :]
+    assert body.index("strip_tls_env()") < body.index("read_config(confArg)")
+    assert body.index("strip_tls_env()") < body.index("launcher(")
+
+
+def test_present_empty_tls_aborts_the_launch():
+    with pytest.raises(SystemExit):
+        launch.abort_on_tls_errors({"root": "/r", "tls": None})

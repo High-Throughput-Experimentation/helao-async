@@ -183,10 +183,28 @@ def test_malformed_block_is_an_error_not_a_crash(block, words):
     assert len(errors) == 1 and words in errors[0]
 
 
-@pytest.mark.parametrize("block", [None, {}])
-def test_absent_or_empty_block_is_off(block):
-    assert tls.check_launch({"root": "/r", "tls": block, "servers": {}}) == []
-    assert tls.expiry_warning({"root": "/r", "tls": block, "servers": {}}) is None
+def test_absent_key_is_off():
+    cfg = {"root": "/r", "servers": {}}
+    assert tls.check_launch(cfg) == []
+    assert tls.expiry_warning(cfg) is None
+
+
+_EMPTY = "config tls: is present but empty or not a mapping; remove it or set ca, cert and key"
+
+
+@pytest.mark.parametrize("block", [None, {}, "", [], False])
+def test_present_but_empty_block_is_an_error(block):
+    cfg = {"root": "/r", "tls": block, "servers": {}}
+    assert tls.check_launch(cfg) == [_EMPTY]
+    assert tls.expiry_warning(cfg) is None
+
+
+def test_misindented_tls_block_is_an_error():
+    import yaml
+
+    cfg = yaml.safe_load("tls:\nca: x\n")
+    assert cfg["tls"] is None
+    assert tls.check_launch(cfg) == [_EMPTY]
 
 
 def test_encrypted_key_is_an_error_naming_the_file(tmp_path, log):

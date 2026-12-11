@@ -41,8 +41,13 @@ class TlsSettings:
     key: pathlib.Path
 
 
+_EMPTY = "config tls: is present but empty or not a mapping; remove it or set ca, cert and key"
+
+
 def _from_block(block, root) -> TlsSettings:
     """Resolve a config ``tls:`` block; relative paths join ``root``."""
+    if not block:
+        raise TlsConfigError(_EMPTY)
     if not isinstance(block, dict):
         raise TlsConfigError("config tls: must be a mapping with ca, cert and key")
     missing = [k for k in _ENV if not block.get(k)]
@@ -85,9 +90,9 @@ def tls_settings() -> TlsSettings | None:
         cfg = config_loader.CONFIG
         if cfg is None:
             return None
-        block = cfg.get("tls")
-        # an empty block (``tls:`` or ``tls: {}``) is off, as in check_launch
-        settings = _from_block(block, cfg.get("root")) if block else None
+        # off only when the key is absent: a mis-indented ``tls:`` loads as
+        # None and must not silently run plaintext
+        settings = _from_block(cfg["tls"], cfg.get("root")) if "tls" in cfg else None
     _CACHE[:] = [settings]
     return settings
 
@@ -103,7 +108,19 @@ def tls_enabled() -> bool:
     return tls_settings() is not None
 
 
+def _no_passphrase(key: pathlib.Path):
+    """A ``password`` callback that fails, so OpenSSL never prompts on the tty."""
+
+    def fail() -> bytes:
+        raise TlsConfigError(f"key {key} is encrypted; helao needs an unencrypted key")
+
+    return fail
+
+
 def _build(s: TlsSettings, server: bool) -> ssl.SSLContext:
+    gone = [str(f) for f in (s.ca, s.cert, s.key) if not f.is_file()]
+    if gone:
+        raise TlsConfigError(f"TLS file(s) not found: {', '.join(gone)}")
     try:
         if server:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -114,7 +131,7 @@ def _build(s: TlsSettings, server: bool) -> ssl.SSLContext:
             # the CA is the only trust anchor; hostname check, CERT_REQUIRED
             # and a TLS 1.2 floor are create_default_context defaults
             ctx = ssl.create_default_context(cafile=s.ca)
-        ctx.load_cert_chain(s.cert, s.key)
+        ctx.load_cert_chain(s.cert, s.key, password=_no_passphrase(s.key))
     except OSError as exc:  # ssl.SSLError is an OSError
         raise TlsConfigError(
             f"TLS files unusable (ca {s.ca}, cert {s.cert}, key {s.key}): {exc}"
@@ -197,13 +214,12 @@ def expiry_warning(cfg: dict) -> str | None:
     Also None when there is no block, the cert is unreadable, or it has
     already expired: check_launch reports those as errors.
     """
-    block = cfg.get("tls")
-    if not block:
+    if "tls" not in cfg:
         return None
     from cryptography import x509
 
     try:
-        s = _from_block(block, cfg.get("root"))
+        s = _from_block(cfg["tls"], cfg.get("root"))
         cert = x509.load_pem_x509_certificate(s.cert.read_bytes())
     except (TlsConfigError, OSError, ValueError):
         return None
@@ -222,11 +238,10 @@ def check_launch(cfg: dict) -> list[str]:
     logged within 30 days of expiry), and its SANs cover every server host.
     Each message names the file and the problem.
     """
-    block = cfg.get("tls")
-    if not block:
+    if "tls" not in cfg:
         return []
     try:
-        s = _from_block(block, cfg.get("root"))
+        s = _from_block(cfg["tls"], cfg.get("root"))
     except TlsConfigError as exc:
         return [str(exc)]
     # cryptography only on this path, so a TLS-off import of tls.py stays light

@@ -45,11 +45,17 @@ def test_off_returns_plaintext_answers():
     assert tls.ws_url("h", 8001, "/ws_status") == "ws://h:8001/ws_status"
 
 
-@pytest.mark.parametrize("extra", [{}, {"tls": None}, {"tls": {}}])
-def test_config_without_tls_block_is_off(monkeypatch, extra):
-    monkeypatch.setattr(config_loader, "CONFIG", {"root": "/r", "servers": {}, **extra})
+def test_config_without_tls_key_is_off(monkeypatch):
+    monkeypatch.setattr(config_loader, "CONFIG", {"root": "/r", "servers": {}})
     assert tls.tls_settings() is None
     assert tls.http_url("h", 1) == "http://h:1"
+
+
+@pytest.mark.parametrize("value", [None, {}, "", [], False])
+def test_present_but_empty_tls_is_an_error_not_off(monkeypatch, value):
+    monkeypatch.setattr(config_loader, "CONFIG", {"root": "/r", "tls": value})
+    with pytest.raises(tls.TlsConfigError, match="present but empty"):
+        tls.tls_settings()
 
 
 def test_server_context_needs_tls_on():
@@ -171,11 +177,37 @@ def test_result_is_cached_until_reset(tmp_path, monkeypatch):
 
 
 def test_missing_file_is_named_at_first_use(tmp_path, monkeypatch):
-    for var in ENV:
-        monkeypatch.setenv(var, str(tmp_path / "nope.pem"))
+    pki = make_pki(tmp_path)
+    monkeypatch.setenv("HELAO_TLS_CA", str(pki["ca"]))
+    monkeypatch.setenv("HELAO_TLS_CERT", str(tmp_path / "gone-cert.pem"))
+    monkeypatch.setenv("HELAO_TLS_KEY", str(pki["server_key"]))
     with pytest.raises(tls.TlsConfigError) as exc:
         tls.client_context()
-    assert str(tmp_path / "nope.pem") in str(exc.value)
+    msg = str(exc.value)
+    assert str(tmp_path / "gone-cert.pem") in msg
+    assert str(pki["ca"]) not in msg and str(pki["server_key"]) not in msg
+
+
+def test_encrypted_key_fails_without_prompting(tmp_path, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+
+    pki = make_pki(tmp_path)
+    key = serialization.load_pem_private_key(
+        pki["server_key"].read_bytes(), password=None
+    )
+    enc = tmp_path / "enc.key"
+    enc.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b"pw"),
+        )
+    )
+    monkeypatch.setenv("HELAO_TLS_CA", str(pki["ca"]))
+    monkeypatch.setenv("HELAO_TLS_CERT", str(pki["server_cert"]))
+    monkeypatch.setenv("HELAO_TLS_KEY", str(enc))
+    with pytest.raises(tls.TlsConfigError, match="needs an unencrypted key"):
+        tls.server_context()
 
 
 @pytest.mark.parametrize(
