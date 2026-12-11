@@ -240,6 +240,84 @@ def test_a_trace_going_non_finite_does_not_change_the_layout_token():
     assert finite.layout == blanked.layout
 
 
+def _cv(n: int, cycles: int = 3) -> tuple:
+    """A CV in acquisition order: potential up and down ``cycles`` times."""
+    t = np.linspace(0.0, 1.0, n)
+    phase = (t * cycles) % 1.0
+    potential = np.where(phase < 0.5, -0.2 + 2.4 * phase, 1.0 - 2.4 * (phase - 0.5))
+    current = 1e-7 * np.tanh((potential - 0.4) * 15) + 2e-8 * np.sign(0.5 - phase)
+    return t, potential, current
+
+
+def _decoded_column(out, panel_id, version, index):
+    """One published column, decoded from the frame the route serves."""
+    frame = xy.channel.decode_frame(plots.STORE.get(panel_id, version))
+    meta = out.spec["columns"][index]
+    raw = np.frombuffer(
+        frame.buffers[meta["buf"]],
+        dtype=np.float32,
+        count=meta["len"],
+        offset=meta["byte_offset"],
+    )
+    return raw.astype(np.float64) / meta["scale"] + meta["offset"]
+
+
+def test_a_line_whose_x_doubles_back_keeps_its_acquisition_order():
+    """xy.line sorts by x, which zig-zagged a CV between its forward and
+    return branches at every x -- a band of spikes once the sweep turned.
+    It is drawn as consecutive segments instead, joined in time order."""
+    _, potential, current = _cv(2_000)
+    out = plots.traces(
+        [{"label": "I_A", "x": potential, "y": current}], panel_id="cv", version=1
+    )
+    trace = out.spec["traces"][0]
+    assert trace["kind"] == "segments"
+    assert trace["n_points"] == potential.size - 1
+    x0 = _decoded_column(out, "cv", 1, trace["x0"])
+    x1 = _decoded_column(out, "cv", 1, trace["x1"])
+    # Each segment starts where the previous one ended: one unbroken path.
+    np.testing.assert_allclose(x0[1:], x1[:-1], atol=1e-6)
+    np.testing.assert_allclose(x0, potential[:-1], atol=1e-6)
+
+
+def test_a_sorted_line_is_still_an_xy_line():
+    x = np.linspace(0.0, 10.0, 50)
+    out = plots.traces([{"label": "a", "x": x, "y": np.sin(x)}])
+    assert out.spec["traces"][0]["kind"] == "line"
+
+
+def test_a_long_cv_is_thinned_before_it_becomes_segments():
+    """xy never decimates segments, so a long CV is thinned here first."""
+    _, potential, current = _cv(30_000)
+    out = plots.traces([{"label": "I_A", "x": potential, "y": current}])
+    trace = out.spec["traces"][0]
+    assert trace["kind"] == "segments"
+    assert trace["n_points"] < plots._XY_DECIMATION_THRESHOLD
+
+
+def test_thinning_a_cv_keeps_every_sweep_in_time_order():
+    t, potential, current = _cv(30_000)
+    limit = plots._XY_DECIMATION_THRESHOLD
+    x, y = plots._thin_in_order(potential, current, limit)
+    assert 0 < x.size <= limit
+    kept = np.flatnonzero(np.isin(potential, x) & np.isin(current, y))
+    assert np.all(np.diff(kept) > 0)  # still in acquisition order
+    sweep = np.minimum((t[kept] * 6).astype(int), 5)  # up, down, x3
+    per_sweep = np.bincount(sweep, minlength=6)
+    assert per_sweep.min() > 0.1 * per_sweep.max(), per_sweep
+    # The turning potentials survive, not just the current extremes.
+    assert x.min() == potential.min() and x.max() == potential.max()
+    assert y.min() == current.min() and y.max() == current.max()
+
+
+def test_thinning_leaves_sorted_or_short_lines_alone():
+    x = np.arange(30_000.0)
+    y = np.sin(x)
+    assert plots._thin_in_order(x, y, 10_000)[0] is x  # sorted: xy's M4 is right
+    _, potential, current = _cv(5_000)
+    assert plots._thin_in_order(potential, current, 10_000)[0] is potential
+
+
 def test_traces_carries_an_append_token_like_every_other_facade_entry():
     """Without spec.append the chart paints one frame and freezes."""
     out = plots.traces(
