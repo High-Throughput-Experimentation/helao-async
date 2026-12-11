@@ -96,18 +96,19 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-async def serve_uvicorn(app, port: int, **config_kwargs):
+async def serve_uvicorn(app, port: int, config=None, **config_kwargs):
     """Start ``app`` under uvicorn in the running loop, on 127.0.0.1.
 
     ``config_kwargs`` go to ``uvicorn.Config`` (e.g. ``**tls.uvicorn_kwargs()``
-    for a TLS-on server). Returns ``(server, task)`` for ``stop_uvicorn``.
+    for a TLS-on server). A prebuilt ``config`` (``uvicorn.Config``) is used
+    as is, so a test can drive the server a launcher would build. Returns ``(server, task)`` for ``stop_uvicorn``.
     """
     import uvicorn
 
-    config_kwargs.setdefault("log_level", "warning")
-    server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=port, **config_kwargs)
-    )
+    if config is None:
+        config_kwargs.setdefault("log_level", "warning")
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, **config_kwargs)
+    server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     for _ in range(200):
         if server.started:

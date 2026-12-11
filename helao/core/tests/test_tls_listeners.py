@@ -23,7 +23,7 @@ from helao.core.tests.tls_fixtures import (
     tls_env,
 )
 from helao.helpers.dispatcher import get_http_client
-from helao.helpers.tls import client_context, reset_tls_cache, uvicorn_kwargs
+from helao.helpers.tls import client_context, reset_tls_cache
 
 _TLS_VARS = ("HELAO_TLS_CA", "HELAO_TLS_CERT", "HELAO_TLS_KEY")
 
@@ -65,12 +65,7 @@ def _app(calls: list) -> FastAPI:
 
 async def _serve(app, port: int):
     cfg = fast_launcher.make_uvicorn_config(app, {"host": "127.0.0.1", "port": port})
-    return await serve_uvicorn(
-        app,
-        port,
-        timeout_graceful_shutdown=cfg.timeout_graceful_shutdown,
-        **uvicorn_kwargs(),
-    )
+    return await serve_uvicorn(app, port, config=cfg)
 
 
 _stop = stop_uvicorn
@@ -134,9 +129,9 @@ async def test_http_ws_and_docs_serve_a_good_cert(pki):
     port = free_port()
     server, task = await _serve(_app(calls), port)
     try:
-        async with httpx.AsyncClient(
-            verify=client_context(), trust_env=False, timeout=5  # type: ignore[arg-type]
-        ) as c:
+        ctx = client_context()
+        assert ctx is not None
+        async with httpx.AsyncClient(verify=ctx, trust_env=False, timeout=5) as c:
             post = await c.post(f"https://127.0.0.1:{port}/SIM/noop")
             docs = await c.get(f"https://127.0.0.1:{port}/docs")
         async with websockets.connect(
@@ -165,7 +160,7 @@ async def test_a_plaintext_client_fails_fast_on_a_tls_port(pki):
             trust_env=False, timeout=httpx.Timeout(None, connect=5)
         ) as c:
             with pytest.raises(httpx.TransportError):
-                await c.post(f"http://127.0.0.1:{port}/SIM/noop")
+                await asyncio.wait_for(c.post(f"http://127.0.0.1:{port}/SIM/noop"), 10)
         elapsed = loop.time() - started
     finally:
         await _stop(server, task)
@@ -188,5 +183,6 @@ async def test_idle_pooled_connection_does_not_stall_shutdown(pki):
     started = loop.time()
     await stop_uvicorn(server, task, abort=False)
     elapsed = loop.time() - started
+    await client.aclose()
     print(f"graceful stop with idle pooled conn: {elapsed:.2f}s")
     assert elapsed < grace + 3
