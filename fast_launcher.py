@@ -64,6 +64,28 @@ from helao.helpers.launcher_bootstrap import (
 )
 from helao.helpers.parent_death import arm_parent_death_signal
 
+
+def make_uvicorn_config(app, server_config: dict) -> uvicorn.Config:
+    """The uvicorn config every FastAPI server runs under.
+
+    With TLS on, ``uvicorn_kwargs()`` adds the certificate, key, CA and
+    ``CERT_REQUIRED``. HTTP, ``/ws_*`` and ``/docs`` share the port, so all
+    three require mTLS (TLS spec section 2). With TLS off it adds nothing.
+    """
+    # Lazy: importing tls before launcher_bootstrap runs make_logger would
+    # print and create a temp dir on every start, TLS or not.
+    from helao.helpers.tls import uvicorn_kwargs
+
+    return uvicorn.Config(
+        app,
+        host=server_config["host"],
+        port=server_config["port"],
+        log_level="warning",
+        timeout_graceful_shutdown=5,
+        **uvicorn_kwargs(),
+    )
+
+
 if __name__ == "__main__":
     # Die with launch.py rather than orphaning and holding this server's port if
     # the launcher is SIGKILLed. Linux-only and a no-op elsewhere; must run
@@ -136,12 +158,6 @@ if __name__ == "__main__":
     # default elsewhere), so the co-located zmq.asyncio RPC server gets the
     # add_reader-capable selector loop it needs. Behavior is unchanged off Windows
     # (loop_factory=None yields uvicorn's usual loop type).
-    config = uvicorn.Config(
-        app,
-        host=server_config["host"],
-        port=server_config["port"],
-        log_level="warning",
-        timeout_graceful_shutdown=5,
-    )
+    config = make_uvicorn_config(app, server_config)
     server = uvicorn.Server(config)
     asyncio.run(server.serve(), loop_factory=_LOOP_FACTORY)

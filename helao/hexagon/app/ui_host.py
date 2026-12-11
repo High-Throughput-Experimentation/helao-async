@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import Callable
 from typing import Any, Optional
 
-__all__ = ["BokehServerUiHost", "on_loop_thread"]
+__all__ = ["BokehServerUiHost", "bokeh_tls_kwargs", "on_loop_thread"]
 
 
 def on_loop_thread(
@@ -45,6 +45,21 @@ def on_loop_thread(
     return wrapped
 
 
+def bokeh_tls_kwargs() -> dict:
+    """``Server(..., **bokeh_tls_kwargs())``: mTLS on the Bokeh port when TLS is on.
+
+    ``allow_websocket_origin`` is unaffected: the origin check does not depend
+    on the scheme. A fresh dict per call, because Bokeh's ``Server`` mutates
+    ``http_server_kwargs`` (``setdefault('xheaders', ...)``). Imported lazily,
+    like ``bokeh.server`` below.
+    """
+    from helao.helpers.tls import server_context, tls_enabled
+
+    if not tls_enabled():
+        return {}
+    return {"http_server_kwargs": {"ssl_options": server_context()}}
+
+
 class BokehServerUiHost:
     """``UiHostPort`` adapter: real ``bokeh.server.server.Server``
     construction lives here and only here."""
@@ -66,6 +81,7 @@ class BokehServerUiHost:
             port=port,
             address=host,
             allow_websocket_origin=allow_websocket_origin or [f"{host}:{port}"],
+            **bokeh_tls_kwargs(),
         )
         server.start()
         return server

@@ -72,7 +72,7 @@ from helao.helpers.launcher_bootstrap import (
     resolve_app_deployment,
 )
 from helao.helpers.parent_death import arm_parent_death_signal
-from helao.hexagon.app.ui_host import on_loop_thread
+from helao.hexagon.app.ui_host import bokeh_tls_kwargs, on_loop_thread
 
 if __name__ == "__main__":
     # Die with launch.py rather than orphaning and holding this server's port if
@@ -156,9 +156,18 @@ if __name__ == "__main__":
         port=servPort,
         address=servHost,
         allow_websocket_origin=[f"{servHost}:{servPort}"],
+        **bokeh_tls_kwargs(),
     )
     LOGGER.info(f"started {server_key} {bokehapp}")
     bokehapp.start()
     if launch_browser:
-        bokehapp.io_loop.add_callback(bokehapp.show, f"/{servPy}")
+        # Bokeh's Server.show hardcodes http://; open the scheme this server
+        # actually serves.
+        from bokeh.util.browser import view
+
+        from helao.helpers.tls import http_url
+
+        bokehapp.io_loop.add_callback(
+            partial(view, http_url(servHost, servPort, f"/{servPy}"), new="tab")
+        )
     bokehapp.io_loop.start()

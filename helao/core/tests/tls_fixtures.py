@@ -112,19 +112,27 @@ async def serve_uvicorn(app, port: int, **config_kwargs):
     for _ in range(200):
         if server.started:
             break
+        if task.done():
+            task.result()  # a bind failure surfaces at once
         await asyncio.sleep(0.05)
     assert server.started
     return server, task
 
 
-async def stop_uvicorn(server, task) -> None:
+async def stop_uvicorn(server, task, abort: bool = True) -> None:
     """Stop a server started by ``serve_uvicorn`` and wait for it to exit.
 
-    Open connections are aborted first, as a crashed server would drop them: a
-    pooled client keeps one open, and under TLS ``Server.wait_closed`` otherwise
-    waits for the peer's close_notify (asyncio's ssl_shutdown_timeout, 30 s).
+    With ``abort`` (default) open connections are aborted first, as a crashed
+    server would drop them: a pooled client keeps one open, and under TLS
+    ``Server.wait_closed`` otherwise waits for the peer's close_notify
+    (asyncio's ssl_shutdown_timeout, 30 s). ``abort=False`` leaves the real
+    shutdown path to uvicorn (bounded by timeout_graceful_shutdown).
+
+    Relies on uvicorn internals (``server_state.connections``,
+    ``conn.transport``), verified on uvicorn 0.55.
     """
-    for conn in list(server.server_state.connections):
-        conn.transport.abort()
+    if abort:
+        for conn in list(server.server_state.connections):
+            conn.transport.abort()
     server.should_exit = True
     await asyncio.wait_for(task, 10)
