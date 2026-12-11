@@ -38,6 +38,11 @@ Success:
 | ZMQ RPC | CURVE encryption with ZAP authentication. The CURVE keys are ephemeral and enrolled over mTLS, so the X.509 PKI is the only key material to distribute. |
 | Reflex backend | Bound to loopback. The TLS frontend proxies it, because Reflex has no TLS option for its backend. |
 | HTTP clients | Pooled, one per event loop and timeout profile, so the TLS handshake is paid once per peer and not once per call. |
+| Runners (MicroOrch) | In TLS mode, runner RPC binds `127.0.0.1` without CURVE, and clients skip CURVE for it. Runners are local processes and serve no HTTP, so they cannot offer `/_rpc_enroll`. |
+| `HELAO_TLS_*` at launch | `launch.py` strips these vars from every process it spawns and logs that it did. Servers take TLS only from the checked config block. JupyterHub kernels on a station host keep the vars as clients. |
+| Jupyter certificate | A separate `jupyter` client cert (clientAuth only), readable by the hub users' group. The host key stays readable only by the service account. |
+| TLS-off changes accepted | Pooled httpx with `keepalive_expiry=2.0` s. The Reflex chart relay ignores `HTTP_PROXY`, forwards headers, and uses a 30 s timeout. Both apply in both modes, and the parity sweep still gates. |
+| Failed enrollment | Cached for 60 s per peer. Within that window the client goes straight to HTTPS. |
 
 ## Current state (2026-12-11)
 
@@ -67,8 +72,8 @@ Success:
 - Groups split across hosts. This design does not prevent them, and the planned
   station-to-station link would use the same certificates, but no test
   exercises them.
-- Encrypting loopback-only listeners: the log collector, the XAFS sidecar and
-  (in TLS mode) the Reflex backend. Local users on a station host are trusted.
+- Encrypting loopback-only listeners: the log collector, the XAFS sidecar and,
+  in TLS mode, the Reflex backend and runner RPC. Local users on a station host are trusted.
 
 ## 1. Configuration and PKI
 
@@ -94,7 +99,9 @@ tls:
 ### Off-host clients
 
 A script or Jupyter kernel has no station config with local paths. These env
-vars turn TLS on for the process and take precedence over any config block:
+vars turn TLS on for a client process. `launch.py` removes them before it
+spawns servers, so a server never reads them. Within a client process they take
+precedence over any config block:
 `HELAO_TLS_CA`, `HELAO_TLS_CERT`, `HELAO_TLS_KEY`. Either all three are set, or
 none is. A partial set is an error that names the missing variable.
 
@@ -332,7 +339,8 @@ generated at test start.
 - One sequence runs through the orchestrator to completion.
 
 **Latency gate.** Uses `goldentls`, run with TLS off and with TLS on: 1000
-dispatches of a no-op sim action, measured at p50 and p99.
+calls of SIM's private `get_status` route, measured at p50 and p99. The route
+is mirrored over RPC and writes nothing, so the gate measures transport only.
 
 - Pass: TLS-on p50 is at most 0.5 ms above TLS-off, and TLS-on p99 is at most
   2 ms above TLS-off.
