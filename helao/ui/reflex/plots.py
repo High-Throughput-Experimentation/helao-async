@@ -55,8 +55,6 @@ class PlotBackendError(RuntimeError):
 
 try:
     import xy
-    from xy import kernels as _xy_kernels
-    from xy.config import DECIMATION_THRESHOLD as _XY_DECIMATION_THRESHOLD
 except Exception as exc:  # pragma: no cover - import-time environment failure
     raise PlotBackendError(
         "the xy charting backend is unavailable; the Reflex UI stack cannot "
@@ -127,58 +125,6 @@ def _finite_pairs(x: np.ndarray, y: np.ndarray) -> tuple:
     if x.size == 0 or y.size == 0:
         return x, y
     keep = np.isfinite(x) & np.isfinite(y)
-    return x[keep], y[keep]
-
-
-def _thin_in_order(x: np.ndarray, y: np.ndarray, limit: int) -> tuple:
-    """Thin a line whose x is not sorted to at most ``limit`` points, in order.
-
-    xy M4-decimates a line trace longer than its ``DECIMATION_THRESHOLD``, and
-    M4 buckets points by x, assuming x only increases. A CV's potential goes
-    back on itself every half-cycle, and measured on xy 0.0.9 a 30,000-point,
-    3-cycle CV came out as the first forward sweep alone plus four stray
-    points: every return sweep and later cycle vanished. xy has no per-trace
-    opt-out, so such a trace is thinned here, under the threshold, and xy
-    then draws it as given.
-
-    The buckets run over sample index, not x, so the result stays in time
-    order. Each bucket keeps its first and last points and its extremes in
-    both y and x, so current peaks and turning potentials both survive.
-
-    Args:
-        x: Finite x values, in acquisition order.
-        y: Finite y values, the same length as ``x``.
-        limit: Most points to return.
-
-    Returns:
-        tuple: ``(x, y)``, unchanged when x is sorted or already within
-        ``limit``.
-    """
-    n = x.size
-    if n <= limit or not np.any(np.diff(x) < 0):
-        return x, y
-    index = np.arange(n, dtype=np.float64)
-    xc = np.ascontiguousarray(x, np.float64)
-    yc = np.ascontiguousarray(y, np.float64)
-    upper = float(n)  # past the last index, so the final sample is in range
-
-    def pick(buckets: int) -> np.ndarray:
-        return np.union1d(
-            _xy_kernels.m4_indices(index, yc, 0.0, upper, buckets),
-            _xy_kernels.m4_indices(index, xc, 0.0, upper, buckets),
-        )
-
-    # Each pass yields up to 4 points per bucket, but on smooth data the two
-    # passes mostly agree, so start at limit // 4 buckets and shrink only if
-    # the union overshoots -- limit // 8 left three quarters of the budget
-    # unused on a measured CV.
-    buckets = max(1, limit // 4)
-    keep = pick(buckets)
-    while keep.size > limit and buckets > 1:
-        buckets = max(1, int(buckets * limit / keep.size * 0.95))
-        keep = pick(buckets)
-    if keep.size > limit:  # one bucket, still over: only for a tiny limit
-        keep = keep[np.linspace(0, keep.size - 1, limit).astype(np.int64)]
     return x[keep], y[keep]
 
 
@@ -535,10 +481,6 @@ def traces(
                 f"and y length {ys.size}"
             )
         fx, fy = _finite_pairs(xs, ys)
-        if kind == "line":
-            # A CV's x doubles back; xy's own decimation would drop the
-            # return sweeps. See _thin_in_order.
-            fx, fy = _thin_in_order(fx, fy, _XY_DECIMATION_THRESHOLD)
         # Kept even when empty, so the trace set stays put; see time_series.
         marks.append(
             builder(

@@ -240,48 +240,6 @@ def test_a_trace_going_non_finite_does_not_change_the_layout_token():
     assert finite.layout == blanked.layout
 
 
-def _cv(n: int, cycles: int = 3) -> tuple:
-    """A CV in acquisition order: potential up and down ``cycles`` times."""
-    t = np.linspace(0.0, 1.0, n)
-    phase = (t * cycles) % 1.0
-    potential = np.where(phase < 0.5, -0.2 + 2.4 * phase, 1.0 - 2.4 * (phase - 0.5))
-    current = 1e-7 * np.tanh((potential - 0.4) * 15) + 2e-8 * np.sign(0.5 - phase)
-    return t, potential, current
-
-
-def test_a_long_cv_reaches_xy_under_its_decimation_threshold():
-    """Over the threshold xy M4-decimates by x, which kept only the first
-    forward sweep of a CV and dropped every return sweep."""
-    _, potential, current = _cv(30_000)
-    out = plots.traces([{"label": "I_A", "x": potential, "y": current}])
-    trace = out.spec["traces"][0]
-    assert trace["tier"] == "direct"
-    assert trace["n_points"] <= plots._XY_DECIMATION_THRESHOLD
-
-
-def test_thinning_a_cv_keeps_every_sweep_in_time_order():
-    t, potential, current = _cv(30_000)
-    limit = plots._XY_DECIMATION_THRESHOLD
-    x, y = plots._thin_in_order(potential, current, limit)
-    assert 0 < x.size <= limit
-    kept = np.flatnonzero(np.isin(potential, x) & np.isin(current, y))
-    assert np.all(np.diff(kept) > 0)  # still in acquisition order
-    sweep = np.minimum((t[kept] * 6).astype(int), 5)  # up, down, x3
-    per_sweep = np.bincount(sweep, minlength=6)
-    assert per_sweep.min() > 0.1 * per_sweep.max(), per_sweep
-    # The turning potentials survive, not just the current extremes.
-    assert x.min() == potential.min() and x.max() == potential.max()
-    assert y.min() == current.min() and y.max() == current.max()
-
-
-def test_thinning_leaves_sorted_or_short_lines_alone():
-    x = np.arange(30_000.0)
-    y = np.sin(x)
-    assert plots._thin_in_order(x, y, 10_000)[0] is x  # sorted: xy's M4 is right
-    _, potential, current = _cv(5_000)
-    assert plots._thin_in_order(potential, current, 10_000)[0] is potential
-
-
 def test_traces_carries_an_append_token_like_every_other_facade_entry():
     """Without spec.append the chart paints one frame and freezes."""
     out = plots.traces(
