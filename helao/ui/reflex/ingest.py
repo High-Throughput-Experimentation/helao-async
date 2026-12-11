@@ -333,7 +333,9 @@ class WsIngest:
         self.host = host
         self.port = port
         self.ws_path = ws_path
-        self.url = f"ws://{host}:{port}/{ws_path}"
+        from helao.helpers.tls import ws_url  # lazy: tls import logs at import
+
+        self.url = ws_url(host, port, ws_path)
         self.buffer = RingBuffer([], capacity=capacity)
         self.rows = RowBuffer(maxlen=row_maxlen)
         self.raw: collections.deque = collections.deque(maxlen=raw_maxlen)

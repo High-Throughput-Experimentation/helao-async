@@ -35,6 +35,14 @@ from helao.helpers import helao_logging as logging
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
+
+def _client_context():
+    # Lazy: importing tls at module top adds log output to every import.
+    from helao.helpers.tls import client_context
+
+    return client_context()
+
+
 MAX_DECOMPRESSED_BYTES = 4 * 1024 * 1024
 """Cap on a decompressed frame. Measured: recorded producer frames are <= 1.6 KB
 and a 100k-point float64 spectrum is ~0.8 MB, so 4 MiB is ~5x the largest real
@@ -244,8 +252,10 @@ class WsSyncClient:
     """Blocking single-shot WebSocket reader for HELAO publisher streams."""
 
     def __init__(self, host, port, path):
-        """Build the ``ws://`` URL for the target endpoint."""
-        self.data_url = f"ws://{host}:{port}/{path}"
+        """Build the ``ws://`` (``wss://`` with TLS on) URL for the target endpoint."""
+        from helao.helpers.tls import ws_url  # lazy: tls import logs at import
+
+        self.data_url = ws_url(host, port, path)
 
     def read_messages(self) -> dict:
         """Connect, receive one message, and return the decoded payload.
@@ -260,7 +270,7 @@ class WsSyncClient:
         retry_limit = 5
         for retry_idx in range(retry_limit):
             try:
-                with connect(self.data_url) as conn:
+                with connect(self.data_url, ssl=_client_context()) as conn:
                     recv_bytes = conn.recv(timeout=5)
                 if recv_bytes:
                     try:
@@ -285,8 +295,10 @@ class WsSubscriber:
     """
 
     def __init__(self, host, port, path, max_qlen=500):
-        """Start the background subscriber task targeting ``ws://host:port/path``."""
-        self.data_url = f"ws://{host}:{port}/{path}"
+        """Start the background subscriber task targeting ``ws(s)://host:port/path``."""
+        from helao.helpers.tls import ws_url  # lazy: tls import logs at import
+
+        self.data_url = ws_url(host, port, path)
         self.recv_queue = collections.deque(maxlen=max_qlen)
         self.subscriber_task = asyncio.create_task(self.subscriber_loop())
 
@@ -304,7 +316,10 @@ class WsSubscriber:
         max_backoff = 30.0
         while True:
             try:
-                async with websockets.connect(self.data_url) as ws:
+                # ssl is None with TLS off: websockets rejects a context on ws://.
+                async with websockets.connect(
+                    self.data_url, ssl=_client_context()
+                ) as ws:
                     if backoff != 1.0:
                         LOGGER.info(f"WsSubscriber (re)connected to {self.data_url}")
                     backoff = 1.0  # reset after a successful connect

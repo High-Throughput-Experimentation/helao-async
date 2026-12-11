@@ -17,6 +17,7 @@ from bokeh.plotting import figure
 from helao.ui.bokeh.theme import SECTION_MARGIN, stretch_section
 from helao.ui.bokeh.vis_subscriber import VisSubscriber
 from helao.ui.shared.palette import PANEL_BG, panel_styles
+from helao.helpers.tls import http_url
 
 
 class LivePanel(VisSubscriber):
@@ -86,7 +87,7 @@ class LivePanel(VisSubscriber):
             height=300,
             width=400,
         )
-        docs_url = f"http://{self.host}:{self.port}/docs#/"
+        docs_url = http_url(self.host, self.port, "/docs#/")
         server_link = f'<a href="{docs_url}" target="_blank">\'{self.serv_key}\'</a>'
         headerbar = f"<b>Live vis module for server {server_link}</b>"
         self.layout = layout(

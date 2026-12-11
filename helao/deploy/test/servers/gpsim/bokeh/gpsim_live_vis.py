@@ -27,6 +27,7 @@ from helao.ui.bokeh.theme import (
 from helao.ui.shared.palette import PANEL_BG, SERIES, panel_styles
 from helao.ui.bokeh.vis import Vis
 from helao.ui.bokeh.vis_subscriber import LiveVisualizer
+from helao.helpers.tls import http_url
 
 
 class C_vis(LiveVisualizer):
@@ -119,7 +120,7 @@ class C_vis(LiveVisualizer):
             index_width=20,
         )
         # combine all sublayouts into a single one
-        docs_url = f"http://{host}:{port}/docs#/"
+        docs_url = http_url(host, port, "/docs#/")
         server_link = f'<a href="{docs_url}" target="_blank">\'{self.serv_key}\'</a>'
         headerbar = f"<b>Live vis module for server {server_link}</b>"
         tableheader = f"<b>Last 20 acquisitions across all Orchestrators:</b>"

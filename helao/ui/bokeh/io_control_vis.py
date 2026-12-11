@@ -33,6 +33,7 @@ from helao.ui.shared.io_control import (
 )
 from helao.ui.shared.palette import BODY_TEXT, HEADING_TEXT, PANEL_BG, panel_styles
 from helao.helpers import helao_logging as logging
+from helao.helpers.tls import http_url
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
@@ -100,7 +101,7 @@ class DigitalOutPanel:
             styles={"font-size": "100%", "color": BODY_TEXT},
         )
 
-        docs_url = f"http://{self.host}:{self.port}/docs#/"
+        docs_url = http_url(self.host, self.port, "/docs#/")
         server_link = f'<a href="{docs_url}" target="_blank">\'{self.serv_key}\'</a>'
         header = f"<b>{self.TITLE} for server {server_link}</b>"
 

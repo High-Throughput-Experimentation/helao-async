@@ -24,6 +24,7 @@ from helao.ui.shared.palette import PANEL_BG, SERIES, panel_styles
 from helao.ui.bokeh.theme import SECTION_MARGIN, stretch_section
 from helao.ui.bokeh.vis import Vis
 from helao.ui.bokeh.vis_subscriber import ActionVisualizer
+from helao.helpers.tls import http_url
 
 VALID_DATA_STATUS = (
     None,
@@ -103,7 +104,7 @@ class C_vis(ActionVisualizer):
         self.plot_prev.yaxis.axis_label = "E vs RHE (V)"
 
         # combine all sublayouts into a single one
-        docs_url = f"http://{actserv_host}:{actserv_port}/docs#/"
+        docs_url = http_url(actserv_host, actserv_port, "/docs#/")
         server_link = f'<a href="{docs_url}" target="_blank">\'{self.serv_key}\'</a>'
         headerbar = f"<b>OER CP simulator for server {server_link}</b>"
         self.layout = layout(

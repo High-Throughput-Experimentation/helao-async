@@ -180,8 +180,16 @@ class ActionModel(ShortActionModel):
 
     @property
     def url(self) -> str:
-        """Return the HTTP endpoint URL on the action server for this action."""
-        return f"http://{self.action_server.hostname}:{self.action_server.port}/{self.action_server.server_name}/{self.action_name}"
+        """Return the endpoint URL on the action server (``https`` with TLS on)."""
+        # Local import: tls reads config_loader, which this model module must
+        # not pull in at import time.
+        from helao.helpers.tls import http_url
+
+        return http_url(
+            self.action_server.hostname,
+            self.action_server.port,
+            f"/{self.action_server.server_name}/{self.action_name}",
+        )
 
     def append_action_status(self, s: HloStatus) -> None:
         """Guarded append onto ``action_status`` (see status_transitions.guarded_append)."""
