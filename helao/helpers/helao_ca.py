@@ -33,7 +33,7 @@ CA_KEY = "ca.key"
 # backdate not_valid_before so a station whose clock runs a little behind
 # still accepts a certificate issued minutes ago
 _SKEW = dt.timedelta(minutes=5)
-_EKU_NAMES = {
+_EKU_NAMES: dict[x509.ObjectIdentifier, str] = {
     ExtendedKeyUsageOID.SERVER_AUTH: "serverAuth",
     ExtendedKeyUsageOID.CLIENT_AUTH: "clientAuth",
 }
@@ -213,14 +213,14 @@ def issue_client(
     dir = pathlib.Path(dir)
     if p12_password is not None and not p12_password:
         raise ValueError("the PKCS#12 password must not be empty")
-    extra = (dir / f"{name}.p12",) if p12_password is not None else ()
+    p12_path = dir / f"{name}.p12"
     cert_path, key_path, cert, key = _issue(
         dir,
         name,
         days=days,
         ekus=[ExtendedKeyUsageOID.CLIENT_AUTH],
         sans=[],
-        extra=extra,
+        extra=(p12_path,) if p12_password is not None else (),
     )
     if p12_password is not None:
         _, ca_cert = _load_ca(dir)
@@ -231,7 +231,7 @@ def issue_client(
             [ca_cert],
             serialization.BestAvailableEncryption(p12_password),
         )
-        _write_new(extra[0], bundle, 0o600)
+        _write_new(p12_path, bundle, 0o600)
     return cert_path, key_path
 
 
@@ -253,7 +253,7 @@ def cert_ekus(cert: x509.Certificate) -> list[str]:
         ext = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
     except x509.ExtensionNotFound:
         return []
-    return [_EKU_NAMES.get(oid, oid.dotted_string) for oid in ext]
+    return [_EKU_NAMES.get(oid) or str(oid.dotted_string) for oid in ext]
 
 
 def list_certs(dir: pathlib.Path) -> list[dict]:

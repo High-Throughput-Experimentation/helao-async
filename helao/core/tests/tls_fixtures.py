@@ -33,7 +33,9 @@ def make_pki(tmp_path) -> dict:
     }
 
 
-def handshake(server_ctx, client_ctx, hostname: str = "localhost"):
+def handshake(
+    server_ctx, client_ctx, hostname: str = "localhost"
+) -> tuple[BaseException | None, BaseException | None]:
     """One TLS ping/pong over a socketpair.
 
     Returns ``(server_error, client_error)``; both are None on success. Under
