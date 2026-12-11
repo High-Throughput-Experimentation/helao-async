@@ -10,13 +10,18 @@ the plaintext answer: ``{}``, ``None``, ``http``/``ws``.
 
 from __future__ import annotations
 
+import datetime as dt
 import functools
+import ipaddress
 import os
 import pathlib
 import ssl
 from dataclasses import dataclass
 
 from helao.helpers import config_loader
+from helao.helpers import helao_logging as logging
+
+LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
 _ENV = {"ca": "HELAO_TLS_CA", "cert": "HELAO_TLS_CERT", "key": "HELAO_TLS_KEY"}
 
@@ -176,3 +181,121 @@ def http_url(host: str, port: int, path: str = "") -> str:
 
 def ws_url(host: str, port: int, path: str = "") -> str:
     return _url("wss" if tls_enabled() else "ws", host, port, path)
+
+
+def _host_key(host: str) -> str:
+    """Comparable form of a host: canonical IP text, else a lower-case name."""
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host.lower()
+
+
+def expiry_warning(cfg: dict) -> str | None:
+    """The message when ``cfg``'s tls cert expires within 30 days, else None.
+
+    Also None when there is no block, the cert is unreadable, or it has
+    already expired: check_launch reports those as errors.
+    """
+    block = cfg.get("tls")
+    if not block:
+        return None
+    from cryptography import x509
+
+    try:
+        s = _from_block(block, cfg.get("root"))
+        cert = x509.load_pem_x509_certificate(s.cert.read_bytes())
+    except (TlsConfigError, OSError, ValueError):
+        return None
+    expires = cert.not_valid_after_utc
+    left = expires - dt.datetime.now(dt.UTC)
+    if dt.timedelta(0) < left < dt.timedelta(days=30):
+        return f"tls cert {s.cert} expires on {expires:%Y-%m-%d}, within 30 days"
+    return None
+
+
+def check_launch(cfg: dict) -> list[str]:
+    """Launch-time checks of ``cfg``'s ``tls:`` block; [] means go ahead.
+
+    Files exist and parse, the key matches the cert, the cert was issued by
+    the CA and has serverAuth and clientAuth, it has not expired (a warning is
+    logged within 30 days of expiry), and its SANs cover every server host.
+    Each message names the file and the problem.
+    """
+    block = cfg.get("tls")
+    if not block:
+        return []
+    try:
+        s = _from_block(block, cfg.get("root"))
+    except TlsConfigError as exc:
+        return [str(exc)]
+    # cryptography only on this path, so a TLS-off import of tls.py stays light
+    from cryptography import x509
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import serialization
+
+    from helao.helpers.helao_ca import cert_ekus, cert_sans
+
+    errors: list[str] = []
+
+    def load(path: pathlib.Path, what: str, parse):
+        try:
+            return parse(path.read_bytes())
+        except FileNotFoundError:
+            errors.append(f"tls {what} {path}: file not found")
+        except (OSError, ValueError, TypeError) as exc:
+            errors.append(f"tls {what} {path}: cannot read or parse ({exc})")
+        return None
+
+    ca = load(s.ca, "ca", x509.load_pem_x509_certificate)
+    cert = load(s.cert, "cert", x509.load_pem_x509_certificate)
+    try:
+        key = serialization.load_pem_private_key(s.key.read_bytes(), password=None)
+    except FileNotFoundError:
+        key = None
+        errors.append(f"tls key {s.key}: file not found")
+    except TypeError:  # an encrypted key: a server would hang on the passphrase prompt
+        key = None
+        errors.append(
+            f"tls.key {s.key}: key is encrypted; helao needs an unencrypted key"
+        )
+    except (OSError, ValueError) as exc:
+        key = None
+        errors.append(f"tls key {s.key}: cannot read or parse ({exc})")
+    if cert is None:
+        return errors
+    spki = (serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    if key is not None and key.public_key().public_bytes(
+        *spki
+    ) != cert.public_key().public_bytes(*spki):
+        errors.append(f"tls key {s.key} does not match cert {s.cert}")
+    if ca is not None:
+        try:
+            cert.verify_directly_issued_by(ca)
+        except (ValueError, TypeError, InvalidSignature):
+            errors.append(f"tls cert {s.cert} was not issued by ca {s.ca}")
+    lacking = [e for e in ("serverAuth", "clientAuth") if e not in cert_ekus(cert)]
+    if lacking:
+        errors.append(
+            f"tls cert {s.cert} lacks extended key usage {', '.join(lacking)}"
+        )
+    expires = cert.not_valid_after_utc
+    if expires <= dt.datetime.now(dt.UTC):
+        errors.append(f"tls cert {s.cert} expired on {expires:%Y-%m-%d}")
+    warning = expiry_warning(cfg)
+    if warning:
+        LOGGER.warning(warning)
+    covered = {_host_key(name) for name in cert_sans(cert)}
+    hosts = sorted(
+        {
+            str(srv["host"])
+            for srv in (cfg.get("servers") or {}).values()
+            if isinstance(srv, dict) and srv.get("host")
+        }
+    )
+    gap = [h for h in hosts if _host_key(h) not in covered]
+    if gap:
+        errors.append(
+            f"tls cert {s.cert} SANs {sorted(covered)} do not cover server host(s) {gap}"
+        )
+    return errors
