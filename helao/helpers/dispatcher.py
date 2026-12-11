@@ -14,11 +14,14 @@ __all__ = [
     "private_dispatcher",
     "aclose_all_rpc_clients",
     "close_all_sync_rpc_clients",
+    "get_http_client",
+    "get_sync_http_client",
 ]
 
 import asyncio
 import functools
 import json
+import threading
 from uuid import uuid4
 
 import httpx
@@ -33,10 +36,18 @@ from helao.core.rpc import (
     derive_rpc_port,
 )
 from helao.helpers import helao_logging as logging
+from helao.helpers.tls import client_context, http_url
 
 from .premodels import Action
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
+
+
+# Below uvicorn's ``timeout_keep_alive`` (5 s). The pooled client drops an idle
+# connection before the server can close it, so a POST is never written onto a
+# socket the server is closing ("sent, outcome unknown", which an action
+# dispatch never retries).
+_KEEPALIVE_EXPIRY = 2.0
 
 
 def _client_kwargs(timeout: httpx.Timeout) -> dict:
@@ -50,15 +61,28 @@ def _client_kwargs(timeout: httpx.Timeout) -> dict:
     whenever ``aiodns`` was importable and broke exactly that on anec-03
     (2026-11-11).
 
-    The SSL context is built once: httpx loads certifi for every new client
-    (~4 ms, on the event loop), and a client is made per dispatch attempt and
-    per probed endpoint.
+    ``verify`` is the mTLS client context when TLS is on (lab CA as the only
+    trust anchor, this host's certificate loaded), else httpx's default
+    context, built once: httpx loads certifi for every new context (~4 ms).
+
+    ``max_connections`` stays unlimited on purpose: actions hold their POSTs
+    open, so a cap would hang the call that exceeds it.
     """
-    return {"timeout": timeout, "trust_env": False, "verify": _ssl_context()}
+    return {
+        "timeout": timeout,
+        "trust_env": False,
+        "verify": _ssl_context(),
+        "limits": httpx.Limits(keepalive_expiry=_KEEPALIVE_EXPIRY),
+    }
+
+
+def _ssl_context():
+    """``client_context()`` when TLS is on, else httpx's default context."""
+    return client_context() or _default_ssl_context()
 
 
 @functools.cache
-def _ssl_context():
+def _default_ssl_context():
     return httpx.create_ssl_context()
 
 
@@ -115,6 +139,63 @@ _SYNC_RPC_CLIENTS: dict[tuple[str, int], RPCSyncClient] = {}
 _RPC_PROBE_TIMEOUT = 3.0
 
 
+# ---------------------------------------------------------------------------
+# Pooled httpx clients (TLS spec section 3). One AsyncClient per (running event
+# loop, timeout profile) and one sync Client per (thread, timeout profile), so
+# a TCP + TLS handshake is paid once per peer and not once per call. Same code
+# path with TLS off. Closed by aclose_all_rpc_clients /
+# close_all_sync_rpc_clients. Callers must NOT ``async with`` / ``with`` the
+# returned client: that closes the shared pool.
+# ---------------------------------------------------------------------------
+
+_HTTP_CLIENTS: dict[asyncio.AbstractEventLoop, dict[tuple, httpx.AsyncClient]] = {}
+# ponytail: keyed on thread ident and never pruned; a dead thread's client is
+# reused by the next thread that gets its ident (harmless, httpx.Client is
+# thread-safe). Prune on thread exit if thread churn ever grows this.
+_SYNC_HTTP_CLIENTS: dict[tuple[int, tuple], httpx.Client] = {}
+_SYNC_HTTP_LOCK = threading.Lock()
+# ponytail: pooled POSTs keep read=None (an action holds its POST open), so a
+# peer host that dies without FIN/RST hangs the call until TCP gives up. Fine
+# while a group lives on one host; add a read budget if groups span hosts.
+
+
+def _timeout_key(timeout: httpx.Timeout) -> tuple:
+    """``httpx.Timeout`` is unhashable; key on its four budgets."""
+    return (timeout.connect, timeout.read, timeout.write, timeout.pool)
+
+
+async def get_http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
+    """Return the pooled async client for this event loop and ``timeout``.
+
+    A client is bound to the loop that first used it, so each loop gets its
+    own. Entries of loops that have since closed are dropped on the next miss.
+    """
+    loop = asyncio.get_running_loop()
+    per_loop = _HTTP_CLIENTS.get(loop)
+    if per_loop is None:
+        # ponytail: clients of pruned loops are dropped, not closed (their loop
+        # is gone, so they cannot be awaited); the GC reclaims the sockets.
+        for lp in list(_HTTP_CLIENTS):
+            if lp.is_closed():
+                _HTTP_CLIENTS.pop(lp, None)
+        per_loop = _HTTP_CLIENTS[loop] = {}
+    key = _timeout_key(timeout)
+    client = per_loop.get(key)
+    if client is None or client.is_closed:
+        client = per_loop[key] = httpx.AsyncClient(**_client_kwargs(timeout))
+    return client
+
+
+def get_sync_http_client(timeout: httpx.Timeout) -> httpx.Client:
+    """Return the pooled sync client for this thread and ``timeout``."""
+    key = (threading.get_ident(), _timeout_key(timeout))
+    with _SYNC_HTTP_LOCK:
+        client = _SYNC_HTTP_CLIENTS.get(key)
+        if client is None or client.is_closed:
+            client = _SYNC_HTTP_CLIENTS[key] = httpx.Client(**_client_kwargs(timeout))
+    return client
+
+
 def _query_safe(params: dict) -> dict:
     """Coerce a params dict into query values every HTTP path encodes the same way.
 
@@ -166,7 +247,9 @@ async def _get_rpc_client(host: str, port: int) -> RPCClient:
 
 
 async def aclose_all_rpc_clients() -> None:
-    """Close and discard every cached async RPC client. Idempotent."""
+    """Close and discard every cached async RPC client and this loop's pooled
+    httpx clients. Idempotent. Another loop's httpx clients cannot be awaited
+    from here; they are dropped once their loop closes (get_http_client)."""
     clients = list(_RPC_CLIENTS.values())
     _RPC_CLIENTS.clear()
     for client in clients:
@@ -174,6 +257,12 @@ async def aclose_all_rpc_clients() -> None:
             await client.close()
         except Exception:
             LOGGER.exception("error closing module-cached RPC client")
+    http_clients = list(_HTTP_CLIENTS.pop(asyncio.get_running_loop(), {}).values())
+    for http_client in http_clients:
+        try:
+            await http_client.aclose()
+        except Exception:
+            LOGGER.exception("error closing pooled httpx client")
 
 
 async def async_action_dispatcher(
@@ -248,7 +337,9 @@ async def async_action_dispatcher(
         )
 
     # --- HTTP fallback (legacy path with action-queuing middleware) ------
-    url = f"http://{act_addr}:{act_port}/{A.action_server.server_name}/{A.action_name}"
+    url = http_url(
+        act_addr, act_port, f"/{A.action_server.server_name}/{A.action_name}"
+    )
     success = False
     retry_count = 0
 
@@ -258,36 +349,37 @@ async def async_action_dispatcher(
 
     while not success and retry_count < retries:
         try:
-            # A fresh client per attempt: its connection closes with it, as
-            # aiohttp's force_close connector did.
-            async with httpx.AsyncClient(**_client_kwargs(client_timeout)) as session:
-                body = _json_body({"action": A.as_dict()})
-                body["headers"]["X-Helao-Dispatch-Id"] = dispatch_id
-                resp = await session.post(url, params=_query_safe(params), **body)
-                if resp.status_code != 200:
-                    # Status BEFORE body: an unhandled endpoint exception
-                    # comes back as text/plain, and decoding it as JSON first
-                    # loses the server's own error message and misreports a
-                    # 500 as a transport failure.
-                    error_code = ErrorCodes.http
-                    response = None
-                    detail = resp.text[:500]
-                    LOGGER.error(
-                        f"{A.action_server.server_name}/{A.action_name} POST request "
-                        f"returned status {resp.status_code}: '{detail}', error={error_code}"
-                    )
-                    success = False
-                    # Terminal, not retried. The server answered, so it saw
-                    # the request: a 404 or a 422 fails identically five
-                    # times, and a 500 may have raised *after* the action
-                    # session opened. The caller pauses the orch on a
-                    # non-none error code, which is the right response to
-                    # both.
-                    break
-                else:
-                    response = resp.json()
-                    error_code = ErrorCodes.none
-                    success = True
+            # Pooled (TLS spec section 3): the TLS handshake is paid once per
+            # peer. A connection the peer closed (restart) is dropped by the
+            # pool on checkout; an idle one expires first (_KEEPALIVE_EXPIRY).
+            session = await get_http_client(client_timeout)
+            body = _json_body({"action": A.as_dict()})
+            body["headers"]["X-Helao-Dispatch-Id"] = dispatch_id
+            resp = await session.post(url, params=_query_safe(params), **body)
+            if resp.status_code != 200:
+                # Status BEFORE body: an unhandled endpoint exception
+                # comes back as text/plain, and decoding it as JSON first
+                # loses the server's own error message and misreports a
+                # 500 as a transport failure.
+                error_code = ErrorCodes.http
+                response = None
+                detail = resp.text[:500]
+                LOGGER.error(
+                    f"{A.action_server.server_name}/{A.action_name} POST request "
+                    f"returned status {resp.status_code}: '{detail}', error={error_code}"
+                )
+                success = False
+                # Terminal, not retried. The server answered, so it saw
+                # the request: a 404 or a 422 fails identically five
+                # times, and a 500 may have raised *after* the action
+                # session opened. The caller pauses the orch on a
+                # non-none error code, which is the right response to
+                # both.
+                break
+            else:
+                response = resp.json()
+                error_code = ErrorCodes.none
+                success = True
         except (httpx.ConnectError, httpx.ConnectTimeout):
             # Connect-phase only: the request never reached the server, so
             # re-sending it cannot duplicate an action.
@@ -385,7 +477,7 @@ async def async_private_dispatcher(
         )
 
     # --- HTTP fallback (legacy path) ------------------------------------
-    url = f"http://{host}:{port}/{private_action}"
+    url = http_url(host, port, f"/{private_action}")
     success = False
     retry_count = 0
 
@@ -395,36 +487,36 @@ async def async_private_dispatcher(
 
     while not success and retry_count < retries:
         try:
-            async with httpx.AsyncClient(**_client_kwargs(client_timeout)) as session:
-                resp = await session.post(
-                    url, params=_query_safe(params_dict), **_json_body(json_dict)
+            session = await get_http_client(client_timeout)  # pooled
+            resp = await session.post(
+                url, params=_query_safe(params_dict), **_json_body(json_dict)
+            )
+            if resp.status_code != 200:
+                # Status BEFORE body. FastAPI returns an unhandled
+                # endpoint exception as text/plain, so decoding first
+                # failed and the 500 arrived at the generic except arm as
+                # if it were transport noise -- logged as a traceback with
+                # a 30 s retry sleep, with the server's actual error
+                # message thrown away.
+                error_code = ErrorCodes.http
+                response = None
+                detail = resp.text[:500]
+                LOGGER.error(
+                    f"{server_key}/{private_action} POST request returned "
+                    f"status {resp.status_code}: '{detail}'"
                 )
-                if resp.status_code != 200:
-                    # Status BEFORE body. FastAPI returns an unhandled
-                    # endpoint exception as text/plain, so decoding first
-                    # failed and the 500 arrived at the generic except arm as
-                    # if it were transport noise -- logged as a traceback with
-                    # a 30 s retry sleep, with the server's actual error
-                    # message thrown away.
-                    error_code = ErrorCodes.http
-                    response = None
-                    detail = resp.text[:500]
-                    LOGGER.error(
-                        f"{server_key}/{private_action} POST request returned "
-                        f"status {resp.status_code}: '{detail}'"
-                    )
-                    success = False
-                    # Counted, like the exception branch below. A non-200 is
-                    # not transport noise that will pass on its own -- without
-                    # this the loop condition never changes and the call spins
-                    # forever on a 404 or a 422.
-                    retry_count += 1
-                    if retry_count < retries:
-                        await asyncio.sleep(retry_count * timeout / 2)
-                else:
-                    response = resp.json()
-                    error_code = ErrorCodes.none
-                    success = True
+                success = False
+                # Counted, like the exception branch below. A non-200 is
+                # not transport noise that will pass on its own -- without
+                # this the loop condition never changes and the call spins
+                # forever on a 404 or a 422.
+                retry_count += 1
+                if retry_count < retries:
+                    await asyncio.sleep(retry_count * timeout / 2)
+            else:
+                response = resp.json()
+                error_code = ErrorCodes.none
+                success = True
         except Exception:
             retry_count += 1
             retry_wait = retry_count * timeout / 2
@@ -466,7 +558,8 @@ def _get_sync_rpc_client(host: str, port: int) -> RPCSyncClient:
 
 
 def close_all_sync_rpc_clients() -> None:
-    """Close and discard every cached sync RPC client. Idempotent."""
+    """Close and discard every cached sync RPC client and every pooled sync
+    httpx client (all threads). Idempotent."""
     clients = list(_SYNC_RPC_CLIENTS.values())
     _SYNC_RPC_CLIENTS.clear()
     for client in clients:
@@ -474,6 +567,14 @@ def close_all_sync_rpc_clients() -> None:
             client.close()
         except Exception:
             LOGGER.exception("error closing module-cached sync RPC client")
+    with _SYNC_HTTP_LOCK:
+        http_clients = list(_SYNC_HTTP_CLIENTS.values())
+        _SYNC_HTTP_CLIENTS.clear()
+    for http_client in http_clients:
+        try:
+            http_client.close()
+        except Exception:
+            LOGGER.exception("error closing pooled sync httpx client")
 
 
 def private_dispatcher(
@@ -525,33 +626,33 @@ def private_dispatcher(
         )
 
     # --- HTTP fallback (legacy path) ------------------------------------
-    url = f"http://{server_host}:{server_port}/{private_action}"
+    url = http_url(server_host, server_port, f"/{private_action}")
 
     # requests' ``timeout=`` bounded connect and each read; httpx's scalar
     # Timeout does the same (plus write/pool). A connection failure still
     # raises to the caller, as it did before (requests).
-    with httpx.Client(**_client_kwargs(httpx.Timeout(timeout))) as session:
-        resp = session.post(
-            url,
-            params=_query_safe(params_dict),
-            json=json_dict,
-        )
-        error_code = ErrorCodes.http
-        try:
-            response = resp.json()
-            if resp.status_code == 200:
-                error_code = ErrorCodes.none
-            else:
-                LOGGER.error(
-                    f"{server_key}/{private_action} POST request returned status {resp.status_code}: '{response}')"
-                )
-        except Exception:
+    session = get_sync_http_client(httpx.Timeout(timeout))  # pooled per thread
+    resp = session.post(
+        url,
+        params=_query_safe(params_dict),
+        json=json_dict,
+    )
+    error_code = ErrorCodes.http
+    try:
+        response = resp.json()
+        if resp.status_code == 200:
+            error_code = ErrorCodes.none
+        else:
             LOGGER.error(
-                f"{server_key}/{private_action} async_private_dispatcher could not decide response: '{resp}')",
-                exc_info=True,
+                f"{server_key}/{private_action} POST request returned status {resp.status_code}: '{response}')"
             )
-            response = None
-        return response, error_code
+    except Exception:
+        LOGGER.error(
+            f"{server_key}/{private_action} async_private_dispatcher could not decide response: '{resp}')",
+            exc_info=True,
+        )
+        response = None
+    return response, error_code
 
 
 async def check_endpoint(url: str) -> int:
@@ -566,9 +667,9 @@ async def check_endpoint(url: str) -> int:
     # aiohttp's defaults (300 s total, 30 s connect). httpx's own 5 s default
     # would fail a dispatch whenever a busy server answered slowly.
     timeout = httpx.Timeout(300, connect=30)
-    async with httpx.AsyncClient(**_client_kwargs(timeout)) as session:
-        resp = await session.head(url)
-        return resp.status_code
+    session = await get_http_client(timeout)  # pooled
+    resp = await session.head(url)
+    return resp.status_code
 
 
 async def endpoints_available(req_list: list) -> tuple:

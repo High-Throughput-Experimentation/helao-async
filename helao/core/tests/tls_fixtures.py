@@ -4,6 +4,7 @@ Not a test module (no ``test_`` prefix), so ``run_tests.py`` does not sweep it.
 Spec: docs/superpowers/specs/2026-12-11-tls-encryption-design.md, section 6.
 """
 
+import asyncio
 import pathlib
 import socket
 import threading
@@ -86,3 +87,44 @@ def tls_env(monkeypatch, pki) -> None:
     monkeypatch.setenv("HELAO_TLS_KEY", str(pki["server_key"]))
     tls.reset_tls_cache()
     monkeypatch.setattr(tls, "_CACHE", [])
+
+
+def free_port() -> int:
+    """A TCP port nothing listens on right now (bound and released on 127.0.0.1)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def serve_uvicorn(app, port: int, **config_kwargs):
+    """Start ``app`` under uvicorn in the running loop, on 127.0.0.1.
+
+    ``config_kwargs`` go to ``uvicorn.Config`` (e.g. ``**tls.uvicorn_kwargs()``
+    for a TLS-on server). Returns ``(server, task)`` for ``stop_uvicorn``.
+    """
+    import uvicorn
+
+    config_kwargs.setdefault("log_level", "warning")
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, **config_kwargs)
+    )
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            break
+        await asyncio.sleep(0.05)
+    assert server.started
+    return server, task
+
+
+async def stop_uvicorn(server, task) -> None:
+    """Stop a server started by ``serve_uvicorn`` and wait for it to exit.
+
+    Open connections are aborted first, as a crashed server would drop them: a
+    pooled client keeps one open, and under TLS ``Server.wait_closed`` otherwise
+    waits for the peer's close_notify (asyncio's ssl_shutdown_timeout, 30 s).
+    """
+    for conn in list(server.server_state.connections):
+        conn.transport.abort()
+    server.should_exit = True
+    await asyncio.wait_for(task, 10)
