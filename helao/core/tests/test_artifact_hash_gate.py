@@ -60,6 +60,10 @@ ALLOW = {
         "helao/hexagon/adapters/native/sync_driver.py",
         "write_dict",
     ): "the .prg progress sidecar, not a record",
+    (
+        "helao/deploy/test/tests/tls_group.py",
+        "write_config",
+    ): "writes a launchable config copy under temp, not a run record",
 }
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef)

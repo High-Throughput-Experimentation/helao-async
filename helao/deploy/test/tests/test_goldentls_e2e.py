@@ -112,6 +112,7 @@ def test_one_sequence_runs_to_completion(group):
     host = group["host"]
     port = group["cfg"]["servers"]["ORCH"]["port"]
     started = time.time()
+    fallbacks = sum(dispatcher.HTTP_FALLBACKS.values())
     params = {"wait_time": 1.0, "data_duration": 2.0}
     epm = ExperimentPlanMaker()
     epm.add("SIM_websocket_data", params)
@@ -144,6 +145,8 @@ def test_one_sequence_runs_to_completion(group):
         assert time.monotonic() < deadline, f"ORCH state: {state}"
         time.sleep(2.0)
     assert "finished" in last["sequence_status"], last
+    # This test's own RPC calls stayed on CURVE.
+    assert sum(dispatcher.HTTP_FALLBACKS.values()) == fallbacks
 
     acquired = []
     for record in meta_glob(ROOT / "RUNS", "act", "**/*"):

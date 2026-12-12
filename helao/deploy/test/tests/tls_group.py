@@ -141,6 +141,29 @@ def child_env(extra_env: dict | None = None) -> dict:
     return env
 
 
+def _bound(host: str, port: int) -> bool:
+    try:
+        socket.create_connection((host, port), timeout=PROBE_TIMEOUT_S).close()
+    except OSError:
+        return False
+    return True
+
+
+def check_ports_free(cfg: dict) -> None:
+    """Raise if any port the group needs is already bound, on the config host
+    or 127.0.0.1. A foreign listener would be measured or relayed to."""
+    ports = set(implied_ports(cfg))
+    ports.update(s["port"] + 1 for s in cfg["servers"].values() if "reflex" in s)
+    ports.add(cfg["log_port"])
+    hosts = {"127.0.0.1"} | {s["host"] for s in cfg["servers"].values()}
+    for host in sorted(hosts):
+        for port in sorted(ports):
+            if _bound(host, port):
+                raise RuntimeError(
+                    f"port {port} already bound on {host}: stop the other group first"
+                )
+
+
 def launch_group(
     config_path: Path, log_path: Path, extra_env: dict | None = None
 ) -> subprocess.Popen:
@@ -149,7 +172,9 @@ def launch_group(
     The group's TLS comes from its config alone: ``launch.py`` strips
     ``HELAO_TLS_*`` from every server it spawns. ``extra_env`` lets a test
     hand the launcher a conflicting ``HELAO_TLS_*`` set to prove that.
+    Refuses to launch when any port the group needs is already bound.
     """
+    check_ports_free(yml_load(config_path))
     with log_path.open("w", encoding="utf-8") as log:
         return subprocess.Popen(
             [sys.executable, "launch.py", str(config_path), "--no-hot-reload"],

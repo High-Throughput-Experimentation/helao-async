@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
 import statistics
 import subprocess
@@ -156,8 +157,11 @@ def main() -> int:
             signal.signal(getattr(signal, name), _raise_exit)
     work = Path(tempfile.mkdtemp(prefix="helao-tls-gate-"))
     pki = tls_group.make_station_pki(work / "pki", ["127.0.0.1"])
-    off = _run_mode(work, None)
-    on = _run_mode(work, pki)
+    try:
+        off = _run_mode(work, None)
+        on = _run_mode(work, pki)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)  # holds a CA key
     lines, ok = verdict(off, on)
     print(f"{N_DISPATCHES} dispatches of SIM get_status per mode ({work})")
     print("\n".join(lines))

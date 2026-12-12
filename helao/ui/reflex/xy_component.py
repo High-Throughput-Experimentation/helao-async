@@ -305,7 +305,8 @@ def make_buffer_router(store: BufferStore) -> APIRouter:
         store: The :class:`BufferStore` to serve from.
 
     Returns:
-        APIRouter: Router exposing ``GET /xy/buffers/{panel_id}?v=<version>``.
+        APIRouter: Router exposing ``GET`` and ``HEAD`` on
+            ``/xy/buffers/{panel_id}?v=<version>``.
     """
     router = APIRouter()
 

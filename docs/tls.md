@@ -167,7 +167,8 @@ os.environ["HELAO_TLS_KEY"] = r"C:\helao_pki\alice.key"
 ```
 
 Or set them once per kernel, in the `env` map of the kernel's `kernel.json`.
-They take precedence over any config's `tls:` block. helao builds
+They take precedence over any config's `tls:` block for off-host and
+non-launcher clients (a launched group ignores them, see below). helao builds
 `https`/`wss` URLs and loads the certificate itself; scripts call the
 dispatcher as before.
 

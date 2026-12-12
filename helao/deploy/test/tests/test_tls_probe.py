@@ -169,6 +169,36 @@ def test_implied_ports_cover_every_offset():
     )
 
 
+def test_launch_group_refuses_when_a_group_port_is_bound(tmp_path, monkeypatch):
+    def no_popen(*a, **k):
+        raise AssertionError("Popen called")
+
+    monkeypatch.setattr(subprocess, "Popen", no_popen)
+    for _ in range(50):  # port + 10000 must stay a valid port
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        if port < 50000:
+            break
+        s.close()
+    s.listen()
+    try:
+        path = tmp_path / "g.yml"
+        path.write_text(
+            tls_group.yml_dumps(
+                {
+                    "log_port": 1,
+                    "servers": {"A": {"host": "127.0.0.1", "port": port - 1}},
+                }
+            ),
+            encoding="utf-8",
+        )  # port - 1 implies port as the Reflex-style +1 listener
+        with pytest.raises(RuntimeError, match=f"port {port} already bound"):
+            tls_group.launch_group(path, tmp_path / "log")
+    finally:
+        s.close()
+
+
 def test_child_env_strips_tls_and_applies_extra(monkeypatch):
     for var in tls_group.TLS_ENV:
         monkeypatch.setenv(var, "/test/client/cert")
