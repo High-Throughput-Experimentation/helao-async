@@ -722,11 +722,19 @@ def _run_main(monkeypatch, tmp_path, config, host="station5.lab", port=5010):
     from helao.helpers import config_loader, parent_death
     from helao.helpers import launcher_bootstrap as lb
 
+    import helao.core.version  # noqa: F401  (its git probe must not hit the fake)
+
     calls = []
+    real_popen = subprocess.Popen
 
     class FakePopen:
         pid = 4999999
         returncode = 1
+
+        def __new__(cls, args, **kw):
+            if "reflex" not in list(args):  # anything but the backend is real
+                return real_popen(args, **kw)
+            return super().__new__(cls)
 
         def __init__(self, args, **kw):
             calls.append((list(args), kw))
@@ -769,9 +777,19 @@ def _run_main(monkeypatch, tmp_path, config, host="station5.lab", port=5010):
     monkeypatch.setitem(sys.modules, "helao.ui.reflex.app", types.ModuleType("stub"))
     monkeypatch.setattr(socket.socket, "connect_ex", lambda self, addr: 1)
     monkeypatch.setattr(sys, "argv", ["reflex_launcher.py", "golden", "UI"])
+    # The module top level and __main__ write os.environ; have monkeypatch
+    # restore it (including HELAO_TLS_* from the shell, which __main__ strips).
+    for name in ["HELAO_SERVER_KEY"] + [
+        k for k in os.environ if k.startswith("HELAO_TLS_")
+    ]:
+        monkeypatch.setenv(name, os.environ.get(name, ""))
     with pytest.raises(SystemExit):
         runpy.run_path(rl.__file__, run_name="__main__")
-    assert len(calls) == 1, "the backend was never spawned"
+    return calls
+
+
+def _backend_spawn(calls):
+    assert len(calls) == 1, f"expected one backend spawn, got {len(calls)}"
     return calls[0]
 
 
@@ -793,7 +811,9 @@ def test_main_spawns_a_loopback_backend_with_https_urls_in_tls_mode(
     from helao.helpers import tls
 
     monkeypatch.setattr(tls, "_CACHE", [])
-    argv, kw = _run_main(monkeypatch, tmp_path, _tls_config(make_pki(tmp_path)))
+    argv, kw = _backend_spawn(
+        _run_main(monkeypatch, tmp_path, _tls_config(make_pki(tmp_path)))
+    )
     i = argv.index("--backend-host")
     assert argv[i : i + 2] == ["--backend-host", "127.0.0.1"]
     assert kw["env"]["HELAO_REFLEX_API_URL"] == "https://station5.lab:5010"
@@ -804,7 +824,7 @@ def test_main_with_tls_off_keeps_todays_backend(monkeypatch, tmp_path):
     from helao.helpers import tls
 
     monkeypatch.setattr(tls, "_CACHE", [])
-    argv, kw = _run_main(monkeypatch, tmp_path, {})
+    argv, kw = _backend_spawn(_run_main(monkeypatch, tmp_path, {}))
     assert "--backend-host" not in argv
     assert kw["env"]["HELAO_REFLEX_API_URL"] == "http://station5.lab:5011"
     assert kw["env"]["REFLEX_DEPLOY_URL"] == "http://station5.lab:5010"
@@ -818,7 +838,7 @@ def test_main_ignores_a_shells_helao_tls_vars(monkeypatch, tmp_path):
 
     tls_env(monkeypatch, make_pki(tmp_path))
     monkeypatch.setattr(tls, "_CACHE", [])
-    argv, kw = _run_main(monkeypatch, tmp_path, {})
+    argv, kw = _backend_spawn(_run_main(monkeypatch, tmp_path, {}))
     assert "--backend-host" not in argv
     assert kw["env"]["HELAO_REFLEX_API_URL"] == "http://station5.lab:5011"
     assert not [k for k in kw["env"] if k.startswith("HELAO_TLS_")]
@@ -830,10 +850,10 @@ def test_main_refuses_a_same_domain_host_in_tls_mode(monkeypatch, tmp_path):
     from helao.helpers import tls
 
     monkeypatch.setattr(tls, "_CACHE", [])
-    with pytest.raises(AssertionError, match="never spawned"):
-        _run_main(
-            monkeypatch, tmp_path, _tls_config(make_pki(tmp_path)), host="localhost"
-        )
+    calls = _run_main(
+        monkeypatch, tmp_path, _tls_config(make_pki(tmp_path)), host="localhost"
+    )
+    assert calls == []
 
 
 def test_frontend_serves_with_mtls_kwargs_only_in_tls_mode(monkeypatch, tmp_path):
