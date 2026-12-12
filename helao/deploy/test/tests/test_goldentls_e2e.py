@@ -13,6 +13,9 @@ cert, while the group's own TLS comes from its config. The launcher is
 deliberately started with HELAO_TLS_* pointing at a FOREIGN CA's certs:
 launch.py strips them from every server, so the group must still serve the
 config's certs.
+
+Do not run under run_tests.py: its per-file timeout kills pytest before
+teardown and can orphan the group; run it directly.
 """
 
 import ipaddress
@@ -98,6 +101,11 @@ def test_no_lan_port_answers_without_a_lab_certificate(group):
         if "reflex" in server:
             got = results[server["port"] + 1]
             assert got == "unbound", f"{key} Reflex backend on {host}: {got}"
+    # The log collector is a ZMQ PULL socket: no probe client gets an answer
+    # from it, so a bound one would read "refused". It and the plate aligner
+    # (port + 1000, absent from goldentls) must not be bound on the LAN.
+    for port in [cfg["log_port"]] + [s["port"] + 1000 for s in cfg["servers"].values()]:
+        assert results[port] == "unbound", f"port {port} on {host}: {results[port]}"
 
 
 def test_one_sequence_runs_to_completion(group):
@@ -159,7 +167,12 @@ def _url(server: dict) -> tuple[str, str]:
 def test_servers_ignore_launcher_tls_env(group):
     """The launcher ran with HELAO_TLS_* naming a foreign CA's certs. Every
     server must still present the config's (lab CA) cert and accept a lab
-    client cert, and none may present a cert the foreign CA would vouch for."""
+    client cert, and none may present a cert the foreign CA would vouch for.
+
+    Refusal of a foreign client cert is proven by probe_port's foreign-cert
+    client; this test proves a client outside the lab CA cannot talk to the
+    station. It must fail on certificate verification, not on a refused TCP
+    connection."""
     pki = group["pki"]
     foreign = ssl.create_default_context(cafile=str(pki["foreign_ca"]))
     foreign.load_cert_chain(str(pki["foreign_cert"]), str(pki["foreign_key"]))
@@ -175,8 +188,9 @@ def test_servers_ignore_launcher_tls_env(group):
             assert resp.status_code < 500, f"{key}: {resp.status_code}"
             if method == "POST":
                 assert resp.status_code == 200, f"{key}: {resp.status_code}"
-            with pytest.raises(httpx.ConnectError):
+            with pytest.raises(httpx.ConnectError) as exc:
                 foreign_client.request(method, url)
+            assert "CERTIFICATE_VERIFY_FAILED" in str(exc.value), f"{key}: {exc.value}"
 
 
 def test_runner_rpc_is_loopback_only(group):
