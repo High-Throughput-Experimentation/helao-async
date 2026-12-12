@@ -43,7 +43,10 @@ def lan_address() -> str:
     packet; it only asks the kernel which source address the default route
     uses. Returns a loopback address only when there is no route at all.
     """
-    addr = socket.gethostbyname(socket.gethostname())
+    try:
+        addr = socket.gethostbyname(socket.gethostname())
+    except OSError:
+        addr = "127.0.0.1"
     if not ipaddress.ip_address(addr).is_loopback:
         return addr
     try:
@@ -238,14 +241,25 @@ def stop_group(proc: subprocess.Popen, timeout_s: float = 120.0) -> None:
 
     The servers carry PR_SET_PDEATHSIG, so they die with a killed launcher.
     """
-    if proc.poll() is not None:
-        return
-    proc.send_signal(signal.SIGTERM)
     try:
-        proc.wait(timeout_s)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+        kids = psutil.Process(proc.pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        kids = []
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout_s)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    # No server may outlive the helper: the next group reuses the ports.
+    _, alive = psutil.wait_procs(kids, timeout=5)
+    for p in alive:
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(alive, timeout=5)
 
 
 def _answers_http(sock: socket.socket) -> bool:
@@ -277,16 +291,18 @@ def _tls_answers(
 ) -> bool:
     """HTTP over TLS that trusts the lab CA, with an optional client cert.
 
-    The hostname check is off: the question is the client cert, not the name.
+    Full verification stays on, so a server cert that does not cover ``host``
+    raises ``ssl.SSLCertVerificationError`` (``probe_port`` reports it).
     """
     ctx = ssl.create_default_context(cafile=str(ca))
-    ctx.check_hostname = False
     if cert is not None:
         ctx.load_cert_chain(str(cert), str(key))
     try:
         with socket.create_connection((host, port), timeout=PROBE_TIMEOUT_S) as raw:
-            with ctx.wrap_socket(raw) as s:
+            with ctx.wrap_socket(raw, server_hostname=host) as s:
                 return _answers_http(s)
+    except ssl.SSLCertVerificationError:
+        raise  # an OSError, but not a refusal; see probe_port
     except OSError:
         return False
 
@@ -320,12 +336,17 @@ def probe_port(
     except OSError:
         return "unbound"
     answered = []
-    if _plain_answers(host, port):
-        answered.append("plaintext HTTP")
-    if _tls_answers(host, port, ca):
-        answered.append("TLS without client cert")
-    if _tls_answers(host, port, ca, foreign_cert, foreign_key):
-        answered.append("TLS with foreign-CA cert")
+    try:
+        if _plain_answers(host, port):
+            answered.append("plaintext HTTP")
+        if _tls_answers(host, port, ca):
+            answered.append("TLS without client cert")
+        if _tls_answers(host, port, ca, foreign_cert, foreign_key):
+            answered.append("TLS with foreign-CA cert")
+    except ssl.SSLCertVerificationError as exc:
+        # Not "refused": a port whose cert does not match is not proven locked.
+        return f"bad-server-cert: {exc.verify_message}"
     if _zmq_answers(host, port):
         answered.append("plain ZMQ RPC")
+    # A probe timeout reads as "refused": fails open for a listener slower than PROBE_TIMEOUT_S.
     return "answered: " + ", ".join(answered) if answered else "refused"

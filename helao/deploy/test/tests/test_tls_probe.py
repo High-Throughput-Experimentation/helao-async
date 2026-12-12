@@ -10,13 +10,17 @@ import ipaddress
 import logging
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 
+import psutil
 import pytest
 import zmq
 
 from helao.core.tests.tls_fixtures import make_pki, tls_env
 from helao.deploy.test.tests import tls_group
+from helao.deploy.test.tests.tls_group import make_station_pki
 from helao.helpers import tls
 from helao.helpers.config_loader import read_validated_config
 from helao.helpers.launcher_bootstrap import app_module_path, resolve_app_deployment
@@ -32,9 +36,9 @@ class _Ok(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def _serve(ctx=None):
-    """A threaded HTTP server on 127.0.0.1, TLS-wrapped when ``ctx`` is given."""
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Ok)
+def _serve(ctx=None, host="127.0.0.1"):
+    """A threaded HTTP server on ``host``, TLS-wrapped when ``ctx`` is given."""
+    srv = http.server.ThreadingHTTPServer((host, 0), _Ok)
     if ctx is not None:
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -187,3 +191,46 @@ def test_lan_address_skips_debian_loopback_alias(monkeypatch):
     addr = tls_group.lan_address()
     assert addr == routed
     assert not ipaddress.ip_address(addr).is_loopback
+
+
+def test_server_cert_not_covering_host_is_not_refused(tmp_path, pki):
+    """A cert lacking the probed host must not read as a locked port.
+
+    issue_server always adds 127.0.0.1, so the server listens on 127.0.0.2.
+    """
+    other = make_station_pki(tmp_path / "other", ["not-this-host.invalid"])
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(other["cert"]), str(other["key"]))
+    srv = _serve(ctx, "127.0.0.2")
+    try:
+        result = tls_group.probe_port(
+            "127.0.0.2",
+            srv.server_address[1],
+            other["ca"],
+            other["foreign_cert"],
+            other["foreign_key"],
+        )
+    finally:
+        srv.shutdown()
+    assert result.startswith("bad-server-cert"), result
+
+
+def test_stop_group_kills_surviving_children():
+    code = (
+        "import subprocess,sys,time;"
+        "c=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
+        "print(c.pid,flush=True);time.sleep(60)"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    assert proc.stdout is not None
+    child = psutil.Process(int(proc.stdout.readline()))
+    tls_group.stop_group(proc, timeout_s=10)
+    assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+
+
+def test_lan_address_survives_unresolvable_hostname(monkeypatch):
+    def boom(name):
+        raise socket.gaierror("no")
+
+    monkeypatch.setattr(socket, "gethostbyname", boom)
+    assert tls_group.lan_address()
