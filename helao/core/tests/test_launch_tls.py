@@ -116,6 +116,14 @@ def test_good_tls_block_does_not_abort(tmp_path):
     assert launch.abort_on_tls_errors(_cfg(make_pki(tmp_path))) is None
 
 
+def test_libzmq_without_curve_is_a_launch_error(tmp_path, monkeypatch):
+    import zmq
+
+    monkeypatch.setattr(zmq, "has", lambda cap: False)
+    errors = tls.check_launch(_cfg(make_pki(tmp_path)))
+    assert any("CURVE" in e for e in errors)
+
+
 def test_bad_tls_block_exits_1_naming_the_file(tmp_path, capsys):
     pki = make_pki(tmp_path)
     gone = pki["dir"] / "gone.key"

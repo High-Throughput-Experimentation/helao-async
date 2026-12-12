@@ -67,6 +67,7 @@ from helao.hexagon.domain.naming import DATA_SUFFIX, HEADER_SUFFIX, meta_kind
 from helao.helpers.yml_tools import move_dir
 from helao.helpers.premodels import Action
 from helao.helpers.server_api import HelaoFastAPI
+from helao.helpers.tls import tls_enabled
 from helao.helpers.ws_utils import WsPublisher
 from helao.helpers.zdeque import zdeque
 from helao.hexagon.app.action_admission import ActionAdmission, ActionFailed
@@ -604,7 +605,7 @@ class ActionHost(HelaoFastAPI):
             params_dict={"regular_task": "true" if action_name is None else "false"},
             json_dict=json_dict,
             retries=1,  # every caller retries; nested, 5 x 5 stalled ~25 min
-            loopback_rpc=self._is_runner(client_servkey, client_host),
+            loopback_rpc=tls_enabled() and self._is_runner(client_servkey, client_host),
         )
         return response, error_code
 
@@ -636,7 +637,7 @@ class ActionHost(HelaoFastAPI):
             params_dict=params_dict,
             json_dict=json_dict,
             retries=1,  # send_nonblocking_status retries
-            loopback_rpc=self._is_runner(client_servkey, client_host),
+            loopback_rpc=tls_enabled() and self._is_runner(client_servkey, client_host),
         )
         LOGGER.info(f"update_nonblocking request got response: {response}")
         return response, error_code

@@ -252,6 +252,10 @@ def check_launch(cfg: dict) -> list[str]:
         s = _from_block(cfg["tls"], cfg.get("root"))
     except TlsConfigError as exc:
         return [str(exc)]
+    import zmq  # lazy: importing tls.py must stay side-effect free
+
+    if not zmq.has("curve"):
+        return ["TLS needs libzmq with CURVE; this pyzmq/libzmq build has none"]
     # cryptography only on this path, so a TLS-off import of tls.py stays light
     from cryptography import x509
     from cryptography.exceptions import InvalidSignature

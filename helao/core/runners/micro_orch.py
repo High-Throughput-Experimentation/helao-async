@@ -40,6 +40,7 @@ from typing import Any, Optional, Union
 from uuid import UUID
 
 import aiofiles
+import psutil
 import zmq
 
 from helao.core.hooks import HookSet
@@ -77,7 +78,7 @@ def _resolve(name: str) -> set[str]:
 
 
 def _local_identity() -> set[str]:
-    """This machine's casefolded names and their addresses (blocking)."""
+    """This machine's casefolded names and addresses, interfaces included (blocking)."""
     names: set[str] = set()
     try:
         names = {socket.gethostname().casefold(), socket.getfqdn().casefold()}
@@ -86,6 +87,10 @@ def _local_identity() -> set[str]:
     local = set(names)
     for name in names:
         local |= _resolve(name)
+    for addrs in psutil.net_if_addrs().values():
+        for a in addrs:
+            if a.family in (socket.AF_INET, socket.AF_INET6):
+                local.add(a.address.split("%")[0].casefold())
     return local
 
 

@@ -293,6 +293,21 @@ async def test_other_hosts_stay_non_local(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_interface_address_config_host_is_local(tmp_path, monkeypatch):
+    import psutil
+    from types import SimpleNamespace
+
+    # gethostname/getfqdn resolve to a different address than the config host
+    _fake_dns(monkeypatch, "box", "box", {"box": ["192.0.2.7"]})
+    nic = SimpleNamespace(family=socket.AF_INET, address="198.51.100.9")
+    v6 = SimpleNamespace(family=socket.AF_INET6, address="fe80::1%eth0")
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {"eth1": [nic, v6]})
+    assert await _tls_orch_for(tmp_path, "198.51.100.9")._tls_remote("SRV") is False
+    assert await _tls_orch_for(tmp_path, "fe80::1")._tls_remote("SRV") is False
+    assert await _tls_orch_for(tmp_path, "198.51.100.10")._tls_remote("SRV") is True
+
+
+@pytest.mark.asyncio
 async def test_dispatch_to_a_remote_server_raises_in_tls_mode(tmp_path, monkeypatch):
     tls_env(monkeypatch, make_pki(tmp_path))
     orch = _tls_orch_for(tmp_path, "10.1.2.3")
