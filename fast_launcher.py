@@ -72,8 +72,7 @@ def make_uvicorn_config(app, server_config: dict) -> uvicorn.Config:
     ``CERT_REQUIRED``. HTTP, ``/ws_*`` and ``/docs`` share the port, so all
     three require mTLS (TLS spec section 2). With TLS off it adds nothing.
     """
-    # Lazy: importing tls before launcher_bootstrap runs make_logger would
-    # print and create a temp dir on every start, TLS or not.
+    # Lazy: keep fast_launcher import-light.
     from helao.helpers.tls import uvicorn_kwargs
 
     return uvicorn.Config(

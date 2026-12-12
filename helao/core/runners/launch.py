@@ -215,7 +215,7 @@ def main(argv: Optional[list] = None) -> int:
     if not (args.config and args.module):
         ap.print_usage(sys.stderr)
         return 2
-    from helao.helpers.config_loader import read_config
+    from helao.helpers.config_loader import install_global_config, read_config
     from helao.helpers.parent_death import arm_parent_death_signal
 
     arm_parent_death_signal()
@@ -226,6 +226,10 @@ def main(argv: Optional[list] = None) -> int:
     except Exception as exc:
         print(f"usage error: config: {exc}", file=sys.stderr)
         return 2
+    # The group launcher strips HELAO_TLS_*; tls.py reads CONFIG, so a runner
+    # has to install it itself (only with tls: set: TLS-off state is unchanged).
+    if "tls" in world_cfg:
+        install_global_config(world_cfg)
     key = args.key or default_key(args.module)
     if key in (world_cfg.get("servers") or {}):
         print(

@@ -206,10 +206,12 @@ async def test_tls_hint_around_a_websocket_connect(two_pkis, case):
                     pass
     finally:
         await _close(peer)
-    if case == "client_cert_refused" and not isinstance(ei.value, ssl.SSLError):
+    if case == "client_cert_refused" and (
+        not isinstance(ei.value, ssl.SSLError) or isinstance(ei.value, ssl.SSLEOFError)
+    ):
         # The peer closes right after its alert, so the client can see a bare
-        # ConnectionResetError with no SSLError behind it: nothing to hint.
-        assert isinstance(ei.value, ConnectionResetError)
+        # ConnectionResetError or a mid-stream SSLEOFError: nothing to hint.
+        assert isinstance(ei.value, (ConnectionResetError, ssl.SSLEOFError))
         return
     assert isinstance(ei.value, ssl.SSLError)
     _assert_hint(ei.value, ours["ca"], port, loaded=True)

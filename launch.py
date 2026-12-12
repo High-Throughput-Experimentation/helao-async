@@ -2229,19 +2229,21 @@ def main():
     confArg = positional[0]
     config = read_config(confArg)
     abort_on_tls_errors(config)
-    # tls.py reads the tls: block from config_loader.CONFIG; the launcher's own
-    # control calls (requests_kwargs/http_url) need it. Only with tls: set, so a
-    # TLS-off launcher keeps today's state exactly.
-    if "tls" in config:
-        install_global_config(config)
-    from helao.helpers.tls import http_url, requests_kwargs
-
     # Run the full unit-test suite only when the config opts in.
     if config.get("run_unit_tests") is True:
         from run_unit_tests import main as run_all_unit_tests
 
         if run_all_unit_tests() != 0:
             sys.exit(1)
+
+    # After the unit-test gate: that suite runs in this process and must see an
+    # unconfigured CONFIG (ActionModel.url would return https://).
+    # tls.py reads the tls: block from config_loader.CONFIG; the launcher's own
+    # control calls (requests_kwargs/http_url) need it. Only with tls: set, so a
+    # TLS-off launcher keeps today's state exactly.
+    if "tls" in config:
+        install_global_config(config)
+    from helao.helpers.tls import http_url, requests_kwargs
 
     # save ntp time offset
     helaodirs = helao_dirs(config, "launcher")

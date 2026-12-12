@@ -182,6 +182,14 @@ def test_main_installs_the_config_after_the_tls_check():
     )
 
 
+def test_main_installs_the_config_after_the_unit_test_gate():
+    body = pathlib.Path(launch.__file__).read_text(encoding="utf-8")
+    body = body[body.index("def main():") :]
+    assert body.index("run_all_unit_tests()") < body.index(
+        "install_global_config(config)"
+    )
+
+
 def _app() -> FastAPI:
     app = FastAPI()
 

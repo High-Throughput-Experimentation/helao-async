@@ -243,6 +243,22 @@ def test_missing_config_exits_2(tmp_path):
     assert _launch(tmp_path, str(tmp_path / "nope.yml"), "slow_runner").returncode == 2
 
 
+def test_runner_installs_global_config_only_with_tls(tmp_path, monkeypatch):
+    from helao.helpers import config_loader
+
+    installed = []
+    monkeypatch.setattr(config_loader, "install_global_config", installed.append)
+    # a server key clash exits 2 right after the install point
+    for cfg, n in (
+        ({"tls": {}, "servers": {"SLOW": {}}}, 1),
+        ({"servers": {"SLOW": {}}}, 0),
+    ):
+        installed.clear()
+        monkeypatch.setattr(config_loader, "read_config", lambda _a, c=cfg: c)
+        assert launch.main(["x", "slow_runner", "--key", "SLOW"]) == 2
+        assert len(installed) == n
+
+
 FUTURE = """
 from __future__ import annotations
 from helao.core.runners.micro_orch import MicroOrch

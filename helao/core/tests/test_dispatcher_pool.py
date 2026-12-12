@@ -34,7 +34,12 @@ from helao.helpers.dispatcher import (
     get_sync_http_client,
 )
 from helao.helpers.premodels import Action
-from helao.helpers.tls import client_context, reset_tls_cache, uvicorn_kwargs
+from helao.helpers.tls import (
+    TlsConfigError,
+    client_context,
+    reset_tls_cache,
+    uvicorn_kwargs,
+)
 from helao.helpers.yml_tools import yml_finisher
 
 SERVER = "SIM"
@@ -169,6 +174,21 @@ async def test_action_dispatch_reuses_the_pooled_client(monkeypatch, no_rpc):
     assert first == ({"ok": True}, ErrorCodes.none)
     assert second == ({"ok": True}, ErrorCodes.none)
     assert len(built) == 1, f"{len(built)} clients built for two dispatches"
+
+
+@pytest.mark.asyncio
+async def test_tls_config_error_propagates_before_any_send(monkeypatch, no_rpc):
+    async def _boom(timeout):
+        raise TlsConfigError("bad cert")
+
+    monkeypatch.setattr(dispatcher, "get_http_client", _boom)
+    world = {"servers": {SERVER: {"host": "127.0.0.1", "port": 1}}}
+    with pytest.raises(TlsConfigError):
+        await async_action_dispatcher(world, _action(), timeout=1, retries=3)
+    with pytest.raises(TlsConfigError):
+        await dispatcher.async_private_dispatcher(
+            SERVER, "127.0.0.1", 1, "x", timeout=1, retries=3
+        )
 
 
 @pytest.mark.asyncio

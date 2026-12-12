@@ -280,9 +280,15 @@ class WsSyncClient:
         retry_limit = 5
         for retry_idx in range(retry_limit):
             try:
+                ctx = _tls_ctx(self.data_url)
+                # TLS off: call connect(url) exactly as before (no ssl kwarg)
                 with (
                     _hint(self.host, self.port),
-                    connect(self.data_url, ssl=_tls_ctx(self.data_url)) as conn,
+                    (
+                        connect(self.data_url, ssl=ctx)
+                        if ctx
+                        else connect(self.data_url)
+                    ) as conn,
                 ):
                     recv_bytes = conn.recv(timeout=5)
                 if recv_bytes:

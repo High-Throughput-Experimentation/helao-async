@@ -1498,7 +1498,7 @@ git -C /mnt/STORAGE/repos/helao/helao-async commit -m "feat(tls): Reflex backend
 - Produces: `MicroOrch.feed_urls()` returns `http://127.0.0.1:<port+1>` per Reflex entry when `world_cfg["tls"]` is set. `launch.server_is_idle(group, server_entry, tls: bool = False)`.
 - `runner_feed.RunnerGraphFeed` needs no change: it posts to whatever `feed_urls()` returns.
 
-TLS is read from the config's `tls:` key here, not `tls_enabled()`. Neither a runner process nor `launch.py` installs the global config that `tls_enabled()` reads (phase 1's plan does not change this), so `tls_enabled()` would read TLS as off.
+TLS is read from the config's `tls:` key here, not `tls_enabled()`. Both `launch.py` and a runner process now install the global config that `tls_enabled()` reads when the config sets `tls:`; this code still reads the `tls:` key directly so it does not depend on that install.
 
 - [ ] **Step 1: Write the failing tests**
 

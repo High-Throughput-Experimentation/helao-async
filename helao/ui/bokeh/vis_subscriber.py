@@ -226,7 +226,7 @@ class VisSubscriber:
 
         self.host = self.serv_config.get("host", None)
         self.port = self.serv_config.get("port", None)
-        from helao.helpers.tls import ws_url  # lazy: tls import logs at import
+        from helao.helpers.tls import ws_url  # lazy: keep import-light
 
         self.data_url = ws_url(self.host, self.port, self.WS_PATH)
         self.wss = Wss(self.host, self.port, self.WS_PATH) if self.USE_WSS else None

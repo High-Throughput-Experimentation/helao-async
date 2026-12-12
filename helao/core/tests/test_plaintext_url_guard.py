@@ -14,9 +14,10 @@ A finding is:
 ``https://``/``wss://`` never match, and comments are not in the AST. Tests are
 not swept: they start their own loopback servers in whichever mode they test.
 
-Swept: top-level ``*.py`` and ``helao/**`` of this repo, plus the ``base``,
-``test`` and ``hte`` deployments. Other ``helao/deploy/*`` directories are
-separate repositories; their call sites are converted in their own repos.
+Swept: top-level ``*.py`` and ``helao/**`` of this repo, plus the ``base`` and
+``test`` deployments. Other ``helao/deploy/*`` directories are separate
+repositories (tests that need them live there); each has its own guard that
+reuses ``sweep_plaintext_urls``.
 """
 
 import ast
@@ -26,8 +27,7 @@ from pathlib import Path
 from typing import Final
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
-HTE_ROOT: Final[Path] = REPO_ROOT / "helao" / "deploy" / "hte"
-SWEPT_DEPLOYMENTS: Final[tuple[str, ...]] = ("base", "test", "hte")
+SWEPT_DEPLOYMENTS: Final[tuple[str, ...]] = ("base", "test")
 
 _STARTS: Final = re.compile(r"^(?:http|ws|tcp)://")
 _ENDS: Final = re.compile(r"(?:http|ws|tcp)://$")
@@ -76,18 +76,6 @@ ALLOWED: Final[dict[str, tuple[int, str]]] = {
     "run_browser_parity.py": (
         3,
         "browser parity harness against loopback golden configs that run TLS off",
-    ),
-    "helao/deploy/hte/servers/cam/axiscam_driver.py": (
-        1,
-        "device link: Axis camera on the instrument network (spec non-goal)",
-    ),
-    "helao/deploy/hte/servers/pdu/driver.py": (
-        1,
-        "device link: NetBooter PDU on the instrument network (spec non-goal)",
-    ),
-    "helao/deploy/hte/servers/xafs/driver.py": (
-        1,
-        "XAFS sidecar, bound to 127.0.0.1 (spec non-goal: loopback-only)",
     ),
 }
 
@@ -177,9 +165,7 @@ def test_no_unlisted_plaintext_url():
 def test_every_allowed_entry_has_a_reason_and_exists():
     for path, (count, reason) in ALLOWED.items():
         assert count > 0 and reason.strip(), path
-        assert (REPO_ROOT / path).is_file() or (
-            path.startswith("helao/deploy/hte/") and not HTE_ROOT.is_dir()
-        ), f"stale ALLOWED entry: {path}"
+        assert (REPO_ROOT / path).is_file(), f"stale ALLOWED entry: {path}"
     for path, reason in EXEMPT_PATHS.items():
         assert reason.strip(), path
 
@@ -196,8 +182,6 @@ def test_sweep_reaches_helpers_and_deployments():
     assert "helao/helpers/dispatcher.py" in rels
     assert "launch.py" in rels
     assert "helao/deploy/test/servers/gpsim/bokeh/gpsim_live_vis.py" in rels
-    if HTE_ROOT.is_dir():
-        assert "helao/deploy/hte/servers/sample/bokeh/sample_vis.py" in rels
     for rel in rels:
         parts = rel.split("/")
         assert "tests" not in parts, rel

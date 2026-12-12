@@ -347,12 +347,14 @@ async def async_action_dispatcher(
     error_code = ErrorCodes.unspecified
     response = None
 
+    # Pooled (TLS spec section 3): the TLS handshake is paid once per peer. A
+    # connection the peer closed (restart) is dropped by the pool on checkout; an
+    # idle one expires first (_KEEPALIVE_EXPIRY). Fetched before the loop so a
+    # TlsConfigError raises before anything is sent, not into the "sent,
+    # outcome unknown" arm below.
+    session = await get_http_client(client_timeout)
     while not success and retry_count < retries:
         try:
-            # Pooled (TLS spec section 3): the TLS handshake is paid once per
-            # peer. A connection the peer closed (restart) is dropped by the
-            # pool on checkout; an idle one expires first (_KEEPALIVE_EXPIRY).
-            session = await get_http_client(client_timeout)
             body = _json_body({"action": A.as_dict()})
             body["headers"]["X-Helao-Dispatch-Id"] = dispatch_id
             with tls_hint(act_addr, act_port):
@@ -486,9 +488,10 @@ async def async_private_dispatcher(
     error_code = ErrorCodes.unspecified
     response = None
 
+    # Pooled; before the loop so a TlsConfigError raises before any send.
+    session = await get_http_client(client_timeout)
     while not success and retry_count < retries:
         try:
-            session = await get_http_client(client_timeout)  # pooled
             with tls_hint(host, port):
                 resp = await session.post(
                     url, params=_query_safe(params_dict), **_json_body(json_dict)
