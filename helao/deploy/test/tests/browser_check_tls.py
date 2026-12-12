@@ -10,8 +10,11 @@ errors: a temp HOME holds an NSS database with the CA trusted (Chromium reads
 client-certificate proxy the same CA.
 
 From the repo root (``source activate_helao.sh`` first, for the helao env).
-goldentls.yml binds 127.0.0.1, which Reflex refuses, so launch a written copy
-(``tls_group.write_config``) hosted on a name in the station cert's SANs:
+The default ``--host`` is this machine's hostname and goldentls.yml binds
+loopback, so launch a written copy (``tls_group.write_config``) hosted on a
+name in the station cert's SANs (``--host 127.0.0.1`` against goldentls.yml
+may work, unverified). ``make_station_pki`` raises FileExistsError if the pki
+directory exists, so delete /tmp/helao-goldentls first when repeating:
 
     python - <<'EOF'
     import socket, tempfile

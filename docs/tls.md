@@ -17,7 +17,7 @@ Top-level config keys, `tls:` included, are documented in
 | Reflex frontend (`port`) | `http` | `https`, client cert required; relays the backend |
 | Reflex backend (`port + 1`) | config host | `127.0.0.1` only |
 | Log collector (`log_port`) | `tcp://127.0.0.1` | `tcp://127.0.0.1`, unchanged |
-| Runner RPC (a runner's `port + 10000`; the port is picked at random in 20000-40000) | the Reflex server's `host` | `127.0.0.1` only, plaintext, no CURVE |
+| Runner RPC (a runner's `port + 10000`; the port is picked at random in 20000-40000) | the Reflex server's `host` (`0.0.0.0` becomes `127.0.0.1`; with no Reflex server, `127.0.0.1`) | `127.0.0.1` only, plaintext, no CURVE |
 
 Runners are local processes, so in TLS mode they are reachable only from the
 station host itself. A port probe of the LAN address finds them unbound. For
@@ -50,7 +50,9 @@ cover every `host:` value in the station's config. `localhost` and
 
 A TLS Reflex server's `host` cannot be `localhost`, `0.0.0.0` or `::`.
 It must be a name that appears in the station certificate's SANs (the
-station's hostname or FQDN). Reflex's browser client drops the port of an
+station's hostname or FQDN). `127.0.0.1` is accepted too (it is in every
+station certificate), but a server on it is reachable only from the station
+host; LAN browsers need the hostname or FQDN. Reflex's browser client drops the port of an
 https backend URL on those hosts and connects to 443 instead, so the page
 would render and never connect. `launch.py` refuses such a config, naming the
 server, before anything starts.
@@ -75,8 +77,9 @@ Before any server starts, `launch.py` checks the files. They must exist and
 parse, the key must match the cert, the cert must chain to the CA and carry
 serverAuth and clientAuth, it must not have expired, and its SANs must cover
 every `host:`, and a Reflex server's host must not be one of the names
-above. It also needs libzmq built with CURVE. Any failure aborts the launch with a message that names the
-file. The launcher warns when the cert expires within 30 days.
+above. It also needs libzmq built with CURVE. Any failure aborts the launch
+with a message that names the file or server (the CURVE error names
+neither). The launcher warns when the cert expires within 30 days.
 
 ## 3. Protect key files
 
@@ -234,9 +237,10 @@ block. The user accepted these:
   connection is dropped after 2 s, so a restarted peer is reconnected.
 - The Reflex frontend's chart relay ignores `HTTP_PROXY`/`HTTPS_PROXY`,
   forwards the request headers to the backend, and times out after 30 s.
-- The runner feed and the hot-reload `/runners_busy` probe ignore environment
-  proxies too (`trust_env=False`), so a station's `HTTP_PROXY` can no longer
-  capture those loopback calls.
+- The runner feed (httpx with `trust_env=False`) and the hot-reload
+  `/runners_busy` probe (`requests` with an empty proxy map) ignore
+  environment proxies, so a station's `HTTP_PROXY` can no longer capture
+  those calls.
 - `HEAD` on `/xy/buffers/<panel_id>` is now answered by the relay and the
   backend (200, or 404 for an unknown panel). It returned 405 before.
 
@@ -252,7 +256,8 @@ Host and client certificates last 2 years, the CA 10 years.
 - `launch.py` warns from 30 days before a station certificate expires, and
   refuses to launch once it has expired.
 - To renew, `helao_ca` refuses to overwrite an existing key, so move the old
-  `<name>.pem`/`<name>.key` aside first. Then issue again under the same name,
+  `<name>.pem`/`<name>.key` (and `<name>.p12` for a client issued with
+  `--p12`) aside first. Then issue again under the same name,
   copy the new pair to the host, and relaunch.
 
 ## 10. Revocation: rotate the CA
@@ -334,8 +339,12 @@ Linux: a temporary HOME whose `$HOME/.pki/nssdb` trusts the lab CA, the same
 as an operator's browser, never ignoring certificate errors. Do not ignore
 certificate errors in a browser or a script.
 
-goldentls.yml binds 127.0.0.1, which a TLS Reflex server cannot use (section
-2), so launch a written copy hosted on a name in the station cert's SANs:
+The script's default `--host` is this machine's hostname, and goldentls.yml
+binds loopback, so launch a written copy hosted on a name in the station
+cert's SANs. (Pointing `--host 127.0.0.1` at goldentls.yml may work, but it
+is unverified.) `make_station_pki` raises `FileExistsError` if the PKI
+directory already exists, so delete `/tmp/helao-goldentls` first when
+repeating the recipe:
 
 ```
 python - <<'EOF'

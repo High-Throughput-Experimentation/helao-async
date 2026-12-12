@@ -113,7 +113,7 @@ issue it found:
 | `run_unit_tests` | bool | `False` | `launch.py` runs `run_unit_tests.py` before launching and aborts on failure. |
 | `hot_reload` | map | `{enabled: true, poll_seconds: 30}` | See [Hot reload](#hot-reload). |
 | `alert_config_path` | str | — | Alert config (email and webhook). Overridden by the `ALERT_CONFIG_PATH` env var. |
-| `tls` | map | — (TLS off) | Opt-in mutual TLS for every LAN listener of the group: `{ca, cert, key}`, paths to the lab CA certificate and this host's certificate and key. A relative path resolves against `root`. The cert's SANs must cover every server `host`, and a Reflex server's `host` cannot be `localhost`, `0.0.0.0` or `::`. `launch.py` checks the files before any server starts and aborts on a problem. `HELAO_TLS_CA`/`HELAO_TLS_CERT`/`HELAO_TLS_KEY`, when all set, take precedence (the launcher strips them from the servers it spawns). See `docs/tls.md`. |
+| `tls` | map | — (TLS off) | Opt-in mutual TLS for every LAN listener of the group: `{ca, cert, key}`, paths to the lab CA certificate and this host's certificate and key. A relative path resolves against `root`. The cert's SANs must cover every server `host`, and a Reflex server's `host` cannot be `localhost`, `0.0.0.0` or `::`: use a name in the SANs (hostname or FQDN); `127.0.0.1` is accepted but reachable only from the station host. `launch.py` checks the files before any server starts and aborts on a problem. `HELAO_TLS_CA`/`HELAO_TLS_CERT`/`HELAO_TLS_KEY`, when all set, take precedence (the launcher strips them from the servers it spawns). See `docs/tls.md`. |
 
 Anything else at the top level is ignored by the framework and available to
 deployment code through `world_cfg`. Reference-coordinate keys such as
@@ -586,7 +586,7 @@ instance), the bind fails where uvicorn's would have succeeded, and the same
 wildcard fallback applies.
 
 With `tls:` set, the same ports are claimed, but none of them serves plaintext
-on the config host. `port` (FastAPI, Bokeh, Reflex frontend) and the aligner
+on a LAN host. `port` (FastAPI, Bokeh, Reflex frontend) and the aligner
 port require mutual TLS. The RPC port accepts only CURVE peers enrolled over
 mTLS. The Reflex backend (`port + 1`) binds `127.0.0.1`. The log collector is
 on `127.0.0.1` in both modes.
