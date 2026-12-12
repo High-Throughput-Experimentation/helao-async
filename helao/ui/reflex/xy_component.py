@@ -309,7 +309,7 @@ def make_buffer_router(store: BufferStore) -> APIRouter:
     """
     router = APIRouter()
 
-    @router.get(f"{BUFFER_ROUTE_PREFIX}/{{panel_id}}")
+    @router.api_route(f"{BUFFER_ROUTE_PREFIX}/{{panel_id}}", methods=["GET", "HEAD"])
     async def get_buffers(panel_id: str, v: int = Query(...)):
         """Serve one encoded frame as an opaque byte stream."""
         payload = store.get(panel_id, v)

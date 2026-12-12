@@ -465,7 +465,31 @@ async def test_relay_passes_a_lifespan_scope_to_the_wrapped_app(tls):
     assert seen == ["lifespan"]
 
 
-def test_tls_off_relays_head_on_the_chart_buffer(tls_off):
+def test_tls_off_head_on_the_chart_buffer_matches_get(tls_off, bundle):
+    """HEAD reaches the real buffer route and answers as GET does, minus the body."""
+    import numpy as np
+
+    from helao.ui.reflex.xy_component import BufferStore, make_buffer_router
+
+    store = BufferStore()
+    store.put("p1", 7, [memoryview(np.arange(4, dtype=np.float64).tobytes())])
+    backend = FastAPI()
+    backend.include_router(make_buffer_router(store))
+    with _serve(backend) as backend_port:
+        front = rl.frontend_app(str(bundle), f"http://127.0.0.1:{backend_port}", False)
+        with _serve(front) as port:
+            base = f"http://127.0.0.1:{port}{BUFFER_ROUTE_PREFIX}"
+            with httpx.Client(trust_env=False) as client:
+                for panel, version, status in (("p1", 7, 200), ("p1", 6, 404)):
+                    url = f"{base}/{panel}?v={version}"
+                    got = client.get(url)
+                    head = client.head(url)
+                    assert got.status_code == status
+                    assert head.status_code == status
+                    assert head.content == b""
+                assert (
+                    client.head(f"{base}/p1?v=7").headers["content-type"]
+                    == "application/octet-stream"
+                )
     routes = rl.relay_routes(False)
-    assert rl.relayed(routes, f"{BUFFER_ROUTE_PREFIX}/p1", "HEAD")
     assert not rl.relayed(routes, "/runners_busy", "HEAD")

@@ -19,6 +19,7 @@ __all__ = [
 ]
 
 import asyncio
+import collections
 import functools
 import json
 import threading
@@ -137,6 +138,11 @@ _SYNC_RPC_CLIENTS: dict[tuple[str, int], RPCSyncClient] = {}
 # queues messages without erroring, so a low timeout is the only way we
 # learn to fall back.  Long-running calls should pass explicit timeout.
 _RPC_PROBE_TIMEOUT = 3.0
+
+#: Calls the ZMQ fast path did not carry, so they went over HTTP(S), counted by
+#: dispatcher: "async_action", "async_private", "private". Process-wide and
+#: never reset: read deltas. The TLS latency gate requires it to stay 0.
+HTTP_FALLBACKS: collections.Counter[str] = collections.Counter()
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +345,7 @@ async def async_action_dispatcher(
             f"RPC {rpc_method} fast-path failed "
             f"({type(e).__name__}: {e}); falling back to HTTP"
         )
+        HTTP_FALLBACKS["async_action"] += 1
 
     # --- HTTP fallback (legacy path with action-queuing middleware) ------
     url = http_url(
@@ -485,6 +492,7 @@ async def async_private_dispatcher(
             f"RPC {server_key}/{private_action} fast-path failed "
             f"({type(e).__name__}: {e}); falling back to HTTP"
         )
+        HTTP_FALLBACKS["async_private"] += 1
 
     # --- HTTP fallback (legacy path) ------------------------------------
     url = http_url(host, port, f"/{private_action}")
@@ -635,6 +643,7 @@ def private_dispatcher(
             f"RPC {server_key}/{private_action} sync fast-path failed "
             f"({type(e).__name__}: {e}); falling back to HTTP"
         )
+        HTTP_FALLBACKS["private"] += 1
 
     # --- HTTP fallback (legacy path) ------------------------------------
     url = http_url(server_host, server_port, f"/{private_action}")
