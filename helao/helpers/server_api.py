@@ -3,12 +3,14 @@ from socket import gethostname
 from typing import Optional
 
 import zmq
-from fastapi import FastAPI
+from fastapi import Body, FastAPI, HTTPException
 
 from helao.core.models.machine import MachineModel
 from helao.core.rpc import RPCDispatcher, derive_rpc_port
+from helao.core.rpc.curve import ALLOWED, ENROLL_PATH, z85_key
 from helao.helpers import config_loader
 from helao.helpers import helao_logging as logging
+from helao.helpers.tls import tls_enabled
 
 """FastAPI and Bokeh application base classes used by every HELAO server.
 
@@ -87,6 +89,28 @@ class HelaoFastAPI(FastAPI):
         # once the event loop is running.
         self.rpc_dispatcher = RPCDispatcher(server_key=helao_srv)
 
+        if tls_enabled():
+
+            # must stay async def: ALLOWED is loop-thread-only (see curve.AllowSet)
+            @self.post(ENROLL_PATH, include_in_schema=False)
+            async def _rpc_enroll(client_pub: str = Body(..., embed=True)) -> dict:
+                """Admit ``client_pub`` to RPC; return this server's CURVE key.
+
+                Reached only over mTLS (uvicorn requires a client cert), and
+                never mirrored into the RPC dispatcher (see _rpc_startup).
+                """
+                try:
+                    key = z85_key(client_pub)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                server_pub = self.rpc_dispatcher.curve_public
+                if server_pub is None:
+                    raise HTTPException(
+                        status_code=503, detail="RPC dispatcher is not serving"
+                    )
+                ALLOWED.add(key)
+                return {"server_pub": server_pub.decode("ascii")}
+
         @self.on_event("startup")
         async def _rpc_startup():
             # Walk registered routes and mirror every POST handler into the
@@ -98,10 +122,15 @@ class HelaoFastAPI(FastAPI):
             # ActionHost sets ``rpc_dispatcher.admit`` so they go through the
             # same ActionAdmission (queue / repeat-uuid) as the HTTP
             # middleware.  Other routes, e.g. ``update_status``, skip it.
+            # ``/_rpc_enroll`` is left out: enrollment must arrive over mTLS.
             from fastapi.routing import APIRoute  # local to avoid import order issues
 
             for route in self.routes:
-                if isinstance(route, APIRoute) and "POST" in route.methods:
+                if (
+                    isinstance(route, APIRoute)
+                    and "POST" in route.methods
+                    and route.path != ENROLL_PATH
+                ):
                     self.rpc_dispatcher.register(route.path, route.endpoint)
 
             # Bind the ROUTER to the configured host so the RPC socket only
@@ -114,11 +143,15 @@ class HelaoFastAPI(FastAPI):
             # uvicorn tolerates the same host (asyncio binds every resolved
             # addrinfo; ZMQ does not).  Only in that failure case do we fall back
             # to the ``0.0.0.0`` wildcard — which listens on all interfaces — and
-            # emit a warning so the wider exposure is visible.
+            # emit a warning so the wider exposure is visible.  In TLS mode both
+            # binds serve CURVE, so unenrolled peers get no reply on either.
             rpc_host = self.server_cfg["host"]
             rpc_port = derive_rpc_port(self.server_cfg["port"])
+            curve = tls_enabled()
             try:
-                await self.rpc_dispatcher.serve(host=rpc_host, port=rpc_port)
+                await self.rpc_dispatcher.serve(
+                    host=rpc_host, port=rpc_port, curve=curve
+                )
             except (zmq.error.ZMQError, OSError) as exc:
                 logging.LOGGER.warning(
                     f"RPC dispatcher could not bind to configured host "
@@ -127,7 +160,9 @@ class HelaoFastAPI(FastAPI):
                     f"interfaces. Restrict access with a firewall if this host "
                     f"is on an untrusted network."
                 )
-                await self.rpc_dispatcher.serve(host="0.0.0.0", port=rpc_port)
+                await self.rpc_dispatcher.serve(
+                    host="0.0.0.0", port=rpc_port, curve=curve
+                )
 
         @self.on_event("shutdown")
         async def _rpc_shutdown():

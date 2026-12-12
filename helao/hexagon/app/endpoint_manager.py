@@ -34,6 +34,7 @@ from fastapi.dependencies.utils import get_flat_params
 from helao.core.models.action import ActionModel
 from helao.core.models.action_start_condition import ActionStartCondition as ASC
 from helao.core.models.server import EndpointModel
+from helao.core.rpc.curve import ENROLL_PATH
 from helao.helpers import helao_logging as logging
 from helao.helpers.dispatcher import async_action_dispatcher
 from helao.helpers.zdeque import zdeque
@@ -106,6 +107,8 @@ class EndpointManager:
         """
         url_list = []
         for route in self.host.routes:
+            if getattr(route, "path", "") == ENROLL_PATH:
+                continue  # TLS-only enrollment route, not an action endpoint
             routeD = {"path": getattr(route, "path", ""), "name": route.name}
             if "dependant" in dir(route):
                 flatParams = get_flat_params(route.dependant)
