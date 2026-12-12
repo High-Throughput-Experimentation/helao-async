@@ -23,14 +23,18 @@ To build the bundle ahead of a launch (or on a machine that has no warm
 __all__ = [
     "APP_NAME",
     "BUNDLE_DIRNAME",
+    "BackendRelay",
     "backend_port",
     "build_env",
+    "frontend_app",
     "may_build_at_launch",
     "may_build_locally",
     "parent_is_gone",
     "parent_watch_target",
     "port_holder",
     "process_start_time",
+    "relay_routes",
+    "relayed",
     "resolve_bundle",
     "signal_group",
     "terminate_tree",
@@ -40,7 +44,9 @@ __all__ = [
 ]
 
 import asyncio
+import contextlib
 import os
+import re
 import shutil
 import signal
 import socket
@@ -50,6 +56,7 @@ import threading
 import time
 
 import colorama
+import httpx
 import psutil
 
 # The server key names this process in every log record, including the ones
@@ -69,6 +76,7 @@ from reflex_bundle import (
     resolve_bundle,
     usable_bundle,
 )
+from helao.helpers.reflex_urls import local_backend_url
 
 #: Seconds allowed for the backend to exit on SIGTERM before escalating, and
 #: for the killed process to be reaped. These must add up to comfortably less
@@ -405,71 +413,245 @@ def wait_for_backend(process, host: str, port: int, timeout: float) -> str:
     )
 
 
-def _buffer_proxy(backend_host: str, target_port: int):
-    """Build the handler that relays chart-buffer requests to the backend.
+#: Seconds the relay waits on the backend for one HTTP request. The chart-buffer
+#: proxy this replaces used 10 s; an upload through ``/_upload`` can take longer.
+RELAY_TIMEOUT = 30.0
 
-    The chart buffer route is registered on the Reflex *backend*, but the page
-    is served from the frontend port, and the browser resolves the relative
-    URL in the chart payload against the page's own origin. Every fetch
-    therefore landed on the static server and 404'd, leaving a mounted-but-
-    never-painted chart while the state stream itself looked perfectly healthy.
+#: Headers the relay never copies, in either direction: hop-by-hop headers
+#: (RFC 9110 section 7.6.1), ``host`` (httpx names the backend), and the
+#: length/encoding pair, which no longer describe the body once httpx has
+#: decoded it. Dropping ``accept-encoding`` keeps the loopback hop uncompressed.
+_DROP_HEADERS = frozenset(
+    {
+        "accept-encoding",
+        "connection",
+        "content-encoding",
+        "content-length",
+        "host",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    }
+)
 
-    Proxying rather than emitting an absolute backend URL keeps the request
-    same-origin (no CORS on a route that carries raw binary) and keeps the
-    payload free of any build-time host baking. The hop is loopback.
 
-    Args:
-        backend_host: Host the Reflex backend listens on.
-        target_port: The backend's port.
+def relay_routes(tls: bool) -> list:
+    """Return what the frontend relays to the backend: ``[(path regex, methods)]``.
 
-    Returns:
-        An ASGI endpoint suitable for ``add_route``.
+    ``methods`` is a set of HTTP method names, or ``None`` for any method and
+    the WebSocket upgrade (``"WEBSOCKET"`` in :func:`relayed`).
+
+    TLS off keeps exactly the one route relayed before: the chart buffer. It is
+    registered on the backend, but the browser resolves the chart payload's
+    relative URL against the page origin, so without the relay every fetch hit
+    the static server and 404'd, and a chart mounted and never painted.
+
+    TLS on adds the rest, because ``port + 1`` is loopback-only: helao's other
+    backend routes, matched method-exactly so that a reload of the ``/runners``
+    *page* still reaches the static bundle, and every Reflex endpoint as a
+    prefix (``/_event`` is a mounted engine.io app, ``/_upload`` a mounted file
+    tree). ``test_reflex_relay_routes.py`` fails when the backend registers a
+    route this list misses.
     """
-    import httpx
-    from starlette.responses import Response as StarletteResponse
-
-    base = f"http://{backend_host}:{target_port}"
-
-    async def relay(request):
-        url = f"{base}{request.url.path}"
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                upstream = await client.get(url, params=dict(request.query_params))
-        except httpx.HTTPError as exc:
-            # The chart keeps its last good frame on a non-200, so a backend
-            # blip degrades to a stale chart rather than a blank one.
-            return StarletteResponse(f"buffer backend unreachable: {exc}", 502)
-        return StarletteResponse(
-            content=upstream.content,
-            status_code=upstream.status_code,
-            media_type=upstream.headers.get("content-type"),
-        )
-
-    return relay
-
-
-def _serve_frontend(bundle_dir: str, host: str, port: int):
-    """Serve the exported static frontend. Blocks until interrupted."""
-    import uvicorn
-    from fastapi import FastAPI
-    from fastapi.staticfiles import StaticFiles
+    from reflex_base.constants import Endpoint
+    from starlette.routing import compile_path
 
     from helao.ui.reflex.xy_component import BUFFER_ROUTE_PREFIX
 
-    static_app = FastAPI()
-    static_app.add_route(
-        f"{BUFFER_ROUTE_PREFIX}/{{panel_id}}",
-        _buffer_proxy(host, backend_port(port)),
-        methods=["GET"],
+    helao_routes = [(f"{BUFFER_ROUTE_PREFIX}/{{panel_id}}", {"GET"})]
+    if tls:
+        helao_routes += [
+            ("/runners/{key}/frame", {"POST"}),
+            ("/runners/{key}", {"DELETE"}),
+            ("/runners_busy", {"GET", "POST"}),
+        ]
+    routes: list = [
+        (compile_path(path)[0], frozenset(methods)) for path, methods in helao_routes
+    ]
+    if tls:
+        routes += [
+            (re.compile(re.escape(str(endpoint)) + r"(/.*)?$"), None)
+            for endpoint in Endpoint
+        ]
+    return routes
+
+
+def relayed(routes, path: str, method: str) -> bool:
+    """Whether a request for ``path`` is relayed (``method="WEBSOCKET"`` for an upgrade)."""
+    return any(
+        regex.match(path) and (methods is None or method in methods)
+        for regex, methods in routes
     )
-    # Mounted last: StaticFiles at "/" swallows every path below it.
+
+
+class BackendRelay:
+    """ASGI wrapper that relays matching requests to the Reflex backend.
+
+    Everything else goes to ``app``, the static bundle. Because it wraps the
+    whole app, the static mount at ``/`` (which swallows every path) is always
+    tried last.
+
+    Args:
+        app: The ASGI app serving the exported bundle.
+        backend_url: ``http://host:port`` of the backend.
+        routes: :func:`relay_routes` output.
+    """
+
+    def __init__(self, app, backend_url: str, routes):
+        self.app = app
+        self.backend_url = backend_url
+        self.routes = routes
+
+    async def __call__(self, scope, receive, send):
+        kind = scope["type"]
+        if kind == "http" and relayed(self.routes, scope["path"], scope["method"]):
+            from starlette.requests import Request
+
+            response = await self._http(Request(scope, receive))
+            await response(scope, receive, send)
+        elif kind == "websocket" and relayed(self.routes, scope["path"], "WEBSOCKET"):
+            from starlette.websockets import WebSocket
+
+            await self._websocket(WebSocket(scope, receive, send))
+        else:
+            await self.app(scope, receive, send)
+
+    async def _http(self, request):
+        """Forward method, path, query, headers and body; return the backend's answer."""
+        from starlette.responses import Response
+
+        from helao.helpers.dispatcher import get_http_client
+
+        query = request.url.query
+        url = f"{self.backend_url}{request.url.path}" + (f"?{query}" if query else "")
+        headers = [
+            (key, value)
+            for key, value in request.headers.items()
+            if key not in _DROP_HEADERS
+        ]
+        try:
+            # The pooled inter-server client: trust_env=False (a station's
+            # HTTP_PROXY must never capture this loopback hop) and a keepalive
+            # shorter than uvicorn's. Never ``async with`` it: that closes the pool.
+            client = await get_http_client(httpx.Timeout(RELAY_TIMEOUT, connect=5.0))
+            upstream = await client.request(
+                request.method, url, headers=headers, content=await request.body()
+            )
+        except httpx.HTTPError as exc:
+            # The chart keeps its last good frame on a non-200, so a backend
+            # blip degrades to a stale chart rather than a blank one.
+            return Response(f"backend unreachable: {exc}", 502)
+        response = Response(upstream.content, upstream.status_code)
+        response.raw_headers += [
+            (key.encode("latin-1"), value.encode("latin-1"))
+            for key, value in upstream.headers.multi_items()
+            if key.lower() not in _DROP_HEADERS
+        ]
+        return response
+
+    async def _websocket(self, browser):
+        """Relay frames both ways between the browser and a backend socket."""
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import WebSocketException
+
+        query = browser.url.query
+        url = (
+            self.backend_url.replace("http://", "ws://", 1)
+            + browser.url.path
+            + (f"?{query}" if query else "")
+        )
+        try:
+            backend = await connect(
+                url,
+                # The backend's prod origin check compares this against
+                # REFLEX_DEPLOY_URL, which is the frontend's own origin.
+                origin=browser.headers.get("origin"),
+                # Reflex's client offers its version as a subprotocol; the
+                # browser drops a socket accepted without the server's choice.
+                subprotocols=browser.scope.get("subprotocols") or None,
+                additional_headers=[
+                    (key, value)
+                    for key, value in browser.headers.items()
+                    if key == "cookie"
+                ],
+                # State deltas can exceed websockets' 1 MiB default.
+                max_size=None,
+                # engine.io runs its own heartbeat over this socket.
+                ping_interval=None,
+                compression=None,
+                proxy=None,
+            )
+        except (OSError, WebSocketException):
+            # Refusing the upgrade reads in the browser as Reflex's own
+            # "cannot connect" state, which is what a dead backend is.
+            await browser.close(code=1011)
+            return
+        await browser.accept(subprotocol=backend.subprotocol)
+
+        async def browser_to_backend():
+            while True:
+                message = await browser.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+                text = message.get("text")
+                await backend.send(text if text is not None else message["bytes"])
+
+        async def backend_to_browser():
+            async for data in backend:
+                if isinstance(data, str):
+                    await browser.send_text(data)
+                else:
+                    await browser.send_bytes(data)
+
+        tasks = [
+            asyncio.create_task(browser_to_backend()),
+            asyncio.create_task(backend_to_browser()),
+        ]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await backend.close()
+            with contextlib.suppress(Exception):  # already closed by the browser
+                await browser.close()
+
+
+def frontend_app(bundle_dir: str, backend_url: str, tls: bool) -> BackendRelay:
+    """Build the frontend ASGI app: the static bundle behind the backend relay."""
+    from fastapi import FastAPI
+    from fastapi.staticfiles import StaticFiles
+
+    static_app = FastAPI()
+    # StaticFiles at "/" swallows every path below it; the relay wrapping this
+    # app is checked first, so the static mount is in effect mounted last.
     static_app.mount("/", StaticFiles(directory=bundle_dir, html=True), name="frontend")
+    return BackendRelay(static_app, backend_url, relay_routes(tls))
+
+
+def _serve_frontend(bundle_dir: str, host: str, port: int):
+    """Serve the exported static frontend. Blocks until interrupted.
+
+    In TLS mode this is the server's only TLS origin (spec section 4.2): uvicorn
+    gets the mTLS settings, and the relay carries every backend route to the
+    loopback-only backend.
+    """
+    import uvicorn
+
+    from helao.helpers.tls import tls_enabled, uvicorn_kwargs
+
+    tls = tls_enabled()
     uvicorn.run(
-        static_app,
+        frontend_app(bundle_dir, local_backend_url(host, port, tls), tls),
         host=host,
         port=port,
         log_level="warning",
         timeout_graceful_shutdown=FRONTEND_SHUTDOWN_TIMEOUT,
+        **uvicorn_kwargs(),
     )
 
 

@@ -377,7 +377,6 @@ def test_frontend_proxies_the_buffer_route_to_the_backend():
     from fastapi import FastAPI
     from fastapi.responses import Response
     from fastapi.testclient import TestClient
-    from fastapi.staticfiles import StaticFiles
 
     from helao.ui.reflex.xy_component import BUFFER_ROUTE_PREFIX
 
@@ -408,18 +407,11 @@ def test_frontend_proxies_the_buffer_route_to_the_backend():
             time.sleep(0.05)
         assert server.started, "test backend never started"
 
-        # _serve_frontend blocks on uvicorn.run, so its route wiring is
-        # reproduced here against the same _buffer_proxy the launcher installs.
-        front = FastAPI()
-        front.add_route(
-            f"{BUFFER_ROUTE_PREFIX}/{{panel_id}}",
-            rl._buffer_proxy("127.0.0.1", backend_free),
-            methods=["GET"],
-        )
         with tempfile.TemporaryDirectory() as bundle:
             with open(os.path.join(bundle, "index.html"), "w", encoding="utf-8") as fh:
                 fh.write("<html></html>")
-            front.mount("/", StaticFiles(directory=bundle, html=True), name="frontend")
+            # The same app _serve_frontend hands uvicorn, TLS off.
+            front = rl.frontend_app(bundle, f"http://127.0.0.1:{backend_free}", False)
 
             client = TestClient(front)
             ok = client.get(f"{BUFFER_ROUTE_PREFIX}/panel-x?v=7")
@@ -435,10 +427,9 @@ def test_frontend_proxies_the_buffer_route_to_the_backend():
         thread.join(timeout=10)
 
 
-def test_buffer_proxy_reports_a_dead_backend_as_502():
+def test_buffer_proxy_reports_a_dead_backend_as_502(tmp_path):
     """A 502 keeps the chart on its last good frame; a raised exception would
     surface as an opaque 500 and tell nobody which side failed."""
-    from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from helao.ui.reflex.xy_component import BUFFER_ROUTE_PREFIX
@@ -447,12 +438,7 @@ def test_buffer_proxy_reports_a_dead_backend_as_502():
         probe.bind(("127.0.0.1", 0))
         dead_port = probe.getsockname()[1]
 
-    front = FastAPI()
-    front.add_route(
-        f"{BUFFER_ROUTE_PREFIX}/{{panel_id}}",
-        rl._buffer_proxy("127.0.0.1", dead_port),
-        methods=["GET"],
-    )
+    front = rl.frontend_app(str(tmp_path), f"http://127.0.0.1:{dead_port}", False)
     resp = TestClient(front).get(f"{BUFFER_ROUTE_PREFIX}/panel-x?v=1")
     assert resp.status_code == 502
     assert "unreachable" in resp.text
