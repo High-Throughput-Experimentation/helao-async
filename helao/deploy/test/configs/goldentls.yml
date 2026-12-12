@@ -1,0 +1,65 @@
+# helao/deploy/test/configs/goldentls.yml
+# Opt-in TLS end to end (docs/superpowers/specs/2026-12-11-tls-encryption-design.md):
+# sim action server, orchestrator, Bokeh live visualizer and Reflex UI, all
+# behind mutual TLS. Ports sit 100 above goldenreflex's, so both can run.
+#
+# The tls: paths are relative, so they resolve against root:. To launch by
+# hand, create the PKI first (docs/tls.md):
+#   python -m helao.helpers.helao_ca init /tmp/helao-goldentls/pki
+#   python -m helao.helpers.helao_ca server /tmp/helao-goldentls/pki station --san "$(hostname)"
+#   python -m helao.helpers.helao_ca client /tmp/helao-goldentls/pki operator
+#   bash ./helao.sh goldentls
+#
+# test_goldentls_e2e.py and tls_latency_gate.py launch a copy written to a
+# temp dir (absolute tls: paths, their own host and root). A config outside
+# helao/deploy cannot auto-detect its deployment, hence the deployment: keys;
+# the libraries are named by path for the same reason.
+dummy: true
+simulation: true
+show_debug: true
+run_unit_tests: false
+experiment_libraries:
+  - helao/deploy/test/experiments/simulatews_exp.py
+sequence_libraries:
+  - helao/deploy/test/sequences/TEST_seq.py
+run_type: simulation
+root: /tmp/helao-goldentls
+log_port: 8190
+tls:
+  ca: pki/ca.pem
+  cert: pki/station.pem
+  key: pki/station.key
+servers:
+  ORCH:
+    host: 127.0.0.1
+    port: 8101
+    group: orchestrator
+    fast: async_orch2
+    deployment: base
+    params: {}
+  SIM:
+    host: 127.0.0.1
+    port: 8102
+    group: action
+    fast: ws_simulator
+    deployment: test
+    # One name, two stacks: servers/wssim/bokeh/ and servers/wssim/reflex/
+    # both hold wssim_live_vis.
+    live_vis: wssim_live_vis
+    params: {}
+  LIVE:
+    host: 127.0.0.1
+    port: 5102
+    group: visualizer
+    bokeh: live_visualizer
+    deployment: base
+    params:
+      doc_name: Websocket Live Visualizer
+  UI:
+    host: 127.0.0.1
+    port: 5110
+    group: visualizer
+    reflex: helao_ui
+    params:
+      pages:
+        - live
