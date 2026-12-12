@@ -68,26 +68,32 @@ from helao.helpers.yml_tools import yml_finisher
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
 
-def _is_local_host(host: str) -> bool:
-    """True when ``host`` is a loopback address or names this machine."""
+def _resolve(name: str) -> set[str]:
+    """Addresses ``name`` resolves to (blocking); empty when it does not."""
     try:
-        if ipaddress.ip_address(host).is_loopback:
-            return True
-    except ValueError:
-        if host == "localhost":
-            return True
+        return {str(info[4][0]).casefold() for info in socket.getaddrinfo(name, None)}
+    except OSError:
+        return set()
+
+
+def _local_identity() -> set[str]:
+    """This machine's casefolded names and their addresses (blocking)."""
     names: set[str] = set()
     try:
-        names = {socket.gethostname(), socket.getfqdn()}
+        names = {socket.gethostname().casefold(), socket.getfqdn().casefold()}
     except OSError:
         pass
     local = set(names)
     for name in names:
-        try:
-            local.update(info[4][0] for info in socket.getaddrinfo(name, None))
-        except OSError:
-            pass
-    return host in local
+        local |= _resolve(name)
+    return local
+
+
+def _is_loopback(addr: str) -> bool:
+    try:
+        return ipaddress.ip_address(addr.split("%")[0]).is_loopback
+    except ValueError:
+        return addr == "localhost"
 
 
 def _is_terminal(action_status: Optional[list[Any]]) -> bool:
@@ -208,6 +214,9 @@ class MicroOrch:
         # every server an attach was tried on: a call that timed out here may
         # still have registered us there, so stop() detaches all of these
         self._attach_tried: set = set()
+        #: This machine's names and addresses, resolved once (in a thread).
+        self._local_identity: Optional[set[str]] = None
+        self._local_hosts: dict[str, bool] = {}
         # Single condition variable: anyone waiting on a start condition
         # gets a notify_all() whenever an action terminates.
         self._cond = asyncio.Condition()
@@ -375,6 +384,36 @@ class MicroOrch:
         self._clients[server_name] = client
         return client
 
+    async def _is_local_host(self, host: str) -> bool:
+        """True when ``host`` is loopback or names/resolves to this machine.
+
+        Lookups run in a thread. Casefolded; a host that does not resolve is
+        non-local.
+        """
+        key = host.casefold()
+        if key in self._local_hosts:
+            return self._local_hosts[key]
+        if self._local_identity is None:
+            self._local_identity = await asyncio.to_thread(_local_identity)
+        local = self._local_identity
+        if _is_loopback(key) or key in local:
+            result = True
+        else:
+            addrs = await asyncio.to_thread(_resolve, key)
+            result = any(_is_loopback(a) or a in local for a in addrs)
+        self._local_hosts[key] = result
+        return result
+
+    async def _tls_remote(self, server_name: str) -> bool:
+        """True when TLS is on and ``server_name`` is on another host.
+
+        A runner advertises 127.0.0.1 under TLS, so a remote server would
+        push its status to its own loopback.
+        """
+        return "tls" in self.world_cfg and not await self._is_local_host(
+            self._client_for(server_name).host
+        )
+
     async def attach_to(self, server_name: str) -> bool:
         """Subscribe to ``server_name``'s status updates.
 
@@ -396,9 +435,7 @@ class MicroOrch:
         if server_name in self._subscribed:
             return True
         client = self._client_for(server_name)
-        if "tls" in self.world_cfg and not _is_local_host(client.host):
-            # A runner advertises 127.0.0.1 under TLS, so a remote server
-            # would push its status to its own loopback and stall.
+        if await self._tls_remote(server_name):
             LOGGER.warning(
                 f"TLS: runner cannot subscribe to {server_name!r} on "
                 f"{client.host}: runners work only with same-host servers"
@@ -713,6 +750,8 @@ class MicroOrch:
                 after initialization.
             Exception: Any exception raised by the underlying RPC call is
                 re-raised after cleaning up the pending future.
+            RuntimeError: TLS is on and the server is on another host;
+                nothing is sent.
             RunnerStopped: A stop was requested before the call, during the
                 attach, or during a dispatch to a server that never answered
                 attach or pushed status (treated as down; see
@@ -728,6 +767,11 @@ class MicroOrch:
         assert action_name is not None, "action.action_name must be set"
         assert action_uuid is not None, "init_act must have assigned action_uuid"
 
+        if await self._unless_stopped(self._tls_remote(server_name)):
+            raise RuntimeError(
+                f"TLS runner: {server_name} is on another host; "
+                "runners only work with same-host servers"
+            )
         await self._unless_stopped(self.attach_to(server_name))
 
         loop = asyncio.get_running_loop()

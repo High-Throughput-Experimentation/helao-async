@@ -1,11 +1,13 @@
 """Runners under TLS: plaintext RPC on 127.0.0.1 only (TLS phase 3)."""
 
 import collections
+import socket
 
 import pytest
 import zmq
 
 from helao.core.error import ErrorCodes
+from helao.core.models.machine import MachineModel
 from helao.core.rpc import curve, derive_rpc_port
 from helao.core.runners.micro_orch import MicroOrch
 from helao.core.tests.test_rpc_curve_enroll import (
@@ -21,6 +23,7 @@ from helao.core.tests.tls_fixtures import (
 )
 from helao.core.tests.unit_test_micro_orch import _free_port
 from helao.helpers.dispatcher import aclose_all_rpc_clients
+from helao.helpers.premodels import Action
 from helao.helpers.server_api import HelaoFastAPI
 from helao.helpers.tls import uvicorn_kwargs
 from helao.hexagon.tests.test_action_middleware import _host
@@ -240,3 +243,66 @@ async def test_rpc_client_cache_shares_the_client_when_tls_off(tmp_path, monkeyp
         )
     finally:
         await aclose_all_rpc_clients()
+
+
+def _fake_dns(monkeypatch, hostname: str, fqdn: str, table: dict) -> None:
+    monkeypatch.setattr(socket, "gethostname", lambda: hostname)
+    monkeypatch.setattr(socket, "getfqdn", lambda: fqdn)
+
+    def getaddrinfo(name, port, *a, **k):
+        if name.casefold() not in table:
+            raise socket.gaierror("unknown")
+        return [(None, None, None, "", (ip, 0)) for ip in table[name.casefold()]]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+
+def _tls_orch_for(tmp_path, host: str) -> MicroOrch:
+    servers = {"SRV": {"host": host, "port": 8002, "group": "action"}}
+    return _orch(str(tmp_path), "0.0.0.0", tls=True, servers=servers)
+
+
+@pytest.mark.asyncio
+async def test_fqdn_config_host_resolving_to_this_machine_is_local(
+    tmp_path, monkeypatch
+):
+    _fake_dns(
+        monkeypatch,
+        "box",
+        "box",  # getfqdn() returned the short name
+        {"box": ["192.0.2.7"], "box.lab.example.edu": ["192.0.2.7"]},
+    )
+    orch = _tls_orch_for(tmp_path, "box.lab.example.edu")
+    assert await orch._tls_remote("SRV") is False
+
+
+@pytest.mark.asyncio
+async def test_hostname_case_is_ignored(tmp_path, monkeypatch):
+    # Nothing resolves, so only the casefolded name match can say "local".
+    _fake_dns(monkeypatch, "BOX", "BOX", {})
+    orch = _tls_orch_for(tmp_path, "Box")
+    assert await orch._tls_remote("SRV") is False
+
+
+@pytest.mark.asyncio
+async def test_other_hosts_stay_non_local(tmp_path, monkeypatch):
+    _fake_dns(monkeypatch, "box", "box", {"box": ["192.0.2.7"]})
+    assert await _tls_orch_for(tmp_path, "10.1.2.3")._tls_remote("SRV") is True
+    # an unresolvable name is non-local too
+    assert await _tls_orch_for(tmp_path, "nope.example")._tls_remote("SRV") is True
+
+
+@pytest.mark.asyncio
+async def test_dispatch_to_a_remote_server_raises_in_tls_mode(tmp_path, monkeypatch):
+    tls_env(monkeypatch, make_pki(tmp_path))
+    orch = _tls_orch_for(tmp_path, "10.1.2.3")
+    calls: list = []
+
+    async def fake_call(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(orch._client_for("SRV"), "call", fake_call)
+    act = Action(action_name="x", action_server=MachineModel(server_name="SRV"))
+    with pytest.raises(RuntimeError, match="SRV is on another host"):
+        await orch.dispatch_action(act)
+    assert calls == []
