@@ -82,6 +82,18 @@ async def test_curve_dispatcher_replies_only_to_enrolled_keys():
     assert disp.curve_public is None
 
 
+@pytest.mark.asyncio
+async def test_curve_fails_closed_without_a_zap_handler():
+    disp, port = await _curve_dispatcher()
+    try:
+        assert curve._AUTH is not None
+        curve._AUTH.stop()  # no handler bound to inproc://zeromq.zap.01
+        public, secret = zmq.curve_keypair()
+        assert await _ask(port, disp.curve_public, public, secret) is None
+    finally:
+        await disp.close()
+
+
 def test_authenticator_restarts_on_a_new_event_loop():
     async def once():
         disp, port = await _curve_dispatcher()

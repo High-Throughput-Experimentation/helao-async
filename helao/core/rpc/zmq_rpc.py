@@ -362,6 +362,10 @@ class RPCDispatcher:
             public, secret = zmq.curve_keypair()
             self._socket.curve_server = True
             self._socket.curve_secretkey = secret
+            # Fail closed: with a domain set and enforced, libzmq rejects every
+            # client while no ZAP handler is bound (else it admits all).
+            self._socket.zap_domain = rpc_curve.ZAP_DOMAIN.encode()
+            self._socket.zap_enforce_domain = True
         endpoint = f"tcp://{host}:{port}"
         try:
             self._socket.bind(endpoint)

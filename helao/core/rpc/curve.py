@@ -89,6 +89,9 @@ class AllowSet:
 #: Every CURVE dispatcher in the process shares this (ZAP is per context).
 ALLOWED = AllowSet()
 
+#: ZAP domain set on every CURVE server socket (see ``RPCDispatcher.serve``).
+ZAP_DOMAIN = "helao"
+
 _AUTH: Optional[AsyncioAuthenticator] = None
 _AUTH_LOOP: Optional[asyncio.AbstractEventLoop] = None
 
@@ -113,7 +116,7 @@ def start_authenticator(ctx: zmq.Context) -> None:
             if old.zap_socket is not None:
                 old.zap_socket.close()
     auth = AsyncioAuthenticator(ctx)
-    auth.configure_curve_callback("*", credentials_provider=ALLOWED)
+    auth.configure_curve_callback(ZAP_DOMAIN, credentials_provider=ALLOWED)
     auth.start()
     _AUTH, _AUTH_LOOP = auth, loop
     _log().debug("RPC ZAP authenticator started")
