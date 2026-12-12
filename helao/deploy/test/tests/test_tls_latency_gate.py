@@ -1,5 +1,10 @@
 """The latency gate's verdict: budgets from spec 2026-12-11 section 6."""
 
+import os
+import signal
+
+import pytest
+
 from helao.deploy.test.tests.tls_latency_gate import (
     P50_BUDGET_MS,
     P99_BUDGET_MS,
@@ -50,3 +55,68 @@ def test_fallback_in_either_mode_fails():
         lines, ok = verdict(_run(1.0, fallbacks=off_fb), _run(1.0, fallbacks=on_fb))
         assert not ok, (off_fb, on_fb)
         assert any("fell back to HTTP" in line for line in lines), lines
+
+
+def test_measure_reports_dispatcher_fallbacks(monkeypatch):
+    """``_measure`` must carry HTTP_FALLBACKS into the result the verdict reads."""
+    import asyncio
+
+    from helao.core.error import ErrorCodes
+    from helao.deploy.test.tests.tls_latency_gate import _measure
+    from helao.helpers import dispatcher
+
+    async def fake(*args, **kwargs):
+        dispatcher.HTTP_FALLBACKS["async_private"] += 1
+        return None, ErrorCodes.none
+
+    monkeypatch.setattr(dispatcher, "async_private_dispatcher", fake)
+    monkeypatch.setattr(dispatcher, "HTTP_FALLBACKS", dispatcher.HTTP_FALLBACKS.copy())
+    result = asyncio.run(_measure("127.0.0.1", 1, n=2))
+    assert len(result["samples_ms"]) == 2
+    assert result["fallbacks"] > 0
+
+
+_TERM_DRIVER = """
+import sys, time
+from pathlib import Path
+from helao.deploy.test.tests import tls_group, tls_latency_gate
+
+marker = Path(sys.argv[1])
+tls_group.make_station_pki = lambda *a, **k: {}
+tls_group.launch_group = lambda *a, **k: object()
+def wait_ready(*a, **k):
+    (marker / "ready").write_text("x", encoding="utf-8")
+    time.sleep(60)
+tls_group.wait_ready = wait_ready
+tls_group.stop_group = lambda proc: (marker / "stopped").write_text("x", encoding="utf-8")
+sys.exit(tls_latency_gate.main())
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGTERM") or os.name == "nt", reason="posix")
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP"])
+def test_signal_stops_the_group(tmp_path, sig):
+    """SIGTERM/SIGHUP while the group is up must still run stop_group."""
+    import subprocess
+    import sys
+    import time
+
+    from helao.deploy.test.tests.tls_group import REPO
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _TERM_DRIVER, str(tmp_path)],
+        cwd=REPO,
+        env=dict(os.environ, PYTHONPATH=str(REPO)),
+        stdin=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not (tmp_path / "ready").exists():
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+        proc.send_signal(getattr(signal, sig))
+        proc.wait(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert (tmp_path / "stopped").exists()

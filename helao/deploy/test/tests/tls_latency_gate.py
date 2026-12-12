@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import statistics
 import subprocess
 import sys
@@ -128,12 +129,18 @@ def _run_mode(work: Path, pki: dict | None) -> dict:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=600,
         )
     finally:
         tls_group.stop_group(proc)
     if child.returncode != 0:
         raise RuntimeError(f"TLS {mode} measurement failed:\n{child.stderr[-3000:]}")
     return json.loads(child.stdout.strip().splitlines()[-1])
+
+
+def _raise_exit(signum: int, _frame) -> None:
+    """Turn SIGTERM/SIGHUP into SystemExit so ``_run_mode``'s ``finally`` stops the group."""
+    sys.exit(128 + signum)
 
 
 def main() -> int:
@@ -144,6 +151,9 @@ def main() -> int:
 
     from helao.deploy.test.tests import tls_group
 
+    for name in ("SIGTERM", "SIGHUP"):  # Windows has no SIGHUP
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _raise_exit)
     work = Path(tempfile.mkdtemp(prefix="helao-tls-gate-"))
     pki = tls_group.make_station_pki(work / "pki", ["127.0.0.1"])
     off = _run_mode(work, None)
