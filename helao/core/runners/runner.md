@@ -44,5 +44,6 @@ Stop semantics:
 
 TLS mode (a `tls` block in the config):
 - With TLS on, a runner works only with action servers on the same host as the runner: it advertises 127.0.0.1, so `attach_to` refuses (returns False, logs a warning) a server on another host.
+- Under TLS, MicroOrch feeds only Reflex servers on its own host (127.0.0.1:port+1), and logs a warning for each `reflex:` server it drops on another host.
 - A runner binds its RPC on 127.0.0.1 only, plaintext, and advertises 127.0.0.1. Runners have no HTTPS server to enroll CURVE keys through. Config servers push status to it over loopback plaintext; the runner's own calls to config servers use CURVE.
 - The runner enrolls with each config server on `attach_to`. A failed enrollment is cached for `ENROLL_RETRY_S` (60 s), which blocks dispatch to that server for that long.

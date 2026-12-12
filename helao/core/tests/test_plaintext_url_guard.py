@@ -58,7 +58,7 @@ ALLOWED: Final[dict[tuple[str, str], tuple[int, str]]] = {
         "f'http://{backend_host(host, tls)}:{backend_port(port)}'",
     ): (
         1,
-        "loopback backend; spec leaves loopback unencrypted (runner feed and hot-reload busy probe)",
+        "local_backend_url: plain http in both modes: loopback under TLS (spec leaves loopback unencrypted), configured host with TLS off; used by the runner feed and the hot-reload busy probe",
     ),
     ("helao/helpers/reflex_urls.py", "f'http://{host}:{backend_port(port)}'"): (
         1,
@@ -74,11 +74,11 @@ ALLOWED: Final[dict[tuple[str, str], tuple[int, str]]] = {
     ),
     ("reflex_launcher.py", "http://"): (
         1,
-        "relay to the loopback-only Reflex backend",
+        "relay to the Reflex backend (loopback-only under TLS)",
     ),
     ("reflex_launcher.py", "ws://"): (
         1,
-        "relay to the loopback-only Reflex backend",
+        "relay to the Reflex backend (loopback-only under TLS)",
     ),
     ("pixi_compose.py", "http://"): (1, "parses requirement URLs; opens no connection"),
     ("run_browser_parity.py", "http://127.0.0.1:5010"): (

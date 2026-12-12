@@ -450,3 +450,22 @@ async def test_websocket_closes_the_backend_when_accept_fails(monkeypatch):
     with pytest.raises(RuntimeError):
         await relay._websocket(Browser())
     assert closed == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tls", [False, True])
+async def test_relay_passes_a_lifespan_scope_to_the_wrapped_app(tls):
+    seen = []
+
+    async def app(scope, receive, send):
+        seen.append(scope["type"])
+
+    relay = rl.BackendRelay(app, "http://127.0.0.1:1", rl.relay_routes(tls))
+    await relay({"type": "lifespan"}, None, None)
+    assert seen == ["lifespan"]
+
+
+def test_tls_off_relays_head_on_the_chart_buffer(tls_off):
+    routes = rl.relay_routes(False)
+    assert rl.relayed(routes, f"{BUFFER_ROUTE_PREFIX}/p1", "HEAD")
+    assert not rl.relayed(routes, "/runners_busy", "HEAD")

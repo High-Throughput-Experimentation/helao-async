@@ -494,7 +494,7 @@ def relay_routes(tls: bool) -> list:
 
     from helao.ui.reflex.xy_component import BUFFER_ROUTE_PREFIX
 
-    helao_routes = [(f"{BUFFER_ROUTE_PREFIX}/{{panel_id}}", {"GET"})]
+    helao_routes = [(f"{BUFFER_ROUTE_PREFIX}/{{panel_id}}", {"GET", "HEAD"})]
     if tls:
         helao_routes += [
             ("/runners/{key}/frame", {"POST"}),
@@ -563,6 +563,8 @@ class BackendRelay:
 
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
+        if kind not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
         path = scope["path"]
         # Match and forward the same, validated path (see unsafe_path). Only a
         # relayed route is refused; anything else goes to StaticFiles, which

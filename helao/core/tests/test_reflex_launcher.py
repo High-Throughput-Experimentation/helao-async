@@ -693,17 +693,11 @@ def test_backend_binds_loopback_only_in_tls_mode():
     assert rl.backend_args(5010, tls=True) == off + ["--backend-host", "127.0.0.1"]
 
 
-def test_launcher_main_wires_tls_through_the_helpers():
-    """The __main__ block cannot run in a unit test; pin its TLS wiring."""
+def test_launcher_preflights_the_backend_bind_host():
+    """The port preflight probes the TLS-aware bind host (the runpy tests stub the probe)."""
     import inspect
 
-    src = inspect.getsource(rl)
-    assert "tls = tls_enabled()" in src
-    assert "tls_host_problem(servHost)" in src
-    assert "api_url_for(servHost, servPort, tls)" in src
-    assert "backend_args(servPort, tls)" in src
-    assert "build_env(confArg, server_key, servHost, servPort, root, tls)" in src
-    assert "backend_bind = backend_host(servHost, tls)" in src
+    assert "backend_bind = backend_host(servHost, tls)" in inspect.getsource(rl)
 
 
 def _run_main(monkeypatch, tmp_path, config, host="station5.lab", port=5010):
