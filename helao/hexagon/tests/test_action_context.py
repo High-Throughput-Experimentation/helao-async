@@ -68,6 +68,39 @@ def test_a_missing_envelope_yields_a_blank_action_without_raising() -> None:
     assert isinstance(got, Action)
 
 
+class _Recorder:
+    def __init__(self) -> None:
+        self.errors: list[str] = []
+
+    def error(self, msg: str) -> None:
+        self.errors.append(msg)
+
+    def debug(self, msg: str) -> None:
+        pass
+
+
+def test_an_empty_http_envelope_is_not_an_error(monkeypatch) -> None:
+    """A direct POST with no envelope reaches here as FastAPI's ``Body({})``
+    default, ``action={}``: a manual call, not a malformed envelope."""
+    from helao.hexagon.app import action_context
+
+    rec = _Recorder()
+    monkeypatch.setattr(action_context, "LOGGER", rec)
+    got = build_action({"action": {}, "duration": 1}, {}, None)
+    assert isinstance(got, Action)
+    assert got.action_params == {"duration": 1}
+    assert rec.errors == []
+
+
+def test_a_malformed_envelope_is_still_an_error(monkeypatch) -> None:
+    from helao.hexagon.app import action_context
+
+    rec = _Recorder()
+    monkeypatch.setattr(action_context, "LOGGER", rec)
+    build_action({"action": {"action_name": "x"}}, {}, None)
+    assert len(rec.errors) == 1
+
+
 def test_code_identity_is_taken_from_the_endpoint_function() -> None:
     """These three fields are stripped by the golden normalizer.
 

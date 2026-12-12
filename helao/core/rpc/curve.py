@@ -240,6 +240,20 @@ def ensure_enrolled_sync(host: str, port: int) -> bytes:
         raise _failed(host, port, exc) from exc
 
 
+def enroll_self(host: str, port: int, server_pub: bytes) -> None:
+    """Enroll this process with its own CURVE dispatcher at ``host:port``.
+
+    A server that dispatches to itself (an orchestrator's own actions) would
+    otherwise enroll over its own HTTPS port, which is not serving yet when
+    the first self-call comes at startup: that failed, logged a warning and
+    sent the next minute of self-calls over HTTPS.
+    """
+    ALLOWED.add(client_keypair()[0])
+    _SERVER_KEYS[(host, port)] = server_pub
+    _ENROLL_LOGGED.discard((host, port))
+    _ENROLL_BACKOFF.pop((host, port), None)
+
+
 def forget_server_key(host: str, port: int) -> None:
     """Drop the cached server key so the next connect enrolls again."""
     _SERVER_KEYS.pop((host, port), None)

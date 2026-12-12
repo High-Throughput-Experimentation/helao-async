@@ -201,6 +201,10 @@ async def test_attach_to_a_tls_server_enrolls_once(tmp_path, monkeypatch):
         return True
 
     server, task = await serve_uvicorn(app, port, **uvicorn_kwargs())
+    # The runner is another process: undo the server's startup enrollment of
+    # this one (fresh, unadmitted client keypair; no cached server key).
+    curve._CLIENT_KEYS = zmq.curve_keypair()
+    curve.forget_server_key("127.0.0.1", derive_rpc_port(port))
     orch = _orch(str(tmp_path / "root"), "0.0.0.0", tls=True, servers=cfg["servers"])
     try:
         assert await orch.attach_to("SRV") is True

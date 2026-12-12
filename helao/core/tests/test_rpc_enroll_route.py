@@ -43,8 +43,16 @@ class _Served:
         await stop_uvicorn(self.server, self.task)
 
 
-async def _serve_tls(app, port: int) -> _Served:
-    return _Served(*await serve_uvicorn(app, port, **uvicorn_kwargs()))
+async def _serve_tls(app, port: int, *, as_remote: bool = True) -> _Served:
+    """Serve ``app`` over TLS. ``as_remote`` undoes the server's startup
+    enrollment of its own process (a fresh client keypair, not yet admitted,
+    and no cached server key), so this process's clients enroll over HTTPS
+    the way a client in another process does."""
+    served = _Served(*await serve_uvicorn(app, port, **uvicorn_kwargs()))
+    if as_remote:
+        curve._CLIENT_KEYS = zmq.curve_keypair()
+        curve.forget_server_key(app.server_cfg["host"], derive_rpc_port(port))
+    return served
 
 
 @pytest.fixture(autouse=True)
@@ -253,6 +261,30 @@ def test_enroll_route_is_not_an_endpoint_url(tmp_path, monkeypatch):
     urls = EndpointManager(SimpleNamespace(routes=app.routes)).get_endpoint_urls()
     paths = {u["path"] for u in urls}
     assert "/ping" in paths and curve.ENROLL_PATH not in paths
+
+
+@pytest.mark.asyncio
+async def test_a_server_calls_itself_over_curve_without_enrolling(
+    tmp_path, monkeypatch
+):
+    """A server dispatching to itself (an orchestrator's own actions) is
+    enrolled with its own dispatcher at startup, so it never enrolls over its
+    own HTTPS port, which is not serving yet when the first self-call comes."""
+    tls_env(monkeypatch, make_pki(tmp_path))
+    port = _free_http_port()
+    app, hits = _app(tmp_path, port)
+    served = await _serve_tls(app, port, as_remote=False)
+    try:
+        before = sum(dispatcher.HTTP_FALLBACKS.values())
+        result = await async_private_dispatcher(
+            "SRV", HOST, port, "ping", params_dict={"x": 6}
+        )
+        assert result == ({"pong": 6}, ErrorCodes.none)
+        assert hits[curve.ENROLL_PATH] == 0 and hits["/ping"] == 0
+        assert sum(dispatcher.HTTP_FALLBACKS.values()) == before
+    finally:
+        await served.stop()
+        await aclose_all_rpc_clients()
 
 
 @pytest.mark.asyncio

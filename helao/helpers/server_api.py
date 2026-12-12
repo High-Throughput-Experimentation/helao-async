@@ -7,7 +7,7 @@ from fastapi import Body, FastAPI, HTTPException
 
 from helao.core.models.machine import MachineModel
 from helao.core.rpc import RPCDispatcher, derive_rpc_port
-from helao.core.rpc.curve import ALLOWED, ENROLL_PATH, z85_key
+from helao.core.rpc.curve import ALLOWED, ENROLL_PATH, enroll_self, z85_key
 from helao.helpers import config_loader
 from helao.helpers import helao_logging as logging
 from helao.helpers.tls import tls_enabled
@@ -163,6 +163,9 @@ class HelaoFastAPI(FastAPI):
                 await self.rpc_dispatcher.serve(
                     host="0.0.0.0", port=rpc_port, curve=curve
                 )
+            if curve and self.rpc_dispatcher.curve_public is not None:
+                # Self-calls address the configured host, whichever bind won.
+                enroll_self(rpc_host, rpc_port, self.rpc_dispatcher.curve_public)
 
         @self.on_event("shutdown")
         async def _rpc_shutdown():

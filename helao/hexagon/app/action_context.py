@@ -227,7 +227,9 @@ def build_action(
                 )
 
     if action is None:
-        if "action" in kwargs:
+        # An HTTP call with no envelope (a manual POST) arrives as FastAPI's
+        # Body({}) default, so {} is "no envelope", not a malformed one.
+        if kwargs.get("action") not in (None, {}):
             # An 'action' value was supplied but did not rehydrate into an
             # Action -- a malformed envelope, worth flagging loudly.
             LOGGER.error(
@@ -235,9 +237,9 @@ def build_action(
                 "BaseModel, using blank Action."
             )
         else:
-            # No envelope at all. Expected for a tags=["action"] *query*
-            # endpoint (e.g. PAL 'list_new_samples') invoked over the ZMQ-RPC
-            # fast path, which does not synthesize FastAPI's Body({}) default.
+            # No envelope at all: a manual HTTP call, or a tags=["action"]
+            # *query* endpoint (e.g. PAL 'list_new_samples') invoked over the
+            # ZMQ-RPC fast path, which does not synthesize the Body({}) default.
             # Such endpoints do not use the action machinery, so a blank Action
             # is the correct benign fallback -- debug, not error.
             LOGGER.debug(
@@ -250,8 +252,8 @@ def build_action(
     # Loose kwargs fold in, but never overwrite: the orchestrator's dispatcher
     # already resolved these, and its value is the authoritative one.
     for name, val in kwargs.items():
-        if isinstance(val, Action):
-            continue
+        if isinstance(val, Action) or (name == "action" and val in (None, {})):
+            continue  # the envelope itself, or no envelope (Body({}) default)
         if name not in action.action_params:
             action.action_params[name] = val
 
