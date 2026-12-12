@@ -22,6 +22,7 @@ reuses ``sweep_plaintext_urls``.
 
 import ast
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Final
@@ -39,37 +40,53 @@ EXEMPT_PATHS: Final[dict[str, str]] = {
     "helao/helpers/log_collector.py": "JSONL log collector, bound to 127.0.0.1 (spec section 2: no change)",
 }
 
-# path -> (number of findings, reason). A count, not line numbers: lines move
-# with every edit, while a new site in an allowed file still changes the count.
-ALLOWED: Final[dict[str, tuple[int, str]]] = {
-    "helao/core/rpc/curve.py": (
+# (path, snippet) -> (number of findings, reason). The snippet is the sweeper's
+# ``ast.unparse(...)[:80]`` (the literal itself for a plain string), so swapping
+# one URL for another inside an allowed file is a new finding, not a silent pass.
+# A count, not line numbers: lines move with every edit.
+ALLOWED: Final[dict[tuple[str, str], tuple[int, str]]] = {
+    ("helao/core/rpc/curve.py", "f'tcp://{host}:{port}'"): (
         1,
         "rpc_connect: the one ZMQ RPC client connect; CURVE when TLS is on, except runner targets (loopback=True), which are plaintext to 127.0.0.1",
     ),
-    "helao/core/rpc/zmq_rpc.py": (1, "ROUTER bind; CURVE in TLS mode"),
-    "helao/core/runners/micro_orch.py": (
+    ("helao/core/rpc/zmq_rpc.py", "f'tcp://{host}:{port}'"): (
+        1,
+        "ROUTER bind; CURVE in TLS mode",
+    ),
+    (
+        "helao/core/runners/micro_orch.py",
+        "f'http://{c['host']}:{int(c['port']) + 1}'",
+    ): (
         1,
         "runner feed's Reflex backend URL (removed in phase 4)",
     ),
-    "helao/ui/reflex/_app/rxconfig.py": (
+    ("helao/ui/reflex/_app/rxconfig.py", "http://127.0.0.1:5011"): (
         1,
         "Reflex api_url default; removed in phase 4",
     ),
-    "reflex_launcher.py": (
-        2,
+    ("reflex_launcher.py", "http://"): (
+        1,
         "Reflex deploy URL and backend relay target; removed in phase 4",
     ),
-    "reflex_bundle.py": (
+    ("reflex_launcher.py", "ws://"): (
+        1,
+        "Reflex deploy URL and backend relay target; removed in phase 4",
+    ),
+    ("reflex_bundle.py", "f'http://{host}:{port}'"): (
         1,
         "Reflex backend URL stamped into the bundle; removed in phase 4",
     ),
-    "launch.py": (
+    ("launch.py", "f'http://{host}:{int(port) + 1}/runners_busy'"): (
         1,
         "/runners_busy on the Reflex backend (port + 1); removed in phase 4",
     ),
-    "pixi_compose.py": (1, "parses requirement URLs; opens no connection"),
-    "run_browser_parity.py": (
-        3,
+    ("pixi_compose.py", "http://"): (1, "parses requirement URLs; opens no connection"),
+    ("run_browser_parity.py", "http://127.0.0.1:5010"): (
+        2,
+        "browser parity harness against loopback golden configs that run TLS off",
+    ),
+    ("run_browser_parity.py", "http://127.0.0.1:5110"): (
+        1,
         "browser parity harness against loopback golden configs that run TLS off",
     ),
 }
@@ -141,32 +158,42 @@ def sweep_plaintext_urls(paths) -> list[tuple[str, int, str]]:
     return sorted(findings)
 
 
+def unlisted(findings, allowed=None):
+    """Per-(path, snippet) ``(found, allowed)`` for every site that disagrees."""
+    allowed = ALLOWED if allowed is None else allowed
+    counts = Counter((rel, text) for rel, _, text in findings)
+    expected = {k: n for k, (n, _) in allowed.items() if (REPO_ROOT / k[0]).is_file()}
+    return {
+        k: (counts.get(k, 0), expected.get(k, 0))
+        for k in sorted(set(counts) | set(expected))
+        if counts.get(k, 0) != expected.get(k, 0)
+    }
+
+
 def test_no_unlisted_plaintext_url():
     findings = sweep_plaintext_urls(sweep_targets())
-    counts = Counter(rel for rel, _, _ in findings)
-    expected = {p: n for p, (n, _) in ALLOWED.items() if (REPO_ROOT / p).is_file()}
-    off = {
-        p for p in set(counts) | set(expected) if counts.get(p, 0) != expected.get(p, 0)
-    }
-    rendered = "\n".join(f"  {r}:{line}  {t}" for r, line, t in findings if r in off)
+    off = unlisted(findings)
+    rendered = "\n".join(
+        f"  {r}:{line}  {t}" for r, line, t in findings if (r, t) in off
+    )
     assert not off, (
         "Plaintext URL built outside helao.helpers.tls. Build it with "
         "http_url/ws_url (and pass client_context()/requests_kwargs()), or add "
-        "the file to ALLOWED with a reason. Found vs allowed per file: "
-        f"{ {p: (counts.get(p, 0), expected.get(p, 0)) for p in sorted(off)} }\n{rendered}"
+        "the (file, snippet) to ALLOWED with a reason. Found vs allowed: "
+        f"{off}\n{rendered}"
     )
 
 
 def test_every_allowed_entry_has_a_reason_and_exists():
-    for path, (count, reason) in ALLOWED.items():
-        assert count > 0 and reason.strip(), path
+    for (path, snippet), (count, reason) in ALLOWED.items():
+        assert count > 0 and reason.strip() and snippet, (path, snippet)
         assert (REPO_ROOT / path).is_file(), f"stale ALLOWED entry: {path}"
     for path, reason in EXEMPT_PATHS.items():
         assert reason.strip(), path
 
 
 def test_lists_name_no_deployment_outside_the_swept_ones():
-    for path in [*ALLOWED, *EXEMPT_PATHS]:
+    for path in [*(p for p, _ in ALLOWED), *EXEMPT_PATHS]:
         parts = Path(path).parts
         if parts[:2] == ("helao", "deploy"):
             assert parts[2] in SWEPT_DEPLOYMENTS, path
@@ -208,3 +235,17 @@ def test_tls_exemption_is_by_exact_path(tmp_path):
     other = tmp_path / "tls.py"
     other.write_text('u = f"http://{1}"\n', encoding="utf-8")
     assert len(sweep_plaintext_urls([other])) == 1
+
+
+def test_swapping_a_literal_in_an_allowed_file_fails(tmp_path, monkeypatch):
+    """An allowed (file, snippet) must not shield a different URL in that file."""
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    src = tmp_path / "svc.py"
+    src.write_text('u = "http://127.0.0.1:1"\n', encoding="utf-8")
+    allowed = {("svc.py", "http://127.0.0.1:1"): (1, "loopback")}
+    assert not unlisted(sweep_plaintext_urls([src]), allowed)
+    src.write_text('u = "http://evil.example:2"\n', encoding="utf-8")
+    assert unlisted(sweep_plaintext_urls([src]), allowed) == {
+        ("svc.py", "http://127.0.0.1:1"): (0, 1),
+        ("svc.py", "http://evil.example:2"): (1, 0),
+    }
