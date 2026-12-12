@@ -46,6 +46,10 @@ ALLOWED: Final[dict[str, tuple[int, str]]] = {
         2,
         "tcp:// ZMQ RPC endpoints (_get_rpc_client, _get_sync_rpc_client); removed in phase 3",
     ),
+    "helao/core/rpc/curve.py": (
+        1,
+        "rpc_connect: the one ZMQ RPC client connect; CURVE-encrypted when TLS is on",
+    ),
     "helao/core/rpc/zmq_rpc.py": (1, "tcp:// ZMQ ROUTER bind; removed in phase 3"),
     "helao/ui/reflex/runner_registry.py": (
         1,
