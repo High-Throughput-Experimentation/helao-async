@@ -54,31 +54,31 @@ ALLOWED: Final[dict[tuple[str, str], tuple[int, str]]] = {
         "ROUTER bind; CURVE in TLS mode",
     ),
     (
-        "helao/core/runners/micro_orch.py",
-        "f'http://{c['host']}:{int(c['port']) + 1}'",
+        "helao/helpers/reflex_urls.py",
+        "f'http://{backend_host(host, tls)}:{backend_port(port)}'",
     ): (
         1,
-        "runner feed's Reflex backend URL (removed in phase 4)",
+        "loopback backend; spec leaves loopback unencrypted (runner feed and hot-reload busy probe)",
+    ),
+    ("helao/helpers/reflex_urls.py", "f'http://{host}:{backend_port(port)}'"): (
+        1,
+        "TLS-off backend URL baked into the bundle",
+    ),
+    ("helao/helpers/reflex_urls.py", "f'http://{host}:{int(port)}'"): (
+        1,
+        "TLS-off frontend origin for Reflex's websocket origin check",
     ),
     ("helao/ui/reflex/_app/rxconfig.py", "http://127.0.0.1:5011"): (
         1,
-        "Reflex api_url default; removed in phase 4",
+        "fallback when HELAO_REFLEX_API_URL is unset; launcher and build always set it",
     ),
     ("reflex_launcher.py", "http://"): (
         1,
-        "Reflex deploy URL and backend relay target; removed in phase 4",
+        "relay to the loopback-only Reflex backend",
     ),
     ("reflex_launcher.py", "ws://"): (
         1,
-        "Reflex deploy URL and backend relay target; removed in phase 4",
-    ),
-    ("reflex_bundle.py", "f'http://{host}:{port}'"): (
-        1,
-        "Reflex backend URL stamped into the bundle; removed in phase 4",
-    ),
-    ("launch.py", "f'http://{host}:{int(port) + 1}/runners_busy'"): (
-        1,
-        "/runners_busy on the Reflex backend (port + 1); removed in phase 4",
+        "relay to the loopback-only Reflex backend",
     ),
     ("pixi_compose.py", "http://"): (1, "parses requirement URLs; opens no connection"),
     ("run_browser_parity.py", "http://127.0.0.1:5010"): (
