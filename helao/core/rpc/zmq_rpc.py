@@ -10,6 +10,9 @@ The wire format is msgspec.msgpack with fixed ``RPCRequest`` / ``RPCResponse``
 envelopes. Dict args are coerced to the handler's declared pydantic model
 type via :func:`_coerce_args` so FastAPI-style signatures
 (``model: SomeModel = Body(...)``) work unchanged.
+
+With TLS on, host servers serve CURVE and clients enroll over mTLS before
+they connect; see :mod:`helao.core.rpc.curve`.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ import zmq
 import zmq.asyncio
 from pydantic import BaseModel
 
+from helao.core.rpc import curve as rpc_curve
 from helao.helpers import helao_logging as logging
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
@@ -302,6 +306,9 @@ class RPCDispatcher:
         self._socket: Optional[zmq.asyncio.Socket] = None
         self._task: Optional[asyncio.Task] = None
         self._endpoint: Optional[str] = None
+        #: Z85 public key of this dispatcher's CURVE keypair while it serves
+        #: with ``curve=True``; ``None`` otherwise. ``/_rpc_enroll`` returns it.
+        self.curve_public: Optional[bytes] = None
         #: Optional ``async admit(method, args, dispatch_id) -> result | None`` run before a
         #: registered handler. A non-None result is replied as the call's
         #: result and the handler is skipped; None lets it run. The host sets
@@ -332,14 +339,29 @@ class RPCDispatcher:
         """Read-only view of the registered method table."""
         return self._methods
 
-    async def serve(self, host: str, port: int) -> None:
-        """Bind ``tcp://host:port`` and start the receive loop (idempotent)."""
+    async def serve(self, host: str, port: int, *, curve: bool = False) -> None:
+        """Bind ``tcp://host:port`` and start the receive loop (idempotent).
+
+        Args:
+            host: Interface to bind.
+            port: RPC port.
+            curve: Serve CURVE with a fresh in-memory keypair, admitting only
+                client keys enrolled over mTLS (TLS mode; see
+                :mod:`helao.core.rpc.curve`).
+        """
         if self._task is not None:
             return  # idempotent
         ctx = zmq.asyncio.Context.instance()
         self._socket = ctx.socket(zmq.ROUTER)
         # Allow reusing the address quickly across restarts.
         self._socket.setsockopt(zmq.LINGER, 0)
+        public: Optional[bytes] = None
+        if curve:
+            # ZAP must be listening before the first handshake.
+            rpc_curve.start_authenticator(ctx)
+            public, secret = zmq.curve_keypair()
+            self._socket.curve_server = True
+            self._socket.curve_secretkey = secret
         endpoint = f"tcp://{host}:{port}"
         try:
             self._socket.bind(endpoint)
@@ -350,10 +372,14 @@ class RPCDispatcher:
             self._socket = None
             raise
         self._endpoint = endpoint
+        self.curve_public = public
         self._task = asyncio.create_task(
             self._recv_loop(), name=f"rpc-{self.server_key}"
         )
-        LOGGER.info(f"RPC dispatcher for {self.server_key!r} listening on {endpoint}")
+        LOGGER.info(
+            f"RPC dispatcher for {self.server_key!r} listening on {endpoint}"
+            + (" (CURVE)" if curve else "")
+        )
 
     async def close(self) -> None:
         """Cancel the receive loop and close the ROUTER socket."""
@@ -367,6 +393,7 @@ class RPCDispatcher:
         if self._socket is not None:
             self._socket.close(linger=0)
             self._socket = None
+        self.curve_public = None
 
     async def _recv_loop(self) -> None:
         """Receive multipart frames and spawn a ``_handle`` task per request."""
