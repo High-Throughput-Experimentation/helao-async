@@ -248,22 +248,31 @@ def check_launch(cfg: dict) -> list[str]:
     """
     if "tls" not in cfg:
         return []
+    from helao.helpers.reflex_urls import tls_host_problem  # lazy, stdlib-only
+
+    # First, and needing no cert, so no early return below can hide a host problem.
+    errors: list[str] = []
+    for key_, srv in (cfg.get("servers") or {}).items():
+        if isinstance(srv, dict) and "reflex" in srv and srv.get("host"):
+            problem = tls_host_problem(str(srv["host"]))
+            if problem:
+                errors.append(f"server {key_!r}: {problem}")
     try:
         s = _from_block(cfg["tls"], cfg.get("root"))
     except TlsConfigError as exc:
-        return [str(exc)]
+        return errors + [str(exc)]
     import zmq  # lazy: importing tls.py must stay side-effect free
 
     if not zmq.has("curve"):
-        return ["TLS needs libzmq with CURVE; this pyzmq/libzmq build has none"]
+        return errors + [
+            "TLS needs libzmq with CURVE; this pyzmq/libzmq build has none"
+        ]
     # cryptography only on this path, so a TLS-off import of tls.py stays light
     from cryptography import x509
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import serialization
 
     from helao.helpers.helao_ca import cert_ekus, cert_sans
-
-    errors: list[str] = []
 
     def load(path: pathlib.Path, what: str, parse):
         try:
@@ -325,13 +334,6 @@ def check_launch(cfg: dict) -> list[str]:
         errors.append(
             f"tls cert {s.cert} SANs {sorted(covered)} do not cover server host(s) {gap}"
         )
-    from helao.helpers.reflex_urls import tls_host_problem  # lazy, stdlib-only
-
-    for key_, srv in (cfg.get("servers") or {}).items():
-        if isinstance(srv, dict) and "reflex" in srv and srv.get("host"):
-            problem = tls_host_problem(str(srv["host"]))
-            if problem:
-                errors.append(f"server {key_!r}: {problem}")
     return errors
 
 

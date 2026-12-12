@@ -83,7 +83,8 @@ def deploy_url_for(host: str, port: int, tls: bool = False) -> str:
 
 def tls_host_problem(host: str) -> str:
     """Explain why a TLS Reflex server cannot use ``host``, or return ``""``."""
-    if host in SAME_DOMAIN_HOSTS:
+    # Browsers lowercase hostnames, so "Localhost" is the same host.
+    if host.lower() in SAME_DOMAIN_HOSTS:
         return (
             f"a TLS Reflex server cannot use host {host!r}: Reflex's browser "
             f"client drops the port of an https backend URL on that host and "

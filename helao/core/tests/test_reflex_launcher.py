@@ -651,3 +651,49 @@ def test_sigterm_still_runs_the_backend_cleanup(tmp_path):
             proc.kill()
             proc.wait()
     assert marker.is_file(), "SIGTERM ended the launcher before the backend cleanup"
+
+
+def test_build_env_with_tls_off_keeps_todays_urls():
+    env = rl.build_env("golden.yml", "UI", "station5", 5010, None, tls=False)
+    assert env["HELAO_REFLEX_API_URL"] == "http://station5:5011"
+    assert env["REFLEX_DEPLOY_URL"] == "http://station5:5010"
+    assert env == rl.build_env("golden.yml", "UI", "station5", 5010, None)
+
+
+def test_build_env_in_tls_mode_points_the_browser_at_the_frontend_origin():
+    env = rl.build_env("golden.yml", "UI", "station5", 5010, None, tls=True)
+    assert env["HELAO_REFLEX_API_URL"] == "https://station5:5010"
+    assert env["REFLEX_DEPLOY_URL"] == "https://station5:5010"
+    assert env["HELAO_REFLEX_BACKEND_PORT"] == "5011"
+
+
+def test_tls_deploy_url_is_the_browsers_origin_to_reflexs_origin_check():
+    """reflex compares the websocket Origin to deploy_url's scheme://host[:port]
+    (lowercase host, default port dropped); no path or trailing slash."""
+    from reflex import app as reflex_app
+
+    env = rl.build_env("golden.yml", "UI", "station5.lab", 5010, None, tls=True)
+    assert env["REFLEX_DEPLOY_URL"] == "https://station5.lab:5010"
+    check = reflex_app._SocketOriginCheck([env["REFLEX_DEPLOY_URL"]], False, 0)
+    assert check("https://station5.lab:5010", {})
+    assert not check("http://station5.lab:5010", {})
+    assert not check("https://station5.lab:5011", {})
+
+
+def test_backend_binds_loopback_only_in_tls_mode():
+    off = rl.backend_args(5010, tls=False)
+    assert off == ["run", "--env", "prod", "--backend-only", "--backend-port", "5011"]
+    assert rl.backend_args(5010, tls=True) == off + ["--backend-host", "127.0.0.1"]
+
+
+def test_launcher_main_wires_tls_through_the_helpers():
+    """The __main__ block cannot run in a unit test; pin its TLS wiring."""
+    import inspect
+
+    src = inspect.getsource(rl)
+    assert "tls = tls_enabled()" in src
+    assert "tls_host_problem(servHost)" in src
+    assert "api_url_for(servHost, servPort, tls)" in src
+    assert "backend_args(servPort, tls)" in src
+    assert "build_env(confArg, server_key, servHost, servPort, root, tls)" in src
+    assert "backend_bind = backend_host(servHost, tls)" in src

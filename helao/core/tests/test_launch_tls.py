@@ -143,6 +143,15 @@ def test_reflex_server_on_a_same_domain_host_is_a_launch_error(tmp_path):
     assert not any("Reflex" in e for e in tls.check_launch(cfg))
 
 
+def test_broken_cert_does_not_hide_the_reflex_host_problem(tmp_path):
+    pki = make_pki(tmp_path)
+    cfg = _cfg(pki, cert=str(pki["dir"] / "gone.pem"))
+    cfg["servers"]["ui"] = {"host": "localhost", "port": 5010, "reflex": "x"}
+    errors = tls.check_launch(cfg)
+    assert any("gone.pem" in e for e in errors)
+    assert any("'localhost'" in e and "Reflex" in e for e in errors)
+
+
 def test_banner_off_prints_nothing(capsys):
     launch.print_tls_banner({"root": "/r", "servers": {}})
     assert capsys.readouterr().out == ""

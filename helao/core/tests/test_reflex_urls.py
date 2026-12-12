@@ -77,6 +77,11 @@ def test_tls_refuses_hosts_whose_port_the_browser_drops():
     assert tls_host_problem("station5.lab") == ""
 
 
+def test_tls_host_check_ignores_case_like_the_browser():
+    for host in ("Localhost", "LOCALHOST"):
+        assert repr(host) in tls_host_problem(host)
+
+
 def test_hand_run_build_decides_tls_from_the_config_only(monkeypatch):
     """HELAO_TLS_* in the shell must not turn TLS on for a hand-run build."""
     for var in ("HELAO_TLS_CA", "HELAO_TLS_CERT", "HELAO_TLS_KEY"):

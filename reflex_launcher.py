@@ -25,6 +25,7 @@ __all__ = [
     "BUNDLE_DIRNAME",
     "BackendRelay",
     "backend_port",
+    "backend_args",
     "build_env",
     "frontend_app",
     "may_build_at_launch",
@@ -76,7 +77,13 @@ from reflex_bundle import (
     resolve_bundle,
     usable_bundle,
 )
-from helao.helpers.reflex_urls import local_backend_url
+from helao.helpers.reflex_urls import (
+    LOOPBACK,
+    backend_host,
+    deploy_url_for,
+    local_backend_url,
+    tls_host_problem,
+)
 
 #: Seconds allowed for the backend to exit on SIGTERM before escalating, and
 #: for the killed process to be reaped. These must add up to comfortably less
@@ -290,7 +297,9 @@ def terminate_tree(
     return not still_alive
 
 
-def build_env(config_path: str, server_key: str, host: str, port: int, root):
+def build_env(
+    config_path: str, server_key: str, host: str, port: int, root, tls: bool = False
+):
     """Return the child environment for the Reflex backend process.
 
     Args:
@@ -299,6 +308,8 @@ def build_env(config_path: str, server_key: str, host: str, port: int, root):
         host: Host the servers bind to.
         port: Frontend port; the backend uses ``port + 1``.
         root: HELAO output root, or ``None``.
+        tls: TLS mode: the browser reaches the backend through the frontend's
+            https origin instead of ``port + 1``.
 
     Returns:
         dict: A copy of the parent environment plus the HELAO Reflex vars.
@@ -308,13 +319,35 @@ def build_env(config_path: str, server_key: str, host: str, port: int, root):
     env["HELAO_REFLEX_CONFIG"] = str(config_path)
     env["HELAO_REFLEX_FRONTEND_PORT"] = str(port)
     env["HELAO_REFLEX_BACKEND_PORT"] = str(backend_port(port))
-    env["HELAO_REFLEX_API_URL"] = api_url_for(host, port)
+    env["HELAO_REFLEX_API_URL"] = api_url_for(host, port, tls)
     # reflex >= 0.11 prod mode rejects event websockets from any origin but
-    # the backend's own (port + 1) unless deploy_url names the frontend.
-    env["REFLEX_DEPLOY_URL"] = f"http://{host}:{port}"
+    # the backend's own (port + 1) unless deploy_url names the frontend. In TLS
+    # mode the relay forwards the browser's Origin unchanged, so this is the
+    # frontend's https origin.
+    env["REFLEX_DEPLOY_URL"] = deploy_url_for(host, port, tls)
     if root:
         env["HELAO_REFLEX_ROOT"] = str(root)
     return env
+
+
+def backend_args(port: int, tls: bool) -> list:
+    """Return the arguments after ``python -m reflex`` that start the backend.
+
+    In TLS mode the backend binds loopback (spec section 4.1); the frontend
+    relays it, so ``port + 1`` is never on the LAN. With TLS off no host is
+    passed and the backend keeps Reflex's own default bind, as before.
+    """
+    args = [
+        "run",
+        "--env",
+        "prod",
+        "--backend-only",
+        "--backend-port",
+        str(backend_port(port)),
+    ]
+    if tls:
+        args += ["--backend-host", LOOPBACK]
+    return args
 
 
 def may_build_locally() -> bool:
@@ -762,6 +795,17 @@ if __name__ == "__main__":
     servHost = server_config["host"]
     servPort = server_config["port"]
 
+    # Decided once, by the rule uvicorn_kwargs() serves the frontend with, so
+    # the baked URL, the backend bind and the frontend always agree.
+    # build_reflex_bundle.py imports helao.helpers.tls too, so both processes'
+    # stamp module maps still match.
+    from helao.helpers.tls import tls_enabled
+
+    tls = tls_enabled()
+    if tls and tls_host_problem(servHost):
+        LOGGER.error(tls_host_problem(servHost))
+        sys.exit(1)
+
     config_path = CONFIG["loaded_config_path"]
     CONFIG["deployment"] = server_config.get(
         "deployment",
@@ -788,7 +832,7 @@ if __name__ == "__main__":
     import reflex_bundle
 
     config_prefix = os.path.splitext(os.path.basename(str(config_path)))[0]
-    api_url = api_url_for(servHost, servPort)
+    api_url = api_url_for(servHost, servPort, tls)
     stamp = reflex_bundle.compute_stamp(
         helao_repo_root, api_url, config_prefix, server_key
     )
@@ -883,11 +927,12 @@ if __name__ == "__main__":
     # and the finally tears the backend down again -- leaving a browser stuck on
     # "connecting" and the real cause buried in a uvicorn traceback. A stale
     # launcher from a previous run is the usual culprit.
-    for label, probe_port in (
-        ("frontend", servPort),
-        ("backend", backend_port(servPort)),
+    backend_bind = backend_host(servHost, tls)
+    for label, probe_host, probe_port in (
+        ("frontend", servHost, servPort),
+        ("backend", backend_bind, backend_port(servPort)),
     ):
-        conflict = port_holder(servHost, probe_port)
+        conflict = port_holder(probe_host, probe_port)
         if conflict:
             LOGGER.error(
                 f"cannot start {server_key}: {label} port {conflict}. Stop that "
@@ -908,6 +953,7 @@ if __name__ == "__main__":
     #   never runs. It must be SIGTERM, not SIGKILL: SIGKILL gives the CLI no
     #   chance to stop its workers, which then survive holding `port + 1` --
     #   the exact orphan this is meant to prevent, observed in testing.
+    backend_cmd = backend_args(servPort, tls)
     backend = subprocess.Popen(
         [
             # `sys.executable -m reflex`, not bare `reflex`: launching this file
@@ -916,15 +962,10 @@ if __name__ == "__main__":
             sys.executable,
             "-m",
             "reflex",
-            "run",
-            "--env",
-            "prod",
-            "--backend-only",
-            "--backend-port",
-            str(backend_port(servPort)),
+            *backend_cmd,
         ],
         cwd=os.path.join(helao_repo_root, APP_DIR),
-        env=build_env(confArg, server_key, servHost, servPort, root),
+        env=build_env(confArg, server_key, servHost, servPort, root, tls),
         # No stdin: nothing here reads it, and it limits how much the backend can
         # disturb the console input the launcher's hotkey reader owns.
         stdin=subprocess.DEVNULL,
@@ -938,7 +979,7 @@ if __name__ == "__main__":
     # With start_new_session the child leads its own group, so pgid == pid.
     backend_pgid = backend.pid if os.name == "posix" else None
     problem = wait_for_backend(
-        backend, servHost, backend_port(servPort), BACKEND_START_TIMEOUT
+        backend, backend_bind, backend_port(servPort), BACKEND_START_TIMEOUT
     )
     if problem:
         # Serving the frontend anyway would produce a page whose only symptom is
@@ -946,8 +987,7 @@ if __name__ == "__main__":
         LOGGER.error(
             f"{problem}. The frontend will not be served. Run the same command "
             f"by hand from {APP_DIR} to see its output: "
-            f"reflex run --env prod --backend-only --backend-port "
-            f"{backend_port(servPort)}"
+            f"reflex {' '.join(backend_cmd)}"
         )
         terminate_tree(
             backend.pid, BACKEND_TERM_WAIT, BACKEND_KILL_WAIT, LOGGER, backend_pgid
@@ -956,8 +996,8 @@ if __name__ == "__main__":
         sys.exit(1)
 
     LOGGER.info(
-        f"started {server_key}: frontend {servHost}:{servPort}, "
-        f"backend {servHost}:{backend_port(servPort)}"
+        f"started {server_key}: frontend {servHost}:{servPort}"
+        f"{' (TLS)' if tls else ''}, backend {backend_bind}:{backend_port(servPort)}"
     )
 
     def _shutdown_backend():
@@ -990,7 +1030,7 @@ if __name__ == "__main__":
             LOGGER.warning(
                 f"launch.py (pid {parent_pid}) is gone; shutting {server_key} down "
                 f"so it does not hold {servHost}:{servPort} and "
-                f"{servHost}:{backend_port(servPort)}"
+                f"{backend_bind}:{backend_port(servPort)}"
             )
             _shutdown_backend()
             # os._exit, not sys.exit: this runs on a watchdog thread, where
