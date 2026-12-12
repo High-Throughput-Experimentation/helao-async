@@ -74,6 +74,7 @@ from helao.helpers.parent_death import (
     detach_marker_path,
     write_detach_marker,
 )
+from helao.helpers.reflex_urls import local_backend_url
 from helao.helpers.time_utils import get_ntp_time
 
 
@@ -2070,7 +2071,10 @@ def wait_for_server_ready(host, port, timeout=30.0, interval=0.5):
     return False
 
 
-def server_is_idle(group, server_entry):
+_NO_PROXIES = {"http": None, "https": None, "all": None}
+
+
+def server_is_idle(group, server_entry, tls=False):
     """Return True if a server is safe to restart (no active work).
 
     - action: ``/get_status`` shows no endpoint with active actions, AND the
@@ -2083,7 +2087,8 @@ def server_is_idle(group, server_entry):
       actions. Pending (not-yet-dispatched) queue items are preserved across the
       restart via the --restore path, so they do not block idleness.
     - reflex (any group): not idle only on ``{"busy": true}`` from
-      ``/runners_busy`` (backend port + 1), a timeout, or an unreadable reply;
+      ``/runners_busy`` (backend port + 1; on 127.0.0.1 when ``tls``, where the
+      backend binds loopback only), a timeout, or an unreadable reply;
       non-2xx (older process without the route) and refused connections are idle.
     - visualizer/operator: otherwise always idle (stateless bokeh subscribers).
 
@@ -2097,8 +2102,12 @@ def server_is_idle(group, server_entry):
         # SIGTERMs its process group and kills them mid-action (spec D4). Its
         # backend is on port + 1.
         try:
+            # Local probe: never via an env proxy (a proxy error would read as
+            # idle and restart the server mid-run).
             resp = requests.get(
-                f"http://{host}:{int(port) + 1}/runners_busy", timeout=5
+                f"{local_backend_url(host, port, tls)}/runners_busy",
+                timeout=5,
+                proxies=_NO_PROXIES,  # type: ignore[arg-type]  (None = no proxy)
             )
             if not resp.ok:  # older Reflex process without the route: no runners
                 return True
@@ -2867,7 +2876,7 @@ def main():
                     entry = pidd.servers.get(group, {}).get(name)
                     if entry is None:
                         continue  # server no longer known; drop
-                    if server_is_idle(group, entry):
+                    if server_is_idle(group, entry, tls="tls" in config):
                         LAUNCH_LOGGER.info(
                             f"Hot-reload: restarting idle {group}/{name}."
                         )

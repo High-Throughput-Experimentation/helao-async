@@ -62,6 +62,7 @@ from helao.helpers.global_exports import resolve_global_exports
 from helao.helpers.meta_io import dumps_meta, meta_glob, resolve_meta_path
 from helao.helpers.plan_io import write_plan_once
 from helao.helpers.premodels import Action, Experiment, Sequence
+from helao.helpers.reflex_urls import local_backend_url
 from helao.helpers.server_keys import get_sync_server_cfg
 from helao.helpers.time_utils import gen_uuid, set_time
 from helao.helpers.yml_tools import yml_finisher
@@ -294,7 +295,7 @@ class MicroOrch:
             "prefinish_sequence_hooks", "sequence"
         )
         await self.dispatcher.serve(self.host, derive_rpc_port(self.port))
-        urls = self.feed_urls()
+        urls = await self._feed_targets()
         if urls and self._feed_task is None:
             from helao.core.runners.runner_feed import RunnerGraphFeed
 
@@ -612,11 +613,35 @@ class MicroOrch:
         if self.group_urls is not None:
             return list(self.group_urls)
         servers = self.world_cfg.get("servers") or {}
+        # Reads the `tls:` key, the same rule as the runner's own bind.
+        tls = "tls" in self.world_cfg
         return [
-            f"http://{c['host']}:{int(c['port']) + 1}"
+            local_backend_url(c["host"], c["port"], tls)
             for c in servers.values()
             if isinstance(c, dict) and c.get("reflex")
         ]
+
+    async def _feed_targets(self) -> list[str]:
+        """``feed_urls()``, minus Reflex servers on other hosts under TLS.
+
+        Under TLS a backend binds loopback, so a remote one is unreachable
+        from this runner; it is skipped with a warning.
+        """
+        urls = self.feed_urls()
+        if self.group_urls is not None or "tls" not in self.world_cfg:
+            return urls
+        keep = []
+        for name, c in (self.world_cfg.get("servers") or {}).items():
+            if not (isinstance(c, dict) and c.get("reflex")):
+                continue
+            if await self._is_local_host(c["host"]):
+                keep.append(local_backend_url(c["host"], c["port"], True))
+            else:
+                LOGGER.warning(
+                    f"runner feed skips Reflex server {name!r} on {c['host']!r}: "
+                    "under TLS its backend binds loopback on that host"
+                )
+        return keep
 
     def feed_config(self) -> dict:
         """This runner's settings, shown when its /group node is clicked."""

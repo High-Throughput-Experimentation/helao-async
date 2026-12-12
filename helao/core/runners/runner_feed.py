@@ -57,7 +57,9 @@ class RunnerGraphFeed:
         self.tick_s = tick_s
         self.heartbeat_s = heartbeat_s
         self.clock = clock
-        self.client = client or httpx.AsyncClient(timeout=POST_TIMEOUT_S)
+        self.client = client or httpx.AsyncClient(
+            timeout=POST_TIMEOUT_S, trust_env=False
+        )
         self.retry_at: dict = {}
         self._failing: set = set()
         self._seq_no = 0

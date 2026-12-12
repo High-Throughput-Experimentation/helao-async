@@ -145,3 +145,42 @@ async def test_stop_cancels_feed_and_deregisters(tmp_path):
         "DELETE",
         f"http://ui:1/runners/micro?instance={orch.instance}",
     ) in rec.calls
+
+
+@pytest.mark.asyncio
+async def test_feed_post_ignores_env_proxies(monkeypatch):
+    """A dead env proxy must not stop frames reaching the local backend."""
+    import http.server
+    import threading
+
+    got = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(self.path)
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            monkeypatch.setenv(k, "http://127.0.0.1:9")
+            monkeypatch.setenv(k.lower(), "http://127.0.0.1:9")
+        for k in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(k, raising=False)
+        f = rf.RunnerGraphFeed(
+            micro()[0], [f"http://127.0.0.1:{srv.server_port}"], clock=lambda: 0.0
+        )
+        try:
+            await f.post({"seq_no": 1})
+        finally:
+            await f.client.aclose()
+        assert got, "frame never reached the stub"
+    finally:
+        srv.shutdown()

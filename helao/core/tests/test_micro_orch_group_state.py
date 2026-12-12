@@ -174,3 +174,51 @@ async def test_a_second_start_does_not_leak_a_feed_task(tmp_path):
         assert first is not None and orch._feed_task is first
     finally:
         await orch.stop()
+
+
+def test_feed_urls_target_loopback_when_the_group_runs_tls(tmp_path):
+    """In TLS mode the Reflex backend listens on 127.0.0.1 only; runners are
+    local processes and post there over plain HTTP."""
+    orch = _make_orch(
+        str(tmp_path),
+        {"UI": {"host": "10.0.0.5", "port": 8100, "reflex": "helao_ui"}},
+    )
+    orch.world_cfg["tls"] = {"ca": "ca.pem", "cert": "host.pem", "key": "host.key"}
+    assert orch.feed_urls() == ["http://127.0.0.1:8101"]
+
+
+@pytest.mark.asyncio
+async def test_tls_feed_targets_keep_local_and_drop_remote_with_warning(
+    tmp_path, monkeypatch, caplog
+):
+    orch = _make_orch(
+        str(tmp_path),
+        {
+            "LOC": {"host": "127.0.0.1", "port": 8100, "reflex": "a"},
+            "REM": {"host": "10.0.0.5", "port": 8200, "reflex": "a"},
+        },
+    )
+    orch.world_cfg["tls"] = {}
+
+    async def is_local(host):
+        return host == "127.0.0.1"
+
+    monkeypatch.setattr(orch, "_is_local_host", is_local)
+    with caplog.at_level("WARNING"):
+        assert await orch._feed_targets() == ["http://127.0.0.1:8101"]
+    warned = [r.getMessage() for r in caplog.records if "REM" in r.getMessage()]
+    assert len(warned) == 1 and "10.0.0.5" in warned[0]
+
+
+@pytest.mark.asyncio
+async def test_feed_targets_tls_off_does_no_locality_lookup(tmp_path, monkeypatch):
+    orch = _make_orch(
+        str(tmp_path),
+        {"UI": {"host": "10.0.0.5", "port": 8100, "reflex": "a"}},
+    )
+
+    async def boom(host):
+        raise AssertionError("no DNS with TLS off")
+
+    monkeypatch.setattr(orch, "_is_local_host", boom)
+    assert await orch._feed_targets() == ["http://10.0.0.5:8101"]
