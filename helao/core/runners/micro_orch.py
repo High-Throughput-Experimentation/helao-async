@@ -295,7 +295,7 @@ class MicroOrch:
             "prefinish_sequence_hooks", "sequence"
         )
         await self.dispatcher.serve(self.host, derive_rpc_port(self.port))
-        urls = await self._feed_targets()
+        urls = await self._feed_targets() if self._feed_task is None else []
         if urls and self._feed_task is None:
             from helao.core.runners.runner_feed import RunnerGraphFeed
 

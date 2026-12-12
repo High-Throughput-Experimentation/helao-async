@@ -68,7 +68,7 @@ def test_reflex_unreadable_reply_is_not_idle(monkeypatch):
         def json(self):
             raise ValueError("not json")
 
-    monkeypatch.setattr(launch.requests, "get", lambda url, timeout: Bad(200))
+    monkeypatch.setattr(launch.requests, "get", lambda url, timeout, **kw: Bad(200))
     assert launch.server_is_idle("visualizer", ENTRY) is False
 
 
