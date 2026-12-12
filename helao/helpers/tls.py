@@ -325,6 +325,13 @@ def check_launch(cfg: dict) -> list[str]:
         errors.append(
             f"tls cert {s.cert} SANs {sorted(covered)} do not cover server host(s) {gap}"
         )
+    from helao.helpers.reflex_urls import tls_host_problem  # lazy, stdlib-only
+
+    for key_, srv in (cfg.get("servers") or {}).items():
+        if isinstance(srv, dict) and "reflex" in srv and srv.get("host"):
+            problem = tls_host_problem(str(srv["host"]))
+            if problem:
+                errors.append(f"server {key_!r}: {problem}")
     return errors
 
 

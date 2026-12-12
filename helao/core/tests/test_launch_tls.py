@@ -134,6 +134,15 @@ def test_bad_tls_block_exits_1_naming_the_file(tmp_path, capsys):
     assert "TLS launch check failed" in out and str(gone) in out
 
 
+def test_reflex_server_on_a_same_domain_host_is_a_launch_error(tmp_path):
+    cfg = _cfg(make_pki(tmp_path))
+    cfg["servers"]["ui"] = {"host": "localhost", "port": 5010, "reflex": "x"}
+    errors = tls.check_launch(cfg)
+    assert any("'localhost'" in e and "Reflex" in e for e in errors)
+    cfg["servers"]["ui"]["host"] = "127.0.0.1"
+    assert not any("Reflex" in e for e in tls.check_launch(cfg))
+
+
 def test_banner_off_prints_nothing(capsys):
     launch.print_tls_banner({"root": "/r", "servers": {}})
     assert capsys.readouterr().out == ""

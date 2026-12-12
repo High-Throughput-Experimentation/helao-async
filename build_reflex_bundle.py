@@ -107,11 +107,28 @@ def build_bundle(config_arg: str, server_key: str = "") -> str:
         str: The installed bundle directory.
     """
     repo_root = os.path.dirname(os.path.abspath(__file__))
+    # A hand-run build decides TLS from the config only, as the launcher does.
+    # (launch.strip_tls_env, inlined: importing launch.py is heavy.)
+    for name in [k for k in os.environ if k.startswith("HELAO_TLS_")]:
+        del os.environ[name]
     world_cfg = read_config(config_arg)
     key, host, port = find_reflex_server(world_cfg, server_key)
-    api_url = api_url_for(host, port)
     root = world_cfg.get("root")
     config_prefix = os.path.splitext(os.path.basename(str(config_arg)))[0]
+
+    # The export reads the app through the `reflex` CLI in a subprocess, which
+    # does not populate *this* process's sys.modules; import it here so the
+    # stamp sees the panel modules. The import also installs this config as
+    # the global CONFIG (app._load_backend_config), which tls_enabled() reads:
+    # the URL baked below must follow the same TLS rule as the launcher's, or
+    # the two would rebuild each other's bundle on every run.
+    os.environ["HELAO_REFLEX_CONFIG"] = str(config_arg)
+    os.environ["HELAO_REFLEX_SERVER_KEY"] = key
+    import_module("helao.ui.reflex.app")
+    from helao.helpers.tls import tls_enabled
+
+    api_url = api_url_for(host, port, tls_enabled())
+    os.environ["HELAO_REFLEX_API_URL"] = api_url
     print(f"config '{config_arg}': Reflex server '{key}' on {host}:{port}")
     print(f"backend URL baked into the bundle: {api_url}")
     print(f"installing to: {install_dir(repo_root, root, config_prefix, key)}")
@@ -121,14 +138,6 @@ def build_bundle(config_arg: str, server_key: str = "") -> str:
             "npm packages (~270 MB). Later rebuilds take a few seconds and "
             "happen automatically at launch."
         )
-
-    # The export reads the app through the `reflex` CLI in a subprocess, which
-    # does not populate *this* process's sys.modules; import it here so the
-    # stamp sees the panel modules.
-    os.environ["HELAO_REFLEX_CONFIG"] = str(config_arg)
-    os.environ["HELAO_REFLEX_SERVER_KEY"] = key
-    os.environ["HELAO_REFLEX_API_URL"] = api_url
-    import_module("helao.ui.reflex.app")
 
     with build_lock(repo_root):
         target = _build_bundle(

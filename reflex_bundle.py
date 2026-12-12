@@ -86,6 +86,10 @@ import time
 import zipfile
 from typing import NamedTuple, Optional
 
+# Re-exported (listed in __all__): one definition, shared with runners and
+# launch.py, which must not import this module.
+from helao.helpers.reflex_urls import api_url_for, backend_port
+
 #: Must match ``app_name`` in ``helao/ui/reflex/_app/rxconfig.py``.
 APP_NAME = "helao_ui"
 
@@ -189,21 +193,6 @@ class BundleChoice(NamedTuple):
     path: str
     source: Optional[str]
     reason: str
-
-
-def backend_port(port: int) -> int:
-    """Return the Reflex backend port for a server whose frontend is on ``port``."""
-    return int(port) + 1
-
-
-def api_url_for(host: str, port: int) -> str:
-    """Return the backend URL baked into a bundle for ``host``/frontend ``port``.
-
-    One definition, used both to build the child environment and to stamp the
-    bundle. Two spellings of the same string would make every bundle read as
-    stale, or -- worse -- a genuinely mismatched one read as current.
-    """
-    return f"http://{host}:{backend_port(port)}"
 
 
 # --- Locations --------------------------------------------------------------
