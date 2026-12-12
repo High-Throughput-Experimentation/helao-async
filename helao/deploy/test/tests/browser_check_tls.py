@@ -9,32 +9,41 @@ errors: a temp HOME holds an NSS database with the CA trusted (Chromium reads
 ``$HOME/.pki/nssdb``), and ``NODE_EXTRA_CA_CERTS`` gives Playwright's own
 client-certificate proxy the same CA.
 
-From the repo root (``source activate_helao.sh`` first, for the helao env):
+From the repo root (``source activate_helao.sh`` first, for the helao env).
+goldentls.yml binds 127.0.0.1, which Reflex refuses, so launch a written copy
+(``tls_group.write_config``) hosted on a name in the station cert's SANs:
 
-    PKI=/tmp/helao-goldentls/pki
-    python -m helao.helpers.helao_ca init $PKI
-    python -m helao.helpers.helao_ca server $PKI station --san "$(hostname)"
-    python -m helao.helpers.helao_ca client $PKI operator
-    # goldentls.yml binds 127.0.0.1, which Reflex refuses: launch a copy whose
-    # hosts are $(hostname), with absolute tls: paths (tls_group.write_config)
-    bash ./helao.sh goldentls          # another terminal; CTRL-x stops it
+    python - <<'EOF'
+    import socket, tempfile
+    from pathlib import Path
+    from helao.deploy.test.tests import tls_group as g
+    tmp = Path(tempfile.gettempdir()) / "helao-goldentls"
+    host = socket.gethostname()
+    pki = g.make_station_pki(tmp / "pki", [host])
+    print(g.write_config(tmp, root=tmp, host=host, pki=pki))
+    EOF
+    bash ./helao.sh <printed path, .../goldentls.yml>   # another terminal; CTRL-x stops it
 
     python3 -m venv /tmp/pw-venv && /tmp/pw-venv/bin/pip install playwright==1.62.0
     /tmp/pw-venv/bin/python -m playwright install chromium
     /tmp/pw-venv/bin/python helao/deploy/test/tests/browser_check_tls.py [--pki DIR] [--host H]
 
 Checks, per page:
-1. Without a client certificate (CA trusted), the page is refused.
+1. Without a client certificate (CA trusted), the page is refused. A refusal
+   that names a certificate error (``ERR_CERT``) is a FAIL: the CA is not
+   trusted, so the refusal proves nothing about the client certificate.
 2. With the operator certificate, the page loads without page errors.
 3. Live updates: after the script starts a SIM acquisition and an ORCH wait
    (over mTLS), the page's websockets receive frames.
+4. Every request and websocket of the page goes to the page's own port (never
+   Reflex's backend at port+1).
 
-``--url URL`` (repeatable) checks only 1 and 2 on those URLs, for a stub
-server. ``--no-trust`` skips the CA setup, to show that check 2 then fails on
-trust: the proof that the setup, not a bypass, makes it pass.
+``--url URL`` (repeatable) checks only 1, 2 and 4 on those URLs, for a stub
+server.
 """
 
 import argparse
+import functools
 import json
 import os
 import shutil
@@ -43,6 +52,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -69,7 +79,9 @@ def _nss_home(ca: Path, tmp: Path) -> Path:
         ["certutil", "-d", f"sql:{db}", "-A", "-t", "C,,", "-n", "helao-lab-ca"]
         + ["-i", str(ca)],
     ):
-        subprocess.run(cmd, check=True, capture_output=True)
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        if done.returncode:
+            sys.exit(f"{' '.join(cmd)} failed: {done.stderr.strip()}")
     return home
 
 
@@ -94,13 +106,20 @@ def _trigger(host: str, ctx: ssl.SSLContext) -> None:
     _post(f"https://{host}:{ORCH_PORT}/ORCH/wait?waittime={ACTIVITY_S}", ctx, {})
 
 
-def _refused_without_cert(browser, url: str) -> bool:
+def _refused_without_cert(browser, url: str) -> str | None:
+    """A problem text, or None when the no-cert context was refused for the right reason."""
     context = browser.new_context()
     try:
         resp = context.new_page().goto(url, wait_until="load", timeout=30000)
-        return resp is None or not resp.ok
-    except PlaywrightError:
-        return True
+        print(f"no-cert context, {url}: status {resp.status if resp else 'none'}")
+        if resp is None or not resp.ok:
+            return None
+        return f"{url}: loaded WITHOUT a client certificate"
+    except PlaywrightError as e:
+        print(f"no-cert context, {url}: {str(e).splitlines()[0]}")
+        if "ERR_CERT" in str(e):
+            return f"{url}: refused on server trust, not on missing client cert"
+        return None
     finally:
         context.close()
 
@@ -117,9 +136,16 @@ def _check_page(browser, url: str, pki: Path, trigger) -> list[str]:
         ],
     )
     page = context.new_page()
-    problems, errors, frames = [], [], []
+    problems, errors, frames, urls = [], [], [], []
+    own_port = parts.port or 443
     page.on("pageerror", lambda e: errors.append(str(e)[:300]))
-    page.on("websocket", lambda ws: ws.on("framereceived", lambda _: frames.append(1)))
+    page.on("request", lambda r: urls.append(r.url))
+
+    def on_ws(ws):
+        urls.append(ws.url)
+        ws.on("framereceived", lambda _: frames.append(1))
+
+    page.on("websocket", on_ws)
     try:
         resp = page.goto(url, wait_until="load", timeout=60000)
         if resp is None or not resp.ok:
@@ -130,13 +156,29 @@ def _check_page(browser, url: str, pki: Path, trigger) -> list[str]:
         if trigger is not None:
             page.wait_for_timeout(SETTLE_MS)
             before = len(frames)
-            trigger()
-            page.wait_for_timeout(LIVE_WINDOW_MS)
-            got = len(frames) - before
-            if got < MIN_FRAMES:
-                problems.append(f"{url}: {got} websocket frames in {LIVE_WINDOW_MS} ms")
+            try:
+                trigger()
+            except (urllib.error.URLError, OSError) as e:  # HTTPError, ssl.SSLError
+                problems.append(f"{url}: trigger failed: {e}")
+            else:
+                page.wait_for_timeout(LIVE_WINDOW_MS)
+                got = len(frames) - before
+                if got < MIN_FRAMES:
+                    problems.append(
+                        f"{url}: {got} websocket frames in {LIVE_WINDOW_MS} ms"
+                    )
         if errors:
             problems.append(f"{url}: page errors {errors[:3]}")
+        stray = sorted(
+            {
+                u
+                for u in urls
+                if urlsplit(u).scheme in ("https", "wss", "http", "ws")
+                and (urlsplit(u).port or 443) != own_port
+            }
+        )
+        if stray:
+            problems.append(f"{url}: requests to other ports {stray[:3]}")
     except PlaywrightError as e:
         problems.append(f"{url}: {str(e)[:300]}")
     finally:
@@ -145,44 +187,44 @@ def _check_page(browser, url: str, pki: Path, trigger) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description="Browser mTLS check of goldentls")
     default_pki = Path(tempfile.gettempdir()) / "helao-goldentls" / "pki"
     parser.add_argument("--pki", type=Path, default=default_pki)
     parser.add_argument("--host", default=socket.gethostname())
     parser.add_argument("--url", action="append", help="check only this URL (stub)")
-    parser.add_argument("--no-trust", action="store_true", help="skip CA trust setup")
     args = parser.parse_args()
 
     ca = args.pki / "ca.pem"
     ctx = ssl.create_default_context(cafile=str(ca))
     ctx.load_cert_chain(str(args.pki / "operator.pem"), str(args.pki / "operator.key"))
+    live = functools.partial(_trigger, args.host, ctx)
     if args.url:
         pages = [(u, None) for u in args.url]
     else:
         pages = [
-            (f"https://{args.host}:{LIVE_PORT}/live_visualizer", _trigger),
-            (f"https://{args.host}:{UI_PORT}/group", _trigger),
+            (f"https://{args.host}:{LIVE_PORT}/live_visualizer", live),
+            (f"https://{args.host}:{UI_PORT}/group", live),
         ]
 
     problems = []
     with tempfile.TemporaryDirectory(prefix="helao-browser-check-") as tmpdir:
         launch_env = dict(os.environ)
-        if not args.no_trust:
-            launch_env["HOME"] = str(_nss_home(ca, Path(tmpdir)))
-            # Before sync_playwright(): the driver reads it at launch.
-            os.environ["NODE_EXTRA_CA_CERTS"] = str(ca)
+        launch_env["HOME"] = str(_nss_home(ca, Path(tmpdir)))
+        # Before sync_playwright(): the driver reads it at launch.
+        os.environ["NODE_EXTRA_CA_CERTS"] = str(ca)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(env=launch_env)
             for url, trigger in pages:
-                if not _refused_without_cert(browser, url):
-                    problems.append(f"{url}: loaded WITHOUT a client certificate")
-                call = None if trigger is None else lambda: trigger(args.host, ctx)
-                problems += _check_page(browser, url, args.pki, call)
+                refused = _refused_without_cert(browser, url)
+                if refused:
+                    problems.append(refused)
+                problems += _check_page(browser, url, args.pki, trigger)
             browser.close()
 
     for line in problems:
         print(f"FAIL: {line}")
-    print("PASS" if not problems else f"{len(problems)} problem(s)")
+    ok = "PASS (load checks only)" if args.url else "PASS"
+    print(ok if not problems else f"{len(problems)} problem(s)")
     return 0 if not problems else 1
 
 
