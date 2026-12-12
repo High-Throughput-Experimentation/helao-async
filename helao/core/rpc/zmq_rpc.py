@@ -32,6 +32,7 @@ from pydantic import BaseModel
 
 from helao.core.rpc import curve as rpc_curve
 from helao.helpers import helao_logging as logging
+from helao.helpers.tls import tls_enabled
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
@@ -507,50 +508,67 @@ class RPCClient:
     """Persistent DEALER-socket RPC client with id-correlated concurrent calls.
 
     Construction is cheap and synchronous; the background reader task starts
-    on the first call so it binds to the caller's running event loop.
+    on the first call so it binds to the caller's running event loop. With TLS
+    on, the first call enrolls with the peer over mTLS and connects CURVE; a
+    reply timeout then drops the server key and the socket, so the next call
+    enrolls again (the server may have restarted with a new key).
     """
 
-    def __init__(self, endpoint: str, default_timeout: float = 5.0) -> None:
-        """Configure the endpoint and per-call default timeout.
+    def __init__(self, host: str, port: int, default_timeout: float = 5.0) -> None:
+        """Configure the peer and per-call default timeout.
 
         Args:
-            endpoint: ``tcp://host:port`` of the target RPC dispatcher.
+            host: Host of the target RPC dispatcher.
+            port: Its RPC port (``derive_rpc_port(http_port)``).
             default_timeout: Seconds to wait for a reply when ``call`` is
                 invoked without an explicit timeout.
         """
-        self.endpoint = endpoint
+        self.host = host
+        self.port = port
         self.default_timeout = default_timeout
         self._socket: Optional[zmq.asyncio.Socket] = None
         self._ids = itertools.count(1)
         self._pending: dict[int, asyncio.Future] = {}
         self._reader: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
+        # Detached (reader, socket) pairs awaiting their delayed close.
+        self._retired: dict[asyncio.TimerHandle, tuple[asyncio.Task, Any]] = {}
 
     async def _ensure_started(self) -> None:
-        """Lazily connect the DEALER socket and spawn the reader task."""
+        """Lazily connect the DEALER socket and spawn the reader task.
+
+        Raises:
+            EnrollError: TLS is on and enrollment failed (an ``OSError``).
+        """
         if self._socket is not None:
             return
         async with self._lock:
             if self._socket is not None:
                 return
+            if tls_enabled():
+                await rpc_curve.ensure_enrolled(self.host, self.port)
             ctx = zmq.asyncio.Context.instance()
-            self._socket = ctx.socket(zmq.DEALER)
-            self._socket.setsockopt(zmq.LINGER, 0)
-            self._socket.connect(self.endpoint)
+            sock = ctx.socket(zmq.DEALER)
+            sock.setsockopt(zmq.LINGER, 0)
+            try:
+                rpc_curve.rpc_connect(sock, self.host, self.port)
+            except BaseException:
+                sock.close(linger=0)
+                raise
+            self._socket = sock
             self._reader = asyncio.create_task(
-                self._read_loop(), name=f"rpc-client-{self.endpoint}"
+                self._read_loop(sock), name=f"rpc-client-{self.host}:{self.port}"
             )
 
-    async def _read_loop(self) -> None:
+    async def _read_loop(self, sock: zmq.asyncio.Socket) -> None:
         """Decode incoming replies and resolve the matching pending future."""
-        assert self._socket is not None
         while True:
             try:
-                frames = await self._socket.recv_multipart()
+                frames = await sock.recv_multipart()
             except asyncio.CancelledError:
                 raise
             except Exception:
-                LOGGER.exception(f"RPC client recv error on {self.endpoint}")
+                LOGGER.exception(f"RPC client recv error on {self.host}:{self.port}")
                 continue
             payload = frames[-1]
             try:
@@ -590,9 +608,11 @@ class RPCClient:
         Raises:
             RPCError: If the server returned ``ok=False``.
             asyncio.TimeoutError: If no response arrives within ``timeout``.
+            EnrollError: TLS is on and enrollment failed.
         """
         await self._ensure_started()
-        assert self._socket is not None
+        sock = self._socket
+        assert sock is not None
 
         req_id = next(self._ids)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -603,11 +623,16 @@ class RPCClient:
             req = RPCRequest(
                 id=req_id, method=method, args=payload, dispatch_id=dispatch_id
             )
-            await self._socket.send(_REQ_ENCODER.encode(req))
+            await sock.send(_REQ_ENCODER.encode(req))
             wait = timeout if timeout is not None else self.default_timeout
             resp: RPCResponse = await asyncio.wait_for(fut, timeout=wait)
         except asyncio.TimeoutError:
             self._pending.pop(req_id, None)
+            if tls_enabled():
+                # A restarted server has a new key and an evicted client key
+                # is refused; both look like this. Re-enroll next call.
+                rpc_curve.forget_server_key(self.host, self.port)
+                self._detach(sock)
             raise
         except BaseException:
             self._pending.pop(req_id, None)
@@ -616,8 +641,37 @@ class RPCClient:
             raise (RPCHandlerError if resp.handler_error else RPCError)(resp.error)
         return resp.result
 
+    def _detach(self, sock: zmq.asyncio.Socket) -> None:
+        """Stop using ``sock`` for new calls; close it after ``default_timeout``.
+
+        Concurrent in-flight calls on the old socket keep their reader until
+        then, so their replies are not lost (and not re-sent, which would run
+        a non-idempotent handler twice).
+        """
+        if self._socket is not sock:
+            return
+        reader = self._reader
+        self._socket = None
+        self._reader = None
+        loop = asyncio.get_running_loop()
+
+        def finish() -> None:
+            self._retired.pop(handle, None)
+            if reader is not None:
+                reader.cancel()
+            sock.close(linger=0)
+
+        handle = loop.call_later(self.default_timeout, finish)
+        self._retired[handle] = (reader, sock)  # type: ignore[assignment]
+
     async def close(self) -> None:
         """Cancel the reader task and close the DEALER socket."""
+        for handle, (reader, sock) in list(self._retired.items()):
+            handle.cancel()
+            if reader is not None:
+                reader.cancel()
+            sock.close(linger=0)
+        self._retired.clear()
         if self._reader is not None:
             self._reader.cancel()
             try:
@@ -642,30 +696,43 @@ class RPCSyncClient:
     Used by operator scripts and Bokeh visualizers that have no asyncio loop.
     A REQ socket enters an invalid state after a poll timeout, so the client
     recreates the socket lazily before the next call. The socket is only
-    created on the first :meth:`call`.
+    created on the first :meth:`call`. With TLS on, creating it enrolls first,
+    and a timeout also drops the server key so the next call re-enrolls.
     """
 
-    def __init__(self, endpoint: str, default_timeout: float = 5.0) -> None:
-        """Configure the endpoint and default per-call timeout.
+    def __init__(self, host: str, port: int, default_timeout: float = 5.0) -> None:
+        """Configure the peer and default per-call timeout.
 
         Args:
-            endpoint: ``tcp://host:port`` of the target RPC dispatcher.
+            host: Host of the target RPC dispatcher.
+            port: Its RPC port (``derive_rpc_port(http_port)``).
             default_timeout: Seconds to wait for a reply when ``call`` is
                 invoked without an explicit timeout.
         """
-        self.endpoint = endpoint
+        self.host = host
+        self.port = port
         self.default_timeout = default_timeout
         self._socket: Optional["zmq.Socket"] = None
         self._ids = itertools.count(1)
 
     def _ensure_socket(self) -> "zmq.Socket":
-        """Return the cached REQ socket, creating and connecting it if needed."""
+        """Return the cached REQ socket, creating and connecting it if needed.
+
+        Raises:
+            EnrollError: TLS is on and enrollment failed (an ``OSError``).
+        """
         if self._socket is not None:
             return self._socket
+        if tls_enabled():
+            rpc_curve.ensure_enrolled_sync(self.host, self.port)
         ctx = zmq.Context.instance()
         sock = ctx.socket(zmq.REQ)
         sock.setsockopt(zmq.LINGER, 0)
-        sock.connect(self.endpoint)
+        try:
+            rpc_curve.rpc_connect(sock, self.host, self.port)
+        except BaseException:
+            sock.close(linger=0)
+            raise
         self._socket = sock
         return sock
 
@@ -704,6 +771,7 @@ class RPCSyncClient:
         Raises:
             RPCError: If the server returned ``ok=False``.
             TimeoutError: If no reply arrives within ``timeout``.
+            EnrollError: TLS is on and enrollment failed.
         """
         sock = self._ensure_socket()
         payload = dict(args or {})
@@ -718,6 +786,8 @@ class RPCSyncClient:
         if not (sock.poll(wait_ms) & zmq.POLLIN):
             # REQ socket is now in an inconsistent state; recreate next time.
             self._reset_socket()
+            if tls_enabled():
+                rpc_curve.forget_server_key(self.host, self.port)
             raise TimeoutError(f"sync RPC call {method!r} timed out")
         payload = sock.recv()
         resp = _RESP_DECODER.decode(payload)

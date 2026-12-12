@@ -227,9 +227,8 @@ async def _serve_rpc(host):
         if isinstance(route, APIRoute) and "POST" in (route.methods or ()):
             host.rpc_dispatcher.register(route.path, route.endpoint)
     http_port = _free_http_port()
-    endpoint = f"tcp://127.0.0.1:{derive_rpc_port(http_port)}"
     await host.rpc_dispatcher.serve("127.0.0.1", derive_rpc_port(http_port))
-    return RPCClient(endpoint, default_timeout=5.0)
+    return RPCClient("127.0.0.1", derive_rpc_port(http_port), default_timeout=5.0)
 
 
 @pytest.mark.asyncio

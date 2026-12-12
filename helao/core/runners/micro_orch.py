@@ -340,7 +340,8 @@ class MicroOrch:
         if srv is None:
             raise KeyError(f"server {server_name!r} not in world_cfg['servers']")
         client = RPCClient(
-            endpoint=f"tcp://{srv['host']}:{derive_rpc_port(srv['port'])}",
+            srv["host"],
+            derive_rpc_port(srv["port"]),
             default_timeout=self.default_timeout,
         )
         self._clients[server_name] = client

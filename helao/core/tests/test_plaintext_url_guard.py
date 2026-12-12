@@ -42,23 +42,14 @@ EXEMPT_PATHS: Final[dict[str, str]] = {
 # path -> (number of findings, reason). A count, not line numbers: lines move
 # with every edit, while a new site in an allowed file still changes the count.
 ALLOWED: Final[dict[str, tuple[int, str]]] = {
-    "helao/helpers/dispatcher.py": (
-        2,
-        "tcp:// ZMQ RPC endpoints (_get_rpc_client, _get_sync_rpc_client); removed in phase 3",
-    ),
     "helao/core/rpc/curve.py": (
         1,
         "rpc_connect: the one ZMQ RPC client connect; CURVE-encrypted when TLS is on",
     ),
-    "helao/core/rpc/zmq_rpc.py": (1, "tcp:// ZMQ ROUTER bind; removed in phase 3"),
-    "helao/ui/reflex/runner_registry.py": (
-        1,
-        "tcp:// ZMQ RPC endpoint; removed in phase 3",
-    ),
+    "helao/core/rpc/zmq_rpc.py": (1, "ROUTER bind; CURVE in TLS mode"),
     "helao/core/runners/micro_orch.py": (
-        2,
-        "tcp:// ZMQ RPC endpoint (removed in phase 3) and the runner feed's "
-        "Reflex backend URL (removed in phase 4)",
+        1,
+        "runner feed's Reflex backend URL (removed in phase 4)",
     ),
     "helao/ui/reflex/_app/rxconfig.py": (
         1,

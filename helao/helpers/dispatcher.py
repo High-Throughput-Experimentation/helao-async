@@ -239,8 +239,7 @@ async def _get_rpc_client(host: str, port: int) -> RPCClient:
         client = _RPC_CLIENTS.get(key)
         if client is None:
             client = RPCClient(
-                endpoint=f"tcp://{host}:{derive_rpc_port(port)}",
-                default_timeout=_RPC_PROBE_TIMEOUT,
+                host, derive_rpc_port(port), default_timeout=_RPC_PROBE_TIMEOUT
             )
             _RPC_CLIENTS[key] = client
     return client
@@ -555,8 +554,7 @@ def _get_sync_rpc_client(host: str, port: int) -> RPCSyncClient:
     client = _SYNC_RPC_CLIENTS.get(key)
     if client is None:
         client = RPCSyncClient(
-            endpoint=f"tcp://{host}:{derive_rpc_port(port)}",
-            default_timeout=_RPC_PROBE_TIMEOUT,
+            host, derive_rpc_port(port), default_timeout=_RPC_PROBE_TIMEOUT
         )
         _SYNC_RPC_CLIENTS[key] = client
     return client

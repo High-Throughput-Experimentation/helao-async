@@ -65,7 +65,6 @@ async def _exercise_rpc(reporter: TestReporter) -> None:
     """Bind an RPCDispatcher to an ephemeral port and probe it from both clients."""
     dispatcher = RPCDispatcher(server_key="rpc_unit")
     port = _free_port()
-    endpoint = f"tcp://127.0.0.1:{port}"
 
     # Registered methods: plain echo, pydantic-model echo, and a raiser.
     def echo(message: str = "hi", count: int = 1) -> dict:
@@ -96,7 +95,7 @@ async def _exercise_rpc(reporter: TestReporter) -> None:
 
     await dispatcher.serve("127.0.0.1", port)
     try:
-        client = RPCClient(endpoint=endpoint, default_timeout=2.0)
+        client = RPCClient("127.0.0.1", port, default_timeout=2.0)
         try:
             result = await client.call("echo", message="ping", count=2)
             reporter.check(
@@ -157,7 +156,7 @@ async def _exercise_rpc(reporter: TestReporter) -> None:
         # thread pool so the blocking REQ.poll() does not starve the
         # dispatcher's recv loop running on this event loop.
         def _drive_sync():
-            sync = RPCSyncClient(endpoint=endpoint, default_timeout=5.0)
+            sync = RPCSyncClient("127.0.0.1", port, default_timeout=5.0)
             try:
                 echoed = sync.call("echo", message="sync", count=3)
                 shadowed = sync.call(

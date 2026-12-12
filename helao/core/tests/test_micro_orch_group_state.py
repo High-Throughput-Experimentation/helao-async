@@ -110,9 +110,7 @@ async def test_get_object_by_kind_and_uuid_over_rpc(rig):
     )
     exp_uuid = str(orch.last_experiment.experiment_uuid)
     act_uuid = str(orch.planned_actions[1].action_uuid)
-    client = RPCClient(
-        endpoint=f"tcp://127.0.0.1:{derive_rpc_port(orch.port)}", default_timeout=2.0
-    )
+    client = RPCClient("127.0.0.1", derive_rpc_port(orch.port), default_timeout=2.0)
     try:
         exp = await client.call("get_object", kind="experiment", uuid=exp_uuid)
         act = await client.call("get_object", kind="action", uuid=act_uuid)
