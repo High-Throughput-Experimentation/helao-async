@@ -244,8 +244,10 @@ def test_missing_config_exits_2(tmp_path):
 
 
 def test_runner_installs_global_config_only_with_tls(tmp_path, monkeypatch):
-    from helao.helpers import config_loader
+    from helao.helpers import config_loader, parent_death
 
+    # main() arms PR_SET_PDEATHSIG; never on the pytest process
+    monkeypatch.setattr(parent_death, "arm_parent_death_signal", lambda: None)
     installed = []
     monkeypatch.setattr(config_loader, "install_global_config", installed.append)
     # a server key clash exits 2 right after the install point

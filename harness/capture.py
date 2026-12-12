@@ -47,6 +47,7 @@ from harness.treepass import PARITY_TOPS
 from helao.core.error import ErrorCodes
 from helao.helpers.dispatcher import private_dispatcher
 from helao.helpers.meta_io import meta_glob
+from helao.helpers.tls import http_url, requests_kwargs
 from helao.helpers.premodels import ExperimentPlanMaker, Sequence
 from helao.helpers.time_utils import gen_uuid
 
@@ -89,7 +90,9 @@ def wait_for_server(host: str, port: int, timeout_s: float = 180.0) -> None:
     t0 = time.time()
     while time.time() - t0 < timeout_s:
         try:
-            r = requests.post(f"http://{host}:{port}/get_status", timeout=2)
+            r = requests.post(
+                http_url(host, port, "/get_status"), timeout=2, **requests_kwargs()
+            )
             if r.status_code == 200:
                 return
         except requests.RequestException:
@@ -116,7 +119,10 @@ def orch_post(
 
 def db_post(endpoint: str, params: Optional[dict] = None):
     r = requests.post(
-        f"http://{DB_HOST}:{DB_PORT}/{endpoint}", params=params or {}, timeout=30
+        http_url(DB_HOST, DB_PORT, f"/{endpoint}"),
+        params=params or {},
+        timeout=30,
+        **requests_kwargs(),
     )
     r.raise_for_status()
     return r.json()
@@ -131,7 +137,7 @@ class Endpoint:
 
     @property
     def base_url(self) -> str:
-        return f"http://{self.host}:{self.port}"
+        return http_url(self.host, self.port)
 
 
 @dataclass(frozen=True)
@@ -222,7 +228,12 @@ def resolve_endpoints(
 
 
 def endpoint_post(endpoint: Endpoint, route: str, params: Optional[dict] = None):
-    r = requests.post(f"{endpoint.base_url}/{route}", params=params or {}, timeout=300)
+    r = requests.post(
+        f"{endpoint.base_url}/{route}",
+        params=params or {},
+        timeout=300,
+        **requests_kwargs(),
+    )
     r.raise_for_status()
     return r.json()
 
@@ -234,7 +245,9 @@ def submit_and_start(seq: Sequence) -> None:
 
 def loop_state() -> tuple[str, bool]:
     gs = requests.post(
-        f"http://{ORCH_HOST}:{ORCH_PORT}/global_status", timeout=10
+        http_url(ORCH_HOST, ORCH_PORT, "/global_status"),
+        timeout=10,
+        **requests_kwargs(),
     ).json()
     return str(gs.get("loop_state")), bool(gs.get("active_dict"))
 
@@ -404,10 +417,11 @@ def run_gm2(root: Path) -> tuple[str, dict]:
 def run_gm3(root: Path) -> tuple[str, dict]:
     """Manual action: direct POST bypasses the orch (RUNS_DIAG tree)."""
     r = requests.post(
-        f"http://{SIM_HOST}:{SIM_PORT}/SIM/acquire_data",
+        http_url(SIM_HOST, SIM_PORT, "/SIM/acquire_data"),
         params={"duration": 2.0, "acquisition_rate": 0.2},
         json={"fast_samples_in": []},
         timeout=60,
+        **requests_kwargs(),
     )
     r.raise_for_status()
     # manual runs never touch the syncer; settle on RUNS_ACTIVE emptying only

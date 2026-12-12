@@ -283,16 +283,11 @@ Jupyter users with env vars, and scripts on other hosts.
 
 Prerequisites and gates, none of which a `tls:` rollout may skip:
 
-- `harness/capture.py` still builds plaintext URLs, and the plaintext-URL guard
-  does not sweep `harness/`. Convert it before running golden captures against
-  a TLS station.
-- The `hte` deployment's smoke golden-capture scripts and
-  `browser_parity/check_aligner.py` hardcode `http://`. Convert them in the
-  `hte` repo before any `hte` station gets `tls:`.
-- The plaintext-URL guards in the `hte` and other deployment repos still count
-  findings per path. Rebuild them per literal, like the parent repo's guard
-  (`helao/core/tests/test_plaintext_url_guard.py`), so that a new literal in a
-  file that already has one is caught.
+- Golden-capture scripts (`harness/capture.py`, the `hte` smoke captures) build
+  URLs with `http_url` and pass `requests_kwargs()`, so they reach a TLS
+  station when run with `HELAO_TLS_*` set. `hte`'s
+  `browser_parity/check_aligner.py` loads the page without a client
+  certificate: run it against a TLS-off config.
 - A Windows station needs a manual check that ZMQ CURVE and ZAP work (the ZAP
   handler and libzmq's CURVE support) before its first `tls:` rollout. Linux
   CI does not cover Windows. `launch.py` refuses a libzmq without CURVE, but

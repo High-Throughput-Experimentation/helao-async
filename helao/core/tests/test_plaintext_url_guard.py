@@ -100,9 +100,15 @@ def _relative(path: Path) -> str:
 
 
 def sweep_targets() -> list[Path]:
-    """Every swept source file: top-level ``*.py`` plus ``helao/**`` minus tests,
-    hidden directories and deployments outside ``SWEPT_DEPLOYMENTS``."""
+    """Every swept source file: top-level ``*.py`` plus ``helao/**`` and
+    ``harness/**`` minus tests, hidden directories and deployments outside
+    ``SWEPT_DEPLOYMENTS``."""
     found = set(REPO_ROOT.glob("*.py"))
+    for path in REPO_ROOT.glob("harness/**/*.py"):
+        parts = path.relative_to(REPO_ROOT).parts
+        if any(p == "tests" or p == "__pycache__" or p.startswith(".") for p in parts):
+            continue
+        found.add(path)
     for path in REPO_ROOT.glob("helao/**/*.py"):
         parts = path.relative_to(REPO_ROOT).parts
         if any(p == "tests" or p == "__pycache__" or p.startswith(".") for p in parts):

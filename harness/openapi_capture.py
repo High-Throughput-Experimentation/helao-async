@@ -21,6 +21,8 @@ from typing import Any
 
 import requests
 
+from helao.helpers.tls import requests_kwargs
+
 __all__ = ["normalize", "capture", "capture_to_file"]
 
 
@@ -180,7 +182,9 @@ def capture(base_url: str, timeout: float = 10.0) -> dict[str, Any]:
     Returns:
         The normalized route list from :func:`normalize`.
     """
-    resp = requests.get(f"{base_url.rstrip('/')}/openapi.json", timeout=timeout)
+    resp = requests.get(
+        f"{base_url.rstrip('/')}/openapi.json", timeout=timeout, **requests_kwargs()
+    )
     resp.raise_for_status()
     return normalize(resp.json())
 

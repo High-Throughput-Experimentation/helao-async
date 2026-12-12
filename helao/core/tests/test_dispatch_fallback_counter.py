@@ -9,9 +9,11 @@ import contextlib
 import inspect
 import re
 import socket
+from unittest.mock import patch
 
 import pytest
 
+from helao.core.error import ErrorCodes
 from helao.helpers import dispatcher, tls
 
 TLS_ENV = ("HELAO_TLS_CA", "HELAO_TLS_CERT", "HELAO_TLS_KEY")
@@ -72,6 +74,33 @@ def test_sync_private_fallback_is_counted():
     finally:
         dispatcher.close_all_sync_rpc_clients()
     assert dispatcher.HTTP_FALLBACKS["private"] == before + 1
+
+
+def test_sync_private_handler_error_is_not_resent_over_http():
+    """A handler that raised ran once; an HTTP re-send would run it twice."""
+    calls = {"rpc": 0, "http": 0}
+
+    class _RaisingClient:
+        def call(self, *args, **kwargs):
+            calls["rpc"] += 1
+            raise dispatcher.RPCHandlerError("TypeError: boom")
+
+    class _Session:
+        def post(self, *args, **kwargs):
+            calls["http"] += 1
+            raise AssertionError("HTTP fallback after a handler error")
+
+    before = dispatcher.HTTP_FALLBACKS["private"]
+    with (
+        patch.object(
+            dispatcher, "_get_sync_rpc_client", lambda *a, **k: _RaisingClient()
+        ),
+        patch.object(dispatcher, "get_sync_http_client", lambda *a, **k: _Session()),
+    ):
+        result = dispatcher.private_dispatcher("X", "127.0.0.1", 9, "act")
+    assert result == (None, ErrorCodes.http)
+    assert calls == {"rpc": 1, "http": 0}
+    assert dispatcher.HTTP_FALLBACKS["private"] == before
 
 
 def test_every_fallback_site_counts():
