@@ -68,6 +68,19 @@ An optional second UI stack, opt-in per config via a `reflex:` server key alongs
 
 Read `helao/ui/reflex/CLAUDE.md` before editing anything under `helao/ui/reflex/`. The bundle stamp, the mixin rule for panel state, the lazy-`add_page` trap, the WebGL context cap, and the paged-queue index rules live there, and each one fails silently.
 
+### TLS (opt-in)
+
+A top-level `tls:` block (`ca`, `cert`, `key` paths; relative paths resolve against `root:`) turns on mutual TLS for every LAN listener in the group:
+- FastAPI and Bokeh serve `https`/`wss` and require a client certificate.
+- ZMQ RPC uses CURVE, with keys enrolled over mTLS (`/_rpc_enroll`).
+- The Reflex frontend (`port`) serves https and relays the backend, which binds `127.0.0.1:port+1`. A TLS Reflex server's `host` cannot be `localhost`, `0.0.0.0` or `::`: it must be a name in the station cert's SANs, and `tls.check_launch` refuses the others.
+
+No block means no change. Off-host clients (scripts, Jupyter) opt in with `HELAO_TLS_CA`, `HELAO_TLS_CERT` and `HELAO_TLS_KEY` (all three or none). `helao/helpers/tls.py` is the only reader of these settings. Build URLs with its `http_url`/`ws_url`, never with a hardcoded scheme; `helao/core/tests/test_plaintext_url_guard.py` (an AST guard) enforces this. Certificates come from `python -m helao.helpers.helao_ca`. Operator guide, including browser import, Windows key ACLs, expiry, CA rotation and the rollout gates: `docs/tls.md`. The end-to-end proof is the `goldentls` config (`test` deployment), with `test_goldentls_e2e.py` (opt-in, `HELAO_TLS_E2E=1`; never under `run_tests.py`), `tls_latency_gate.py` and `browser_check_tls.py` under `helao/deploy/test/tests/`.
+- `launch.py` strips `HELAO_TLS_*` from every child it spawns. Servers take TLS only from `tls:`, so the env vars are safe in an environment that also launches helao (e.g. a JupyterHub kernel env on a station host).
+- Under TLS the log collector binds `tcp://127.0.0.1`, and runners serve plaintext RPC on `127.0.0.1` only (no CURVE); they are local processes, never reachable from the LAN. `MicroOrch` feeds only Reflex servers on its own host and warns for each remote one it drops. The hot-reload `/runners_busy` probe and the runner feed ignore env proxies.
+- `dispatcher.HTTP_FALLBACKS` counts RPC-to-HTTP fallbacks; the latency gate requires zero.
+- These also apply with TLS off: pooled httpx clients with `keepalive_expiry=2.0` s, a Reflex chart relay that ignores `HTTP_PROXY`, forwards headers and times out after 30 s, the runner feed and busy probe ignoring env proxies, and `HEAD` on `/xy/buffers/<panel_id>` now answering (200/404; it was 405).
+
 ### Colours
 
 **`helao/ui/shared/palette.py` is the single source of every colour in both UI stacks. Never hardcode a colour anywhere else** — `helao/core/tests/test_palette.py` enforces this with an AST sweep and will fail. Contrast floors, the two theme seams (Bokeh's shadow-DOM reach, Tailwind v4's OKLCH divergence) and the sweeper's frozen calibration fixtures: `helao/ui/shared/CLAUDE.md`.

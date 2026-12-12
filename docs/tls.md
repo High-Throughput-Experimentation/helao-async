@@ -1,0 +1,370 @@
+# TLS for helao stations: operator guide
+
+TLS is opt-in, per config. When a config has a `tls:` block, every helao port a
+LAN client can reach requires mutual TLS: the client must present a
+certificate issued by the lab CA. Without the block, nothing changes.
+
+Top-level config keys, `tls:` included, are documented in
+`docs/config-schema.md`. Design and threat model: `docs/superpowers/specs/2026-12-11-tls-encryption-design.md`.
+
+## What changes in TLS mode
+
+| Listener | Plain mode | TLS mode |
+|---|---|---|
+| FastAPI action, orchestrator and operator servers (`port`) | `http`/`ws` | `https`/`wss`, client cert required |
+| Bokeh visualizers, plate aligner | `http`/`ws` | `https`/`wss`, client cert required |
+| ZMQ RPC (`port + 10000`) | plaintext | CURVE; keys enrolled over mTLS (`POST /_rpc_enroll`) |
+| Reflex frontend (`port`) | `http` | `https`, client cert required; relays the backend |
+| Reflex backend (`port + 1`) | config host | `127.0.0.1` only |
+| Log collector (`log_port`) | `tcp://127.0.0.1` | `tcp://127.0.0.1`, unchanged |
+| Runner RPC (a runner's `port + 10000`; the port is picked at random in 20000-40000) | the Reflex server's `host` | `127.0.0.1` only, plaintext, no CURVE |
+
+Runners are local processes, so in TLS mode they are reachable only from the
+station host itself. A port probe of the LAN address finds them unbound. For
+the same reason a runner's feed (the frames it pushes to the Reflex `/group`
+page) goes only to Reflex servers on its own host; for each Reflex server on
+another host it logs a warning and drops the feed. The Reflex backend binds
+loopback, so a remote one is unreachable from the runner anyway.
+
+Any client with a certificate from the lab CA has full access. There are no
+per-user roles.
+
+## 1. Create the lab CA (once)
+
+Run this on an admin machine, not on a station:
+
+```
+python -m helao.helpers.helao_ca init D:\helao_ca
+```
+
+This writes `ca.pem` (the certificate, safe to copy anywhere) and `ca.key`
+(the signing key). **Keep the CA directory offline**: on an encrypted USB
+stick or an admin laptop, with a backup. Anyone with `ca.key` can issue a
+certificate every station accepts. A station needs only `ca.pem`.
+
+## 2. Issue a station certificate
+
+One certificate per host, shared by every server in the group. Its SANs must
+cover every `host:` value in the station's config. `localhost` and
+`127.0.0.1` are always added.
+
+A TLS Reflex server's `host` cannot be `localhost`, `0.0.0.0` or `::`.
+It must be a name that appears in the station certificate's SANs (the
+station's hostname or FQDN). Reflex's browser client drops the port of an
+https backend URL on those hosts and connects to 443 instead, so the page
+would render and never connect. `launch.py` refuses such a config, naming the
+server, before anything starts.
+
+```
+python -m helao.helpers.helao_ca server D:\helao_ca STATION1 --san STATION1 --san station1.lab.example.edu
+```
+
+Copy `ca.pem`, `STATION1.pem` and `STATION1.key` to the station, for example
+to `C:\helao_pki\`, then add the block to the station's config:
+
+```yaml
+tls:
+  ca: C:\helao_pki\ca.pem
+  cert: C:\helao_pki\STATION1.pem
+  key: C:\helao_pki\STATION1.key
+```
+
+A relative path resolves against the config's `root:`.
+
+Before any server starts, `launch.py` checks the files. They must exist and
+parse, the key must match the cert, the cert must chain to the CA and carry
+serverAuth and clientAuth, it must not have expired, and its SANs must cover
+every `host:`, and a Reflex server's host must not be one of the names
+above. It also needs libzmq built with CURVE. Any failure aborts the launch with a message that names the
+file. The launcher warns when the cert expires within 30 days.
+
+## 3. Protect key files
+
+- **Linux:** `helao_ca` writes keys with mode 0600. Keep it that way:
+  `chmod 600 /path/STATION1.key`.
+- **Windows:** mode 0600 does not apply. Restrict the key to the account that
+  runs helao, plus SYSTEM and Administrators, from an elevated prompt:
+
+  ```
+  icacls C:\helao_pki\STATION1.key /inheritance:r /grant:r "%USERNAME%:R" "SYSTEM:F" "Administrators:F"
+  icacls C:\helao_pki\STATION1.key
+  ```
+
+  The second command shows the result. No other user or group should appear.
+  Do the same for every `<name>.key` and `.p12` you copy to a PC. `ca.key`
+  never leaves the CA directory.
+
+## 4. Issue client certificates (people, scripts, Jupyter)
+
+```
+python -m helao.helpers.helao_ca client D:\helao_ca alice --p12
+```
+
+`--p12` also writes `alice.p12`, a password-protected bundle for browsers. You
+are prompted for the password; it is never a command-line argument. Hand the
+`.p12` and its password over by separate channels.
+
+`python -m helao.helpers.helao_ca list D:\helao_ca` shows every issued
+certificate with its SANs, key usage and expiry date.
+
+## 5. Browsers
+
+A browser needs two imports: the lab CA as a trusted root (so the station's
+certificate is accepted), and the person's `.p12` (so the station accepts the
+browser).
+
+**Chrome and Edge on Windows** use the Windows certificate store:
+
+1. Copy `ca.pem` to `lab-ca.crt` and double-click it: *Install Certificate* →
+   *Current User* → *Place all certificates in the following store* →
+   *Trusted Root Certification Authorities*.
+2. Double-click `alice.p12`, choose *Current User*, enter the password, and
+   leave the store selection on automatic (*Personal*).
+3. Restart the browser. On the first visit it asks which certificate to
+   present; pick the lab one.
+
+**Chrome on Linux** uses the NSS database:
+
+```
+certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n helao-lab-ca -i ca.pem
+pk12util -d sql:$HOME/.pki/nssdb -i alice.p12
+```
+
+**Firefox keeps its own store** on every OS and ignores the steps above:
+
+1. *Settings* → *Privacy & Security* → *Certificates* → *View Certificates*.
+2. *Authorities* → *Import* → `ca.pem` → tick *Trust this CA to identify
+   websites*.
+3. *Your Certificates* → *Import* → `alice.p12` → enter the password.
+
+Without a certificate, the browser shows its own error (for example
+`ERR_BAD_SSL_CLIENT_AUTH_CERT` or "certificate required") before any helao
+page loads. That is the expected refusal, not a helao fault.
+
+## 6. Scripts and Jupyter
+
+A process that is not launched from a station config turns TLS on with three
+env vars. Either all three are set, or none is; a partial set is an error that
+names the missing variable.
+
+| Variable | Value |
+|---|---|
+| `HELAO_TLS_CA` | path to `ca.pem` |
+| `HELAO_TLS_CERT` | path to the person's `<name>.pem` |
+| `HELAO_TLS_KEY` | path to the person's `<name>.key` |
+
+Set them before the first helao import, for example in the first notebook
+cell:
+
+```python
+import os
+os.environ["HELAO_TLS_CA"] = r"C:\helao_pki\ca.pem"
+os.environ["HELAO_TLS_CERT"] = r"C:\helao_pki\alice.pem"
+os.environ["HELAO_TLS_KEY"] = r"C:\helao_pki\alice.key"
+```
+
+Or set them once per kernel, in the `env` map of the kernel's `kernel.json`.
+They take precedence over any config's `tls:` block. helao builds
+`https`/`wss` URLs and loads the certificate itself; scripts call the
+dispatcher as before.
+
+These variables never reach a station's servers: `launch.py` strips
+`HELAO_TLS_*` from every process it spawns, so servers take TLS only from the
+config's `tls:` block. Setting them in an environment that also launches
+helao is therefore safe.
+
+## 7. Jupyter / JupyterHub on a station host
+
+A station host running JupyterHub serves notebooks to several users, and each
+kernel is an off-host-style client of the station's servers. Give the kernels
+their own certificate, separate from the host's:
+
+1. On the CA machine, issue a client certificate (clientAuth only, so it
+   cannot serve):
+
+   ```
+   python -m helao.helpers.helao_ca client D:\helao_ca jupyter
+   ```
+
+2. Copy `ca.pem`, `jupyter.pem` and `jupyter.key` to the station host, for
+   example to `/etc/helao_pki/`. Make the client key readable only by the
+   group of hub users, and keep the host key readable only by the service
+   account that runs helao:
+
+   ```
+   sudo chown root:<hub-users-group> /etc/helao_pki/jupyter.pem /etc/helao_pki/jupyter.key
+   sudo chmod 640 /etc/helao_pki/jupyter.pem /etc/helao_pki/jupyter.key
+   sudo chown <helao-service-account> /etc/helao_pki/STATION1.key
+   sudo chmod 600 /etc/helao_pki/STATION1.key
+   ```
+
+   Anyone in the hub users' group has full access to the station; that group's
+   membership is the access control. To cut one person off without rotating
+   the CA, remove them from the group. If they may have copied the key, rotate
+   the CA (section 10).
+
+3. Set the three variables for every kernel. Either use JupyterHub's
+   `jupyterhub_config.py`:
+
+   ```python
+   c.Spawner.environment = {
+       "HELAO_TLS_CA": "/etc/helao_pki/ca.pem",
+       "HELAO_TLS_CERT": "/etc/helao_pki/jupyter.pem",
+       "HELAO_TLS_KEY": "/etc/helao_pki/jupyter.key",
+   }
+   ```
+
+   or set them as env vars on the shared kernel environment: in conda,
+   `conda env config vars set -n <env> HELAO_TLS_CA=/etc/helao_pki/ca.pem ...`;
+   in pixi, the workspace's `[activation.env]` table. This is safe even when
+   the same environment launches helao, because `launch.py` strips
+   `HELAO_TLS_*` from the servers it spawns.
+
+4. Restart the hub (or users' servers) so new kernels pick the variables up.
+   From a notebook, `from helao.helpers import tls; tls.tls_enabled()` should
+   return `True`.
+
+## 8. Changes that apply with TLS off too
+
+The TLS work changed four things for every station, with or without a `tls:`
+block. The user accepted these:
+
+- The dispatcher's HTTP calls use pooled `httpx` clients, one per event loop
+  (or thread) and timeout profile, with `keepalive_expiry=2.0` s. An idle
+  connection is dropped after 2 s, so a restarted peer is reconnected.
+- The Reflex frontend's chart relay ignores `HTTP_PROXY`/`HTTPS_PROXY`,
+  forwards the request headers to the backend, and times out after 30 s.
+- The runner feed and the hot-reload `/runners_busy` probe ignore environment
+  proxies too (`trust_env=False`), so a station's `HTTP_PROXY` can no longer
+  capture those loopback calls.
+- `HEAD` on `/xy/buffers/<panel_id>` is now answered by the relay and the
+  backend (200, or 404 for an unknown panel). It returned 405 before.
+
+Runners serve their RPC on `127.0.0.1` in TLS mode only. With TLS off they
+bind as before.
+
+## 9. Expiry and renewal
+
+Host and client certificates last 2 years, the CA 10 years.
+
+- `helao_ca list <dir>` shows the expiry dates. Check it when planning a
+  station's maintenance.
+- `launch.py` warns from 30 days before a station certificate expires, and
+  refuses to launch once it has expired.
+- To renew, `helao_ca` refuses to overwrite an existing key, so move the old
+  `<name>.pem`/`<name>.key` aside first. Then issue again under the same name,
+  copy the new pair to the host, and relaunch.
+
+## 10. Revocation: rotate the CA
+
+There is no CRL. To revoke a lost key or a departed user, replace the CA:
+
+1. `helao_ca init` a **new** CA directory.
+2. Issue a new certificate for every station and every remaining user.
+3. Per station, in the rollout order below: install the new files, update the
+   `tls:` paths, and relaunch.
+4. In every browser, import the new root and the new `.p12`, then delete the
+   old root (Windows: `certmgr.msc` → *Trusted Root Certification
+   Authorities*; Firefox: *Authorities* tab). Until the old root is deleted, a
+   browser still trusts certificates the old CA signed.
+5. Destroy the old `ca.key`.
+
+## 11. Rollout
+
+A station with `tls:` rejects every plaintext caller, so get its off-host
+clients ready **before** its config changes: browsers with root + `.p12`,
+Jupyter users with env vars, and scripts on other hosts.
+
+Prerequisites and gates, none of which a `tls:` rollout may skip:
+
+- `harness/capture.py` still builds plaintext URLs, and the plaintext-URL guard
+  does not sweep `harness/`. Convert it before running golden captures against
+  a TLS station.
+- The `hte` deployment's smoke golden-capture scripts and
+  `browser_parity/check_aligner.py` hardcode `http://`. Convert them in the
+  `hte` repo before any `hte` station gets `tls:`.
+- The plaintext-URL guards in the `hte` and other deployment repos still count
+  findings per path. Rebuild them per literal, like the parent repo's guard
+  (`helao/core/tests/test_plaintext_url_guard.py`), so that a new literal in a
+  file that already has one is caught.
+- A Windows station needs a manual check that ZMQ CURVE and ZAP work (the ZAP
+  handler and libzmq's CURVE support) before its first `tls:` rollout. Linux
+  CI does not cover Windows. `launch.py` refuses a libzmq without CURVE, but
+  it does not exercise the handshake.
+
+1. `goldentls` on the dev workstation. Run the end-to-end test, the latency
+   gate and the browser check (below). The gate must pass.
+2. One low-risk station, together with its operator browsers and the Jupyter
+   users that reach it.
+3. The other stations, one at a time.
+
+## 12. Verification tools
+
+Run these from the repo root. Activate the helao env first
+(`source activate_helao.sh`; on Windows `activate_helao.bat`), then call
+`python` directly.
+
+| Tool | What it proves | Command |
+|---|---|---|
+| `helao/deploy/test/tests/test_goldentls_e2e.py` | No implied port on the LAN address answers plaintext, a no-cert TLS client, a foreign-CA client or plain ZMQ; one sequence completes | `HELAO_TLS_E2E=1 python -m pytest helao/deploy/test/tests/test_goldentls_e2e.py -q` |
+| `helao/deploy/test/tests/tls_latency_gate.py` | Dispatch p50/p99 with TLS on stays within 0.5/2 ms of TLS off, with no HTTP fallback (`dispatcher.HTTP_FALLBACKS`) | `python helao/deploy/test/tests/tls_latency_gate.py` |
+| `helao/deploy/test/tests/browser_check_tls.py` | Bokeh and Reflex `/group` pages load only with a client cert and update live | scratch Playwright venv, below |
+
+**The end-to-end test** is opt-in: it does nothing without `HELAO_TLS_E2E=1`.
+It launches a whole group (the first run also builds the Reflex bundle) and
+takes minutes. Nothing else may be using goldentls's ports (8101-8102, 5102,
+5110-5111, 8190, 18101-18102). The test process acts as an off-host client with
+the operator certificate in `HELAO_TLS_*`, and the launcher is deliberately
+started with `HELAO_TLS_*` pointing at a foreign CA, to prove that `launch.py`
+strips them. **Do not run it under `run_tests.py`**: that runner's per-file
+timeout kills pytest before teardown and can orphan the group.
+
+**The latency gate** launches goldentls's orchestrator and sim server twice on
+127.0.0.1, TLS off and then TLS on (no Reflex, no Bokeh), in copies under a
+temp dir. Nothing else may be running on 8101-8102, 8190 or 18101-18102. It
+passes when on-p50 is at most off-p50 + 0.5 ms, on-p99 is at most off-p99 +
+2 ms, and no dispatch fell back to HTTP(S). It prints a table and exits 1 on
+failure; a failure blocks rollout.
+
+**The browser check** is not a pytest module and does not run in the helao
+env: Playwright lives in a scratch venv. It needs Playwright 1.46 or newer
+(for `client_certificates`), `certutil` (nss-tools) and Chromium from
+`playwright install chromium`. It shows the NSS approach for Chromium on
+Linux: a temporary HOME whose `$HOME/.pki/nssdb` trusts the lab CA, the same
+as an operator's browser, never ignoring certificate errors. Do not ignore
+certificate errors in a browser or a script.
+
+goldentls.yml binds 127.0.0.1, which a TLS Reflex server cannot use (section
+2), so launch a written copy hosted on a name in the station cert's SANs:
+
+```
+python - <<'EOF'
+import socket, tempfile
+from pathlib import Path
+from helao.deploy.test.tests import tls_group as g
+tmp = Path(tempfile.gettempdir()) / "helao-goldentls"
+host = socket.gethostname()
+pki = g.make_station_pki(tmp / "pki", [host])
+print(g.write_config(tmp, root=tmp, host=host, pki=pki))
+EOF
+bash ./helao.sh <printed path, .../goldentls.yml>   # another terminal; CTRL-x stops it
+
+python3 -m venv /tmp/pw-venv && /tmp/pw-venv/bin/pip install playwright==1.62.0
+/tmp/pw-venv/bin/python -m playwright install chromium
+/tmp/pw-venv/bin/python helao/deploy/test/tests/browser_check_tls.py [--pki DIR] [--host H]
+```
+
+Per page it checks that: (1) without a client certificate, with the CA
+trusted, the page is refused (a refusal naming `ERR_CERT` is a FAIL, because
+the CA is not trusted and the refusal proves nothing); (2) with the operator
+certificate the page loads without page errors; (3) after the script starts a
+sim acquisition and an orchestrator wait over mTLS, the page's websockets
+receive frames; (4) every request and websocket goes to the page's own port,
+never Reflex's backend at port + 1. `--url URL` (repeatable) checks only 1, 2
+and 4 on those URLs, for a stub server.
+
+To check a station by hand from another PC, these must all fail:
+`curl http://STATION1:<port>/get_status` and
+`curl --cacert ca.pem -X POST https://STATION1:<port>/get_status`. This one
+must succeed:
+`curl --cacert ca.pem --cert alice.pem --key alice.key -X POST https://STATION1:<port>/get_status`.
