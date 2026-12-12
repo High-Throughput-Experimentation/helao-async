@@ -533,6 +533,8 @@ class RPCClient:
         self._lock = asyncio.Lock()
         # Detached (reader, socket) pairs awaiting their delayed close.
         self._retired: dict[asyncio.TimerHandle, tuple[asyncio.Task, Any]] = {}
+        # Latest reply deadline (loop time) among calls sent on each socket.
+        self._deadline: dict[Any, float] = {}
 
     async def _ensure_started(self) -> None:
         """Lazily connect the DEALER socket and spawn the reader task.
@@ -625,6 +627,9 @@ class RPCClient:
             )
             await sock.send(_REQ_ENCODER.encode(req))
             wait = timeout if timeout is not None else self.default_timeout
+            self._deadline[sock] = max(
+                self._deadline.get(sock, 0.0), asyncio.get_running_loop().time() + wait
+            )
             resp: RPCResponse = await asyncio.wait_for(fut, timeout=wait)
         except asyncio.TimeoutError:
             self._pending.pop(req_id, None)
@@ -642,7 +647,7 @@ class RPCClient:
         return resp.result
 
     def _detach(self, sock: zmq.asyncio.Socket) -> None:
-        """Stop using ``sock`` for new calls; close it after ``default_timeout``.
+        """Stop using ``sock`` for new calls; close it once its last call's deadline passes.
 
         Concurrent in-flight calls on the old socket keep their reader until
         then, so their replies are not lost (and not re-sent, which would run
@@ -659,9 +664,11 @@ class RPCClient:
             self._retired.pop(handle, None)
             if reader is not None:
                 reader.cancel()
+            self._deadline.pop(sock, None)
             sock.close(linger=0)
 
-        handle = loop.call_later(self.default_timeout, finish)
+        delay = max(0.0, self._deadline.get(sock, 0.0) - loop.time())
+        handle = loop.call_later(delay, finish)
         self._retired[handle] = (reader, sock)  # type: ignore[assignment]
 
     async def close(self) -> None:
@@ -672,6 +679,7 @@ class RPCClient:
                 reader.cancel()
             sock.close(linger=0)
         self._retired.clear()
+        self._deadline.clear()
         if self._reader is not None:
             self._reader.cancel()
             try:

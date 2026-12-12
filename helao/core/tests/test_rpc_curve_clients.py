@@ -164,9 +164,30 @@ async def test_timeout_keeps_old_reader_for_inflight_replies(tmp_path, monkeypat
         assert client._socket is None
         assert not old.closed  # kept alive for the in-flight call
         assert await inflight == "late"
-        await asyncio.sleep(1.6)  # default_timeout elapses
+        await asyncio.sleep(3.0)  # the in-flight call's deadline (3.0 s) passes
         assert old.closed
         assert not client._retired
+    finally:
+        await client.close()
+        await disp.close()
+
+
+@pytest.mark.asyncio
+async def test_retired_socket_lives_until_longest_inflight_deadline(
+    tmp_path, monkeypatch
+):
+    """A long in-flight call (timeout > default_timeout) still gets its reply."""
+    tls_env(monkeypatch, make_pki(tmp_path))
+    disp, port = await _dispatcher(True)  # "slow" finishes after 0.5 s
+    monkeypatch.setattr(curve, "ensure_enrolled", _fake_enroll(disp, [])[0])
+    client = RPCClient(HOST, port, default_timeout=0.2)  # < handler time
+    try:
+        assert await client.call("echo", x=1) == 1
+        inflight = asyncio.create_task(client.call("slow", timeout=3.0))
+        await asyncio.sleep(0.05)
+        with pytest.raises(asyncio.TimeoutError):
+            await client.call("slow", timeout=0.1)  # detaches; default 0.2 s
+        assert await inflight == "late"
     finally:
         await client.close()
         await disp.close()
