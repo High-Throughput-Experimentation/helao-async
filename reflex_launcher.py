@@ -479,6 +479,29 @@ def relay_routes(tls: bool) -> list:
     return routes
 
 
+#: Response headers uvicorn adds itself; relaying the backend's too would send each twice.
+_DROP_RESPONSE_HEADERS = _DROP_HEADERS | {"date", "server"}
+
+
+def unsafe_path(path: str, raw_path: bytes = b"") -> bool:
+    """Whether a request path could name a different route once the backend
+    (or httpx) resolves it.
+
+    ``path`` is the percent-decoded ASGI path. A ``.``/``..`` segment (also
+    from ``%2e%2e``), a backslash, or an empty segment between slashes is
+    resolved by httpx before sending, so ``/_upload/../docs`` would reach a
+    route the list never matched. ``raw_path`` still carries encoded slashes
+    and backslashes, which decoding hides.
+    """
+    segments = path.split("/")
+    if any(seg in (".", "..") for seg in segments) or "\\" in path:
+        return True
+    if any(seg == "" for seg in segments[1:-1]):
+        return True
+    raw = raw_path.split(b"?", 1)[0].lower()
+    return b"%2f" in raw or b"%5c" in raw
+
+
 def relayed(routes, path: str, method: str) -> bool:
     """Whether a request for ``path`` is relayed (``method="WEBSOCKET"`` for an upgrade)."""
     return any(
@@ -507,20 +530,35 @@ class BackendRelay:
 
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
-        if kind == "http" and relayed(self.routes, scope["path"], scope["method"]):
+        path = scope["path"]
+        # Match and forward the same, validated path (see unsafe_path). Only a
+        # relayed route is refused; anything else goes to StaticFiles, which
+        # resolves its own paths safely.
+        bad = unsafe_path(path, scope.get("raw_path") or b"")
+        if kind == "http" and relayed(self.routes, path, scope["method"]):
             from starlette.requests import Request
+            from starlette.responses import Response
 
-            response = await self._http(Request(scope, receive))
+            response = (
+                Response("not found", 404)
+                if bad
+                else await self._http(Request(scope, receive))
+            )
             await response(scope, receive, send)
-        elif kind == "websocket" and relayed(self.routes, scope["path"], "WEBSOCKET"):
+        elif kind == "websocket" and relayed(self.routes, path, "WEBSOCKET"):
             from starlette.websockets import WebSocket
 
-            await self._websocket(WebSocket(scope, receive, send))
+            socket = WebSocket(scope, receive, send)
+            if bad:
+                await socket.close(code=1008)
+            else:
+                await self._websocket(socket)
         else:
             await self.app(scope, receive, send)
 
     async def _http(self, request):
         """Forward method, path, query, headers and body; return the backend's answer."""
+        from starlette.requests import ClientDisconnect
         from starlette.responses import Response
 
         from helao.helpers.dispatcher import get_http_client
@@ -533,12 +571,17 @@ class BackendRelay:
             if key not in _DROP_HEADERS
         ]
         try:
+            body = await request.body()
+        except ClientDisconnect:
+            # The browser left mid-upload: nobody to answer, nothing to forward.
+            return Response(status_code=499)
+        try:
             # The pooled inter-server client: trust_env=False (a station's
             # HTTP_PROXY must never capture this loopback hop) and a keepalive
             # shorter than uvicorn's. Never ``async with`` it: that closes the pool.
             client = await get_http_client(httpx.Timeout(RELAY_TIMEOUT, connect=5.0))
             upstream = await client.request(
-                request.method, url, headers=headers, content=await request.body()
+                request.method, url, headers=headers, content=body
             )
         except httpx.HTTPError as exc:
             # The chart keeps its last good frame on a non-200, so a backend
@@ -546,9 +589,9 @@ class BackendRelay:
             return Response(f"backend unreachable: {exc}", 502)
         response = Response(upstream.content, upstream.status_code)
         response.raw_headers += [
-            (key.encode("latin-1"), value.encode("latin-1"))
-            for key, value in upstream.headers.multi_items()
-            if key.lower() not in _DROP_HEADERS
+            (key, value)
+            for key, value in upstream.headers.raw
+            if key.decode("latin-1").lower() not in _DROP_RESPONSE_HEADERS
         ]
         return response
 
@@ -589,7 +632,6 @@ class BackendRelay:
             # "cannot connect" state, which is what a dead backend is.
             await browser.close(code=1011)
             return
-        await browser.accept(subprotocol=backend.subprotocol)
 
         async def browser_to_backend():
             while True:
@@ -606,11 +648,15 @@ class BackendRelay:
                 else:
                     await browser.send_bytes(data)
 
-        tasks = [
-            asyncio.create_task(browser_to_backend()),
-            asyncio.create_task(backend_to_browser()),
-        ]
+        tasks: list = []
         try:
+            await browser.accept(subprotocol=backend.subprotocol)
+            tasks.extend(
+                (
+                    asyncio.create_task(browser_to_backend()),
+                    asyncio.create_task(backend_to_browser()),
+                )
+            )
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for task in tasks:

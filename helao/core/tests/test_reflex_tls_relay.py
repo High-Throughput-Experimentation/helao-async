@@ -272,3 +272,181 @@ def test_serve_frontend_with_tls_off_is_plain_and_unchanged(
     assert not any(k.startswith("ssl_") for k in seen)
     assert seen["app"].backend_url == "http://station5:5011"
     assert not rl.relayed(seen["app"].routes, "/_event/", "WEBSOCKET")
+
+
+# --- Fix round 1: path validation and relay hygiene ---------------------------
+
+
+class _Recording:
+    """ASGI wrapper noting every path that reaches the stub backend."""
+
+    def __init__(self, app, seen):
+        self.app, self.seen = app, seen
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            self.seen.append(scope["path"])
+        await self.app(scope, receive, send)
+
+
+def _raw_get(port, target):
+    """GET with the request target untouched (httpx would resolve ``..``)."""
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.putrequest("GET", target, skip_host=False, skip_accept_encoding=True)
+        conn.endheaders()
+        resp = conn.getresponse()
+        return resp.status, resp.read(), resp.getheaders()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/_upload/../docs",
+        "/_upload/..%2Fdocs",
+        "/_event/../../openapi.json",
+        "/_upload/%2e%2e/runners/K/frame",
+        "/ping/../runners/K/frame",
+        "/_upload//docs",
+        "/_upload/%5c..%5cdocs",
+    ],
+)
+def test_relay_refuses_dot_segment_and_encoded_paths(tls_off, bundle, target):
+    seen: list = []
+    with _serve(_Recording(_stub_backend(), seen)) as backend_port:
+        front = rl.frontend_app(str(bundle), f"http://127.0.0.1:{backend_port}", True)
+        with _serve(front) as port:
+            status, _, _ = _raw_get(port, target)
+    assert status == 404, target
+    assert seen == [], f"{target} reached the backend as {seen}"
+
+
+@pytest.mark.asyncio
+async def test_relay_refuses_a_dot_segment_websocket(tls_off, bundle):
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import WebSocketException
+
+    seen: list = []
+    with _serve(_Recording(_stub_backend(), seen)) as backend_port:
+        front = rl.frontend_app(str(bundle), f"http://127.0.0.1:{backend_port}", True)
+        with _serve(front) as port:
+            with pytest.raises((OSError, WebSocketException)):
+                async with connect(
+                    f"ws://127.0.0.1:{port}/_event/../x", proxy=None
+                ) as ws:
+                    await ws.recv()
+    assert seen == []
+
+
+def test_relay_still_serves_static_pages(tls_off, bundle):
+    (bundle / "assets").mkdir()
+    (bundle / "assets" / "app.js").write_text("js", encoding="utf-8")
+    with _serve(_stub_backend()) as backend_port:
+        front = rl.frontend_app(str(bundle), f"http://127.0.0.1:{backend_port}", True)
+        with _serve(front) as port:
+            for target, text in (
+                ("/runners", "runners page"),
+                ("/runners/", "runners page"),
+                ("/assets/app.js", "js"),
+            ):
+                status, body, headers = _raw_get(port, target)
+                if target == "/runners":
+                    # StaticFiles redirects a directory to its slash form; what
+                    # matters is that it is not a backend 404/405.
+                    assert status == 307, target
+                    assert dict(headers)["location"].endswith("/runners/")
+                    continue
+                assert status == 200, target
+                assert text in body.decode(), target
+
+
+def test_relay_headers_pass_utf8_and_are_not_duplicated(tls_off, bundle):
+    backend = FastAPI()
+
+    @backend.get("/ping")
+    async def ping():
+        resp = Response("x")
+        resp.raw_headers.append((b"x-utf", "é".encode("utf-8")))
+        return resp
+
+    with _serve(backend) as backend_port:
+        front = rl.frontend_app(str(bundle), f"http://127.0.0.1:{backend_port}", True)
+        with _serve(front) as port:
+            import http.client
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("GET", "/ping")
+            resp = conn.getresponse()
+            names = [k.lower() for k, _ in resp.getheaders()]
+            assert resp.status == 200
+            assert names.count("date") == 1 and names.count("server") == 1
+            assert resp.getheader("x-utf").encode("latin-1") == "é".encode("utf-8")
+            conn.close()
+
+
+@pytest.mark.asyncio
+async def test_relay_ignores_a_client_that_disconnects_mid_body(monkeypatch):
+    from starlette.requests import ClientDisconnect
+
+    from helao.helpers import dispatcher
+
+    async def no_client(*_):
+        raise AssertionError("backend called without a body")
+
+    monkeypatch.setattr(dispatcher, "get_http_client", no_client)
+
+    class Req:
+        method = "POST"
+        headers = {}
+
+        class url:
+            path = "/ping"
+            query = ""
+
+        async def body(self):
+            raise ClientDisconnect()
+
+    relay = rl.BackendRelay(None, "http://127.0.0.1:1", [])
+    resp = await relay._http(Req())
+    assert resp.status_code == 499
+
+
+@pytest.mark.asyncio
+async def test_websocket_closes_the_backend_when_accept_fails(monkeypatch):
+    import websockets.asyncio.client as ws_client
+
+    closed = []
+
+    class Backend:
+        subprotocol = None
+
+        async def close(self):
+            closed.append(True)
+
+    async def fake_connect(*_, **__):
+        return Backend()
+
+    monkeypatch.setattr(ws_client, "connect", fake_connect)
+
+    class Browser:
+        scope = {}
+        headers = {}
+
+        class url:
+            path = "/_event/"
+            query = ""
+
+        async def accept(self, **_):
+            raise RuntimeError("browser gone")
+
+        async def close(self, **_):
+            pass
+
+    relay = rl.BackendRelay(None, "http://127.0.0.1:1", [])
+    with pytest.raises(RuntimeError):
+        await relay._websocket(Browser())
+    assert closed == [True]
