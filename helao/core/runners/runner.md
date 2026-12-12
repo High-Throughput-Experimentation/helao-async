@@ -41,3 +41,7 @@ Stop semantics:
 - The first SIGTERM (SIGINT, or CTRL_BREAK on Windows) is a cooperative stop. The runner dispatches nothing more, the in-flight action finishes, and the experiment/sequence is written as aborted. Exit 0.
 - A second signal cancels the runner task at once. Exit 130.
 - The page's Stop sends the first signal. Force kill (SIGKILL) is a separate button.
+
+TLS mode (a `tls` block in the config):
+- A runner binds its RPC on 127.0.0.1 only, plaintext, and advertises 127.0.0.1. Runners have no HTTPS server to enroll CURVE keys through. Config servers push status to it over loopback plaintext; the runner's own calls to config servers use CURVE.
+- The runner enrolls with each config server on `attach_to`. A failed enrollment is cached for `ENROLL_RETRY_S` (60 s), which blocks dispatch to that server for that long.

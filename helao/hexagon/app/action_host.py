@@ -32,6 +32,7 @@ installs the one it needs before its first route. This one installs a
 
 import asyncio
 import faulthandler
+import ipaddress
 import json
 import os
 import sys
@@ -559,6 +560,22 @@ class ActionHost(HelaoFastAPI):
 
     # -- state the routes operate on -----------------------------------------
 
+    def _is_runner(self, client_servkey: str, client_host: str) -> bool:
+        """True when a status subscriber is a runner, not a config server.
+
+        A runner's key is never a server key in the config (the runner
+        launcher refuses one, the Reflex registry reserves them), and in TLS
+        mode it advertises 127.0.0.1 and serves plaintext RPC there only. A
+        subscriber from another config advertises its real host and keeps
+        CURVE, so both conditions are required.
+        """
+        if client_servkey in (self.helao_cfg.get("servers") or {}):
+            return False
+        try:
+            return ipaddress.ip_address(client_host).is_loopback
+        except ValueError:
+            return client_host == "localhost"
+
     async def send_statuspackage(
         self,
         client_servkey: str,
@@ -587,6 +604,7 @@ class ActionHost(HelaoFastAPI):
             params_dict={"regular_task": "true" if action_name is None else "false"},
             json_dict=json_dict,
             retries=1,  # every caller retries; nested, 5 x 5 stalled ~25 min
+            loopback_rpc=self._is_runner(client_servkey, client_host),
         )
         return response, error_code
 
@@ -618,6 +636,7 @@ class ActionHost(HelaoFastAPI):
             params_dict=params_dict,
             json_dict=json_dict,
             retries=1,  # send_nonblocking_status retries
+            loopback_rpc=self._is_runner(client_servkey, client_host),
         )
         LOGGER.info(f"update_nonblocking request got response: {response}")
         return response, error_code

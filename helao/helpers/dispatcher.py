@@ -124,7 +124,7 @@ def _connect_budget(timeout: float) -> httpx.Timeout:
 # (e.g. test harnesses) can invoke ``aclose_all_rpc_clients()``.
 # ---------------------------------------------------------------------------
 
-_RPC_CLIENTS: dict[tuple[str, int], RPCClient] = {}
+_RPC_CLIENTS: dict[tuple[str, int, bool], RPCClient] = {}
 _RPC_CLIENTS_LOCK = asyncio.Lock()
 
 # Sibling cache for the sync (``zmq.REQ``-backed) clients used by
@@ -220,18 +220,19 @@ def _query_safe(params: dict) -> dict:
     return safe
 
 
-async def _get_rpc_client(host: str, port: int) -> RPCClient:
+async def _get_rpc_client(host: str, port: int, loopback: bool = False) -> RPCClient:
     """Return (or lazily create) the cached async RPC client for one peer.
 
     Args:
         host: Hostname or IP of the peer server.
         port: HTTP port; the matching RPC port is derived via
             :func:`derive_rpc_port`.
+        loopback: The peer is a runner (plaintext 127.0.0.1 in TLS mode).
 
     Returns:
-        The shared :class:`RPCClient` for ``(host, port)``.
+        The shared :class:`RPCClient` for ``(host, port, loopback)``.
     """
-    key = (host, port)
+    key = (host, port, loopback)
     client = _RPC_CLIENTS.get(key)
     if client is not None:
         return client
@@ -239,7 +240,10 @@ async def _get_rpc_client(host: str, port: int) -> RPCClient:
         client = _RPC_CLIENTS.get(key)
         if client is None:
             client = RPCClient(
-                host, derive_rpc_port(port), default_timeout=_RPC_PROBE_TIMEOUT
+                host,
+                derive_rpc_port(port),
+                default_timeout=_RPC_PROBE_TIMEOUT,
+                loopback=loopback,
             )
             _RPC_CLIENTS[key] = client
     return client
@@ -427,6 +431,7 @@ async def async_private_dispatcher(
     json_dict: dict = {},
     timeout: int = 60,
     retries: int = 5,
+    loopback_rpc: bool = False,
 ) -> tuple:
     """Call a private (non-action) endpoint on a peer server with RPC-then-HTTP fallback.
 
@@ -446,6 +451,8 @@ async def async_private_dispatcher(
         json_dict: JSON body for the HTTP path / kwargs for RPC.
         timeout: Per-request timeout in seconds.
         retries: Maximum HTTP retry attempts before giving up.
+        loopback_rpc: The peer is a runner: in TLS mode its RPC is plaintext
+            on 127.0.0.1 and is never enrolled with.
 
     Returns:
         ``(response, error_code)`` mirroring :func:`async_action_dispatcher`.
@@ -459,7 +466,7 @@ async def async_private_dispatcher(
     rpc_args.update(params_dict or {})
     rpc_args.update(json_dict or {})
     try:
-        client = await _get_rpc_client(host, port)
+        client = await _get_rpc_client(host, port, loopback_rpc)
         # `args=` (not `**rpc_args`) so a merged param/body key named `timeout`
         # cannot collide with call()'s own `timeout` kwarg.
         result = await client.call(

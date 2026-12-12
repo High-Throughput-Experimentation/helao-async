@@ -143,7 +143,8 @@ class MicroOrch:
 
         Args:
             server_key: Logical key used when subscribing to action servers.
-            host: Host the dispatcher will bind to.
+            host: Host the dispatcher will bind to. Forced to 127.0.0.1 when
+                ``world_cfg`` has a ``tls`` block (plaintext loopback RPC).
             port: HTTP-style logical port; the actual bind port is
                 ``derive_rpc_port(port)``.
             world_cfg: Optional world configuration providing peer server
@@ -160,7 +161,10 @@ class MicroOrch:
                 ``[]`` disables the feed.
         """
         self.server_key = server_key
-        self.host = host
+        # TLS mode: a runner has no HTTPS server to enroll CURVE keys through,
+        # so its RPC stays plaintext and bound to loopback (TLS phase 3). The
+        # host is also what attach_client and the /group feed advertise.
+        self.host = "127.0.0.1" if "tls" in (world_cfg or {}) else host
         # Logical (HTTP-style) port advertised to peers.  Action servers
         # call ``derive_rpc_port(port)`` to reach the dispatcher.
         self.port = port
@@ -358,7 +362,10 @@ class MicroOrch:
 
         Returns:
             ``True`` if already subscribed or the subscription succeeded;
-            ``False`` if the remote call failed.
+            ``False`` if the remote call failed. Under TLS a failed CURVE
+            enrollment with the server also returns ``False``, and the
+            failure is cached, so runner dispatch to that server is blocked
+            for ``ENROLL_RETRY_S`` seconds.
         """
         if server_name in self._subscribed:
             return True

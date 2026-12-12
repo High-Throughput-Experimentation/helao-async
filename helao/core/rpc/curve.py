@@ -245,21 +245,31 @@ def forget_server_key(host: str, port: int) -> None:
     _SERVER_KEYS.pop((host, port), None)
 
 
-def rpc_connect(sock: zmq.Socket, host: str, port: int) -> None:
+def rpc_connect(
+    sock: zmq.Socket, host: str, port: int, *, loopback: bool = False
+) -> None:
     """Connect an RPC client socket to ``host:port`` (the RPC port).
 
-    TLS off: the plain connect, as before. TLS on: CURVE with this process's
-    keypair and the enrolled server key, so enroll first.
+    TLS off: the plain connect, as before (``loopback`` changes nothing).
+    TLS on: CURVE with this process's keypair and the enrolled server key, so
+    enroll first. ``loopback=True`` marks a runner target: runners have no
+    HTTPS server to enroll through, so in TLS mode they serve plain RPC on
+    127.0.0.1 only, and the connect goes there, plaintext, never off-host
+    whatever ``host`` says.
 
     Raises:
-        EnrollError: TLS is on and ``host:port`` is not enrolled.
+        EnrollError: TLS is on, ``loopback`` is False, and ``host:port`` is
+            not enrolled.
     """
     if tls_enabled():
-        server_pub = _SERVER_KEYS.get((host, port))
-        if server_pub is None:
-            raise EnrollError(f"RPC peer {host}:{port} is not enrolled")
-        public, secret = client_keypair()
-        sock.curve_serverkey = server_pub
-        sock.curve_publickey = public
-        sock.curve_secretkey = secret
+        if loopback:
+            host = "127.0.0.1"
+        else:
+            server_pub = _SERVER_KEYS.get((host, port))
+            if server_pub is None:
+                raise EnrollError(f"RPC peer {host}:{port} is not enrolled")
+            public, secret = client_keypair()
+            sock.curve_serverkey = server_pub
+            sock.curve_publickey = public
+            sock.curve_secretkey = secret
     sock.connect(f"tcp://{host}:{port}")

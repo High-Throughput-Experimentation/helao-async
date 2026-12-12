@@ -53,7 +53,10 @@ class PushIngest:
 
     def rpc(self, host: str, port: int) -> RPCClient:
         if self._rpc is None:
-            self._rpc = RPCClient(host, port, default_timeout=RPC_TIMEOUT_S)
+            # Always a runner: plaintext 127.0.0.1 in TLS mode.
+            self._rpc = RPCClient(
+                host, port, default_timeout=RPC_TIMEOUT_S, loopback=True
+            )
         return self._rpc
 
     async def aclose(self) -> None:

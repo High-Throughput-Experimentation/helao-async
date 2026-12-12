@@ -514,7 +514,14 @@ class RPCClient:
     enrolls again (the server may have restarted with a new key).
     """
 
-    def __init__(self, host: str, port: int, default_timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        default_timeout: float = 5.0,
+        *,
+        loopback: bool = False,
+    ) -> None:
         """Configure the peer and per-call default timeout.
 
         Args:
@@ -522,10 +529,13 @@ class RPCClient:
             port: Its RPC port (``derive_rpc_port(http_port)``).
             default_timeout: Seconds to wait for a reply when ``call`` is
                 invoked without an explicit timeout.
+            loopback: The target is a runner. In TLS mode, connect plaintext
+                to 127.0.0.1 and never enroll (see ``curve.rpc_connect``).
         """
         self.host = host
         self.port = port
         self.default_timeout = default_timeout
+        self.loopback = loopback
         self._socket: Optional[zmq.asyncio.Socket] = None
         self._ids = itertools.count(1)
         self._pending: dict[int, asyncio.Future] = {}
@@ -547,13 +557,15 @@ class RPCClient:
         async with self._lock:
             if self._socket is not None:
                 return
-            if tls_enabled():
+            if tls_enabled() and not self.loopback:
                 await rpc_curve.ensure_enrolled(self.host, self.port)
             ctx = zmq.asyncio.Context.instance()
             sock = ctx.socket(zmq.DEALER)
             sock.setsockopt(zmq.LINGER, 0)
             try:
-                rpc_curve.rpc_connect(sock, self.host, self.port)
+                rpc_curve.rpc_connect(
+                    sock, self.host, self.port, loopback=self.loopback
+                )
             except BaseException:
                 sock.close(linger=0)
                 raise
@@ -633,7 +645,7 @@ class RPCClient:
             resp: RPCResponse = await asyncio.wait_for(fut, timeout=wait)
         except asyncio.TimeoutError:
             self._pending.pop(req_id, None)
-            if tls_enabled():
+            if tls_enabled() and not self.loopback:
                 # A restarted server has a new key and an evicted client key
                 # is refused; both look like this. Re-enroll next call.
                 rpc_curve.forget_server_key(self.host, self.port)

@@ -44,7 +44,7 @@ EXEMPT_PATHS: Final[dict[str, str]] = {
 ALLOWED: Final[dict[str, tuple[int, str]]] = {
     "helao/core/rpc/curve.py": (
         1,
-        "rpc_connect: the one ZMQ RPC client connect; CURVE-encrypted when TLS is on",
+        "rpc_connect: the one ZMQ RPC client connect; CURVE when TLS is on, except runner targets (loopback=True), which are plaintext to 127.0.0.1",
     ),
     "helao/core/rpc/zmq_rpc.py": (1, "ROUTER bind; CURVE in TLS mode"),
     "helao/core/runners/micro_orch.py": (

@@ -158,6 +158,7 @@ def test_status_packages_post_once_per_call(method):
     host = SimpleNamespace(
         actionservermodel=SimpleNamespace(get_fastapi_json=lambda **kw: {}),
         server_cfg={"host": "127.0.0.1", "port": 8003},
+        _is_runner=lambda *args: False,
     )
     kwargs: dict = dict(
         client_servkey="ORCH", client_host="127.0.0.1", client_port=8002
