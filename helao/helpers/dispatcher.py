@@ -36,7 +36,7 @@ from helao.core.rpc import (
     derive_rpc_port,
 )
 from helao.helpers import helao_logging as logging
-from helao.helpers.tls import client_context, http_url, tls_hint
+from helao.helpers.tls import client_context, http_url, tls_enabled, tls_hint
 
 from .premodels import Action
 
@@ -232,7 +232,8 @@ async def _get_rpc_client(host: str, port: int, loopback: bool = False) -> RPCCl
     Returns:
         The shared :class:`RPCClient` for ``(host, port, loopback)``.
     """
-    key = (host, port, loopback)
+    # TLS off: loopback changes nothing, so keep one client per peer.
+    key = (host, port, loopback and tls_enabled())
     client = _RPC_CLIENTS.get(key)
     if client is not None:
         return client

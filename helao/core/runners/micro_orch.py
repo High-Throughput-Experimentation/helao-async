@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ipaddress
 import os
+import socket
 import time
 import zipfile
 from collections.abc import Callable
@@ -64,6 +66,28 @@ from helao.helpers.time_utils import gen_uuid, set_time
 from helao.helpers.yml_tools import yml_finisher
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
+
+
+def _is_local_host(host: str) -> bool:
+    """True when ``host`` is a loopback address or names this machine."""
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return True
+    except ValueError:
+        if host == "localhost":
+            return True
+    names: set[str] = set()
+    try:
+        names = {socket.gethostname(), socket.getfqdn()}
+    except OSError:
+        pass
+    local = set(names)
+    for name in names:
+        try:
+            local.update(info[4][0] for info in socket.getaddrinfo(name, None))
+        except OSError:
+            pass
+    return host in local
 
 
 def _is_terminal(action_status: Optional[list[Any]]) -> bool:
@@ -365,11 +389,21 @@ class MicroOrch:
             ``False`` if the remote call failed. Under TLS a failed CURVE
             enrollment with the server also returns ``False``, and the
             failure is cached, so runner dispatch to that server is blocked
-            for ``ENROLL_RETRY_S`` seconds.
+            for ``ENROLL_RETRY_S`` seconds. Under TLS a server on another
+            host is refused with ``False`` and a warning, without an
+            ``attach_client`` call (a runner advertises 127.0.0.1 there).
         """
         if server_name in self._subscribed:
             return True
         client = self._client_for(server_name)
+        if "tls" in self.world_cfg and not _is_local_host(client.host):
+            # A runner advertises 127.0.0.1 under TLS, so a remote server
+            # would push its status to its own loopback and stall.
+            LOGGER.warning(
+                f"TLS: runner cannot subscribe to {server_name!r} on "
+                f"{client.host}: runners work only with same-host servers"
+            )
+            return False
         self._attach_tried.add(server_name)
         try:
             await client.call(

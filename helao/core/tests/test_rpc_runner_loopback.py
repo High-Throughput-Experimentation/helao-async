@@ -207,3 +207,36 @@ async def test_attach_to_a_tls_server_enrolls_once(tmp_path, monkeypatch):
             await c.close()
         await stop_uvicorn(server, task)
         await aclose_all_rpc_clients()
+
+
+@pytest.mark.asyncio
+async def test_attach_to_a_remote_server_is_refused_in_tls_mode(tmp_path, monkeypatch):
+    tls_env(monkeypatch, make_pki(tmp_path))
+    servers = {"REMOTE": {"host": "10.1.2.3", "port": 8002, "group": "action"}}
+    orch = _orch(str(tmp_path / "root"), "0.0.0.0", tls=True, servers=servers)
+    calls: list = []
+
+    async def fake_call(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(orch._client_for("REMOTE"), "call", fake_call)
+    assert await orch.attach_to("REMOTE") is False
+    assert calls == []
+    assert "REMOTE" not in orch._attach_tried
+
+
+@pytest.mark.asyncio
+async def test_rpc_client_cache_shares_the_client_when_tls_off(tmp_path, monkeypatch):
+    from helao.helpers.dispatcher import _get_rpc_client
+
+    _tls_off(monkeypatch)
+    try:
+        assert await _get_rpc_client("h", 8002, True) is await _get_rpc_client(
+            "h", 8002, False
+        )
+        tls_env(monkeypatch, make_pki(tmp_path))
+        assert await _get_rpc_client("h", 8002, True) is not await _get_rpc_client(
+            "h", 8002, False
+        )
+    finally:
+        await aclose_all_rpc_clients()

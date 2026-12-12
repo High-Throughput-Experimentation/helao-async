@@ -569,7 +569,7 @@ class ActionHost(HelaoFastAPI):
         subscriber from another config advertises its real host and keeps
         CURVE, so both conditions are required.
         """
-        if client_servkey in (self.helao_cfg.get("servers") or {}):
+        if client_servkey in (self.world_cfg.get("servers") or {}):
             return False
         try:
             return ipaddress.ip_address(client_host).is_loopback
