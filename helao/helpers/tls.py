@@ -252,7 +252,10 @@ def check_launch(cfg: dict) -> list[str]:
 
     # First, and needing no cert, so no early return below can hide a host problem.
     errors: list[str] = []
-    for key_, srv in (cfg.get("servers") or {}).items():
+    servers = cfg.get("servers")
+    if not isinstance(servers, dict):
+        servers = {}
+    for key_, srv in servers.items():
         if isinstance(srv, dict) and "reflex" in srv and srv.get("host"):
             problem = tls_host_problem(str(srv["host"]))
             if problem:
@@ -325,7 +328,7 @@ def check_launch(cfg: dict) -> list[str]:
     hosts = sorted(
         {
             str(srv["host"])
-            for srv in (cfg.get("servers") or {}).values()
+            for srv in servers.values()
             if isinstance(srv, dict) and srv.get("host")
         }
     )

@@ -754,6 +754,13 @@ def serve_frontend_then(bundle_dir: str, host: str, port: int, cleanup) -> None:
 
 
 if __name__ == "__main__":
+    # TLS comes from the config's tls: block only, as in build_reflex_bundle.py
+    # (and as launch.py's strip_tls_env leaves it for children): a shell's
+    # HELAO_TLS_* would make this launcher and the bundle build disagree on the
+    # baked URL and rebuild each other's bundle.
+    for _name in [k for k in os.environ if k.startswith("HELAO_TLS_")]:
+        del os.environ[_name]
+
     # Same handling as fast_launcher/bokeh_launcher: launch.py sets
     # HELAO_FORCE_COLOR when it pumps our output through its own tty stdout, so
     # emit raw ANSI and let the launcher's colorama translate it (which on

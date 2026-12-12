@@ -667,17 +667,24 @@ def test_build_env_in_tls_mode_points_the_browser_at_the_frontend_origin():
     assert env["HELAO_REFLEX_BACKEND_PORT"] == "5011"
 
 
-def test_tls_deploy_url_is_the_browsers_origin_to_reflexs_origin_check():
-    """reflex compares the websocket Origin to deploy_url's scheme://host[:port]
-    (lowercase host, default port dropped); no path or trailing slash."""
+def test_tls_deploy_url_becomes_reflexs_allowed_websocket_origin(monkeypatch):
+    """Feed build_env's REFLEX_DEPLOY_URL to reflex the way the backend reads it
+    (prod mode, env var) and pin the origin it allows. Private reflex API: this
+    should break loudly on an upgrade."""
+    import types
+
     from reflex import app as reflex_app
 
-    env = rl.build_env("golden.yml", "UI", "station5.lab", 5010, None, tls=True)
-    assert env["REFLEX_DEPLOY_URL"] == "https://station5.lab:5010"
-    check = reflex_app._SocketOriginCheck([env["REFLEX_DEPLOY_URL"]], False, 0)
-    assert check("https://station5.lab:5010", {})
-    assert not check("http://station5.lab:5010", {})
-    assert not check("https://station5.lab:5011", {})
+    env = rl.build_env("golden.yml", "UI", "Station5.Lab", 5010, None, tls=True)
+    assert env["REFLEX_DEPLOY_URL"] == "https://Station5.Lab:5010"
+    cfg = types.SimpleNamespace(
+        deploy_url=env["REFLEX_DEPLOY_URL"],
+        _non_default_attributes=set(),
+        cors_allowed_origins=["*"],
+    )
+    monkeypatch.setattr(reflex_app, "is_prod_mode", lambda: True)
+    monkeypatch.setattr(reflex_app, "get_config", lambda: cfg)
+    assert reflex_app._cors_allowed_origins() == ["https://station5.lab:5010"]
 
 
 def test_backend_binds_loopback_only_in_tls_mode():
@@ -697,3 +704,158 @@ def test_launcher_main_wires_tls_through_the_helpers():
     assert "backend_args(servPort, tls)" in src
     assert "build_env(confArg, server_key, servHost, servPort, root, tls)" in src
     assert "backend_bind = backend_host(servHost, tls)" in src
+
+
+def _run_main(monkeypatch, tmp_path, config, host="station5.lab", port=5010):
+    """Run reflex_launcher.py's real ``__main__`` up to the backend spawn.
+
+    Everything that would block, spawn or touch the host is replaced: the
+    backend Popen is a fake whose poll() says it exited, so the launcher takes
+    its start-failure exit right after Popen. Returns the recorded Popen call.
+    """
+    import runpy
+    import types
+
+    import colorama
+    import psutil
+
+    from helao.helpers import config_loader, parent_death
+    from helao.helpers import launcher_bootstrap as lb
+
+    calls = []
+
+    class FakePopen:
+        pid = 4999999
+        returncode = 1
+
+        def __init__(self, args, **kw):
+            calls.append((list(args), kw))
+
+        def poll(self):
+            return 1
+
+    log = types.SimpleNamespace(
+        error=lambda *a, **k: None,
+        info=lambda *a, **k: None,
+        warning=lambda *a, **k: None,
+    )
+    server = {"host": host, "port": port, "reflex": "x"}
+    config = {
+        **config,
+        "loaded_config_path": str(tmp_path / "configs" / "golden.yml"),
+        "servers": {"UI": server},
+    }
+    monkeypatch.setattr(config_loader, "CONFIG", config)
+    monkeypatch.setattr(lb, "launcher_bootstrap", lambda a, k: (config, server, log))
+    monkeypatch.setattr(parent_death, "arm_parent_death_signal", lambda: None)
+    monkeypatch.setattr(colorama, "init", lambda *a, **k: None)
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(os, "killpg", lambda *a: None)
+    monkeypatch.setattr(
+        psutil, "Process", lambda pid: (_ for _ in ()).throw(psutil.NoSuchProcess(pid))
+    )
+    import reflex_bundle
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    monkeypatch.setattr(reflex_bundle, "compute_stamp", lambda *a, **k: {})
+    monkeypatch.setattr(
+        reflex_bundle,
+        "resolve_bundle",
+        lambda *a, **k: types.SimpleNamespace(
+            source="config", path=str(bundle), reason=""
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "helao.ui.reflex.app", types.ModuleType("stub"))
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, addr: 1)
+    monkeypatch.setattr(sys, "argv", ["reflex_launcher.py", "golden", "UI"])
+    with pytest.raises(SystemExit):
+        runpy.run_path(rl.__file__, run_name="__main__")
+    assert len(calls) == 1, "the backend was never spawned"
+    return calls[0]
+
+
+def _tls_config(pki):
+    return {
+        "tls": {
+            "ca": str(pki["ca"]),
+            "cert": str(pki["server_cert"]),
+            "key": str(pki["server_key"]),
+        }
+    }
+
+
+def test_main_spawns_a_loopback_backend_with_https_urls_in_tls_mode(
+    monkeypatch, tmp_path
+):
+    from helao.core.tests.tls_fixtures import make_pki
+
+    from helao.helpers import tls
+
+    monkeypatch.setattr(tls, "_CACHE", [])
+    argv, kw = _run_main(monkeypatch, tmp_path, _tls_config(make_pki(tmp_path)))
+    i = argv.index("--backend-host")
+    assert argv[i : i + 2] == ["--backend-host", "127.0.0.1"]
+    assert kw["env"]["HELAO_REFLEX_API_URL"] == "https://station5.lab:5010"
+    assert kw["env"]["REFLEX_DEPLOY_URL"] == "https://station5.lab:5010"
+
+
+def test_main_with_tls_off_keeps_todays_backend(monkeypatch, tmp_path):
+    from helao.helpers import tls
+
+    monkeypatch.setattr(tls, "_CACHE", [])
+    argv, kw = _run_main(monkeypatch, tmp_path, {})
+    assert "--backend-host" not in argv
+    assert kw["env"]["HELAO_REFLEX_API_URL"] == "http://station5.lab:5011"
+    assert kw["env"]["REFLEX_DEPLOY_URL"] == "http://station5.lab:5010"
+
+
+def test_main_ignores_a_shells_helao_tls_vars(monkeypatch, tmp_path):
+    """A hand-run launcher decides TLS from the config only, like the bundle build."""
+    from helao.core.tests.tls_fixtures import make_pki, tls_env
+
+    from helao.helpers import tls
+
+    tls_env(monkeypatch, make_pki(tmp_path))
+    monkeypatch.setattr(tls, "_CACHE", [])
+    argv, kw = _run_main(monkeypatch, tmp_path, {})
+    assert "--backend-host" not in argv
+    assert kw["env"]["HELAO_REFLEX_API_URL"] == "http://station5.lab:5011"
+    assert not [k for k in kw["env"] if k.startswith("HELAO_TLS_")]
+
+
+def test_main_refuses_a_same_domain_host_in_tls_mode(monkeypatch, tmp_path):
+    from helao.core.tests.tls_fixtures import make_pki
+
+    from helao.helpers import tls
+
+    monkeypatch.setattr(tls, "_CACHE", [])
+    with pytest.raises(AssertionError, match="never spawned"):
+        _run_main(
+            monkeypatch, tmp_path, _tls_config(make_pki(tmp_path)), host="localhost"
+        )
+
+
+def test_frontend_serves_with_mtls_kwargs_only_in_tls_mode(monkeypatch, tmp_path):
+    import ssl
+
+    import uvicorn
+    from helao.core.tests.tls_fixtures import make_pki, tls_env
+
+    from helao.helpers import tls
+
+    seen = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.append(kw))
+    (tmp_path / "b").mkdir()
+    monkeypatch.setattr(tls, "_CACHE", [])
+    rl._serve_frontend(str(tmp_path / "b"), "station5.lab", 5010)
+    assert not [k for k in seen[-1] if k.startswith("ssl_")]
+
+    pki = make_pki(tmp_path)
+    tls_env(monkeypatch, pki)
+    rl._serve_frontend(str(tmp_path / "b"), "station5.lab", 5010)
+    kw = seen[-1]
+    assert kw["ssl_certfile"] == str(pki["server_cert"])
+    assert kw["ssl_keyfile"] == str(pki["server_key"])
+    assert kw["ssl_ca_certs"] == str(pki["ca"])
+    assert kw["ssl_cert_reqs"] == ssl.CERT_REQUIRED

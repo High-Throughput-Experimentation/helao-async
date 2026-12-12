@@ -152,6 +152,14 @@ def test_broken_cert_does_not_hide_the_reflex_host_problem(tmp_path):
     assert any("'localhost'" in e and "Reflex" in e for e in errors)
 
 
+def test_malformed_servers_block_is_not_a_crash(tmp_path):
+    pki = make_pki(tmp_path)
+    for bad in (["x"], "x", None):
+        cfg = _cfg(pki)
+        cfg["servers"] = bad
+        assert isinstance(tls.check_launch(cfg), list)
+
+
 def test_banner_off_prints_nothing(capsys):
     launch.print_tls_banner({"root": "/r", "servers": {}})
     assert capsys.readouterr().out == ""
