@@ -44,6 +44,7 @@ server.
 
 import argparse
 import functools
+import http.client
 import json
 import os
 import shutil
@@ -106,15 +107,31 @@ def _trigger(host: str, ctx: ssl.SSLContext) -> None:
     _post(f"https://{host}:{ORCH_PORT}/ORCH/wait?waittime={ACTIVITY_S}", ctx, {})
 
 
+def _port(parts) -> int:
+    return parts.port or {"https": 443, "wss": 443}.get(parts.scheme, 80)
+
+
+def _station_names(host: str) -> set[str]:
+    """Names meaning the station itself: the page's host, loopback, and (best
+    effort) the addresses the page's host resolves to."""
+    names = {host, "localhost", "127.0.0.1", "::1"}
+    try:
+        names |= {str(a[4][0]) for a in socket.getaddrinfo(host, None)}
+    except OSError:
+        pass
+    return names
+
+
 def _refused_without_cert(browser, url: str) -> str | None:
     """A problem text, or None when the no-cert context was refused for the right reason."""
     context = browser.new_context()
     try:
         resp = context.new_page().goto(url, wait_until="load", timeout=30000)
         print(f"no-cert context, {url}: status {resp.status if resp else 'none'}")
-        if resp is None or not resp.ok:
-            return None
-        return f"{url}: loaded WITHOUT a client certificate"
+        if resp is None:
+            return f"{url}: no response and no error without a client cert"
+        # Any HTTP status means the TLS handshake completed without a client cert.
+        return f"{url}: server answered ({resp.status}) without a client cert"
     except PlaywrightError as e:
         print(f"no-cert context, {url}: {str(e).splitlines()[0]}")
         if "ERR_CERT" in str(e):
@@ -137,7 +154,8 @@ def _check_page(browser, url: str, pki: Path, trigger) -> list[str]:
     )
     page = context.new_page()
     problems, errors, frames, urls = [], [], [], []
-    own_port = parts.port or 443
+    own_port = _port(parts)
+    station = _station_names(parts.hostname or "")
     page.on("pageerror", lambda e: errors.append(str(e)[:300]))
     page.on("request", lambda r: urls.append(r.url))
 
@@ -158,7 +176,7 @@ def _check_page(browser, url: str, pki: Path, trigger) -> list[str]:
             before = len(frames)
             try:
                 trigger()
-            except (urllib.error.URLError, OSError) as e:  # HTTPError, ssl.SSLError
+            except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
                 problems.append(f"{url}: trigger failed: {e}")
             else:
                 page.wait_for_timeout(LIVE_WINDOW_MS)
@@ -173,8 +191,7 @@ def _check_page(browser, url: str, pki: Path, trigger) -> list[str]:
             {
                 u
                 for u in urls
-                if urlsplit(u).scheme in ("https", "wss", "http", "ws")
-                and (urlsplit(u).port or 443) != own_port
+                if urlsplit(u).hostname in station and _port(urlsplit(u)) != own_port
             }
         )
         if stray:
