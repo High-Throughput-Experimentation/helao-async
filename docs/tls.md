@@ -62,7 +62,9 @@ python -m helao.helpers.helao_ca server D:\helao_ca STATION1 --san STATION1 --sa
 ```
 
 Copy `ca.pem`, `STATION1.pem` and `STATION1.key` to the station, for example
-to `C:\helao_pki\`, then add the block to the station's config:
+to `C:\helao_pki\` (or let `tools/helao_pki_push.sh` copy them, lock the key
+down and delete it from the CA directory: see *Scripted setup* in section 5),
+then add the block to the station's config:
 
 ```yaml
 tls:
@@ -143,6 +145,87 @@ pk12util -d sql:$HOME/.pki/nssdb -i alice.p12
 Without a certificate, the browser shows its own error (for example
 `ERR_BAD_SSL_CLIENT_AUTH_CERT` or "certificate required") before any helao
 page loads. That is the expected refusal, not a helao fault.
+
+### Scripted setup
+
+Three scripts in `tools/` do the copying and importing of sections 2 to 5 for
+one credential at a time. They do not issue certificates: that is still
+`python -m helao.helpers.helao_ca` (add `--p12` for a client). None of them
+takes a password as an argument; the `.p12` password is typed at a prompt.
+
+1. **On the CA machine**, `tools/helao_pki_push.sh` copies a credential to the
+   host that uses it over ssh, restricts it to one account, verifies the copy
+   by hash and then deletes the secret (`.key`, `.p12`) from the CA directory:
+
+   ```
+   tools/helao_pki_push.sh [-d DEST] CA_DIR NAME SSH_TARGET windows|linux ACCOUNT
+   ```
+
+   - The leaf's extended key usage decides: a certificate with "TLS Web Server
+     Authentication" is a station and pushes `ca.pem`, `NAME.pem`, `NAME.key`;
+     any other is a client and pushes `ca.pem`, `NAME.p12`. A client issued
+     without `--p12` is refused. `NAME` follows the `helao_ca` rule (a plain
+     stem, not `ca`), and `ca.key` is never pushed.
+   - `ACCOUNT` is the account that runs helao (station) or the browser user
+     (client). On Windows the script locks the directory (existing or new) to it,
+     SYSTEM and Administrators before anything is copied, then refuses unless
+     the directory is not a junction or link, is owned by SYSTEM or
+     Administrators and has access entries for only those three (a directory
+     another local user pre-created fails this: delete it and re-run; one the
+     script creates is given to Administrators). Each file is then locked the
+     same way. The check covers `DEST` itself only: with a custom `-d DEST`,
+     its parent directories must not be writable or deletable by non-admin
+     users. On Linux the secret is `0600`, owned by it; root can read it too.
+   - Files go to `C:\helao_pki` on Windows, `/etc/helao_pki` for a Linux
+     station, and the account's home for a Linux client. `-d DEST` overrides.
+   - `SSH_TARGET` logs in as an administrator (Windows) or a user with
+     passwordless sudo (Linux). No existing file is overwritten, except a
+     `ca.pem` identical to the CA's. On Linux the files go over ssh straight
+     into a root-run script, which removes any file it wrote if it fails partway
+     and leaves no temporary copy. A failed Windows copy or lock-down removes
+     the files it wrote (a pre-existing identical `ca.pem` is not re-sent or
+     removed). `DEST` and `ACCOUNT` must not contain control characters. On
+     Windows the script runs `powershell -EncodedCommand` over ssh, which
+     Defender or an EDR product may flag. If the Linux connection drops before
+     the hash comes back, the state of the target is unknown: check `DEST`
+     there. The key stays in the CA directory until the hash matches.
+
+2. **On the station, as the browser user, in a desktop session**, import the
+   pushed `.p12` and the lab CA:
+
+   - Windows: `powershell -ExecutionPolicy Bypass -File tools\import_client_cert.ps1 C:\helao_pki\NAME.p12 [-Firefox]`.
+     The key is stored non-exportable. `-Firefox` sets prefs in every Firefox
+     profile of that user (classic and Microsoft Store) so Firefox uses the
+     Windows store; with the `.p12` already deleted, `-Firefox` alone still does
+     that. The CA goes to `CurrentUser\Root`, which trusts it for every
+     purpose; the Linux import trusts it for TLS servers only (`C,,`). This
+     cannot run over an ssh key login: Windows protects the stored key with
+     the user's logon secret. A `user.js` with an unterminated `/*` comment is
+     left alone with a warning.
+   - Linux: `tools/import_client_cert.sh NAME.p12` imports into
+     `~/.pki/nssdb` (Chrome, Chromium) and every Firefox profile (including
+     snap, flatpak and `~/.config/mozilla`). Close Firefox first. It needs
+     `certutil`, `pk12util` (`libnss3-tools`) and `openssl`. The CA is trusted
+     under a per-CA nickname, so after a CA rotation the new CA is trusted too.
+
+   Both delete the `.p12` after a successful import (`-Keep` / `--keep` to
+   keep it), except when no Firefox profile was found for the Firefox request
+   (Windows `-Firefox`) or imported (Linux): the `.p12` is then kept with a
+   warning, so a later run can still use it. On Linux `--delete` removes it
+   anyway.
+
+For browsers on the station host itself, one shared client certificate per
+station (for example `STATION1-console`) imported into the account that runs
+helao is enough: whoever can log in as that account can use the station's
+pages. People who browse from other machines get their own `.p12`.
+
+**First Windows use.** The Windows paths of these scripts were checked by
+parsing every script they generate, not by running them on Windows. Push the
+first station credential while watching the output, then confirm on the
+station that `icacls C:\helao_pki` and `icacls C:\helao_pki\*` list only the
+helao account, `SYSTEM` and `Administrators`, and that the owner is
+`Administrators` (`dir /q C:\helao_pki`). If any step fails, the script keeps
+the secret in the CA directory; report the output before retrying.
 
 ## 6. Scripts and Jupyter
 
