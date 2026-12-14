@@ -627,5 +627,9 @@ def test_index_page_renders_both_link_sections(no_tls):
     from helao.ui.reflex.app import _index_page, route_map, server_links
 
     page = str(_index_page(route_map(_vis_cfg(), ["live"]), server_links(_LINK_CFG)))
-    assert "Bokeh servers (1)" in page and "Swagger UI (1)" in page
     assert "http://st1.lab:8001/docs" in page
+    sections = ("Bokeh servers (1)", "Swagger UI (1)", "Reflex routes")
+    order = [page.index(s) for s in sections]
+    assert order == sorted(order)
+    # the route rows sit inside the last section (the nav bar also links /live)
+    assert '"/live"' in page[order[2] :]

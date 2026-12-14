@@ -591,33 +591,40 @@ def _panel_page(title: str, targets: list, empty_note: str, route: str):
     )
 
 
-def _link_section(title: str, links: list):
-    """A collapsed ``<details>`` of external links (open state stays in the browser)."""
+def _section(summary: str, rows: list, open: bool = False):
+    """A ``<details>`` section; its open state stays in the browser."""
     return rx.el.details(
-        rx.el.summary(f"{title} ({len(links)})", style={"cursor": "pointer"}),
+        rx.el.summary(summary, style={"cursor": "pointer"}),
         rx.vstack(
-            *[
-                rx.hstack(
-                    rx.text(key, size="2", width="12em"),
-                    rx.link(url, href=url, is_external=True, size="2"),
-                    spacing="3",
-                )
-                for key, url in links
-            ],
+            *rows,
             align="start",
             spacing="1",
             padding_left="1.5em",
             padding_top="0.5em",
         ),
+        open=open,
     )
 
 
+def _link_section(title: str, links: list, open: bool = False):
+    """A section of external links, ``(label, url)`` each, opening in a new tab."""
+    rows = [
+        rx.hstack(
+            rx.text(key, size="2", width="12em"),
+            rx.link(url, href=url, is_external=True, size="2"),
+            spacing="3",
+        )
+        for key, url in links
+    ]
+    return _section(f"{title} ({len(links)})", rows, open)
+
+
 def _index_page(routes: dict, links: tuple[list, list] = ([], [])):
-    """Render the route index, then the Bokeh and Swagger UI link sections."""
+    """Render the index: Bokeh servers (open), Swagger UI, Reflex routes (open)."""
 
     def _entry(path, targets):
         row = rx.hstack(
-            rx.link(path, href=path),
+            rx.link(path, href=path, size="2"),
             rx.text(f"{len(targets)} panel(s)", size="1"),
             spacing="3",
         )
@@ -625,13 +632,14 @@ def _index_page(routes: dict, links: tuple[list, list] = ([], [])):
             return rx.cond(CredentialsState.has_credentials, row)
         return row
 
+    entries = [_entry(path, t) for path, t in routes.items() if path != "/"]
     return _page(
         "Routes",
         rx.vstack(
-            *[_entry(path, targets) for path, targets in routes.items() if path != "/"],
-            rx.divider(),
-            _link_section("Bokeh servers", links[0]),
+            _link_section("Bokeh servers", links[0], open=True),
             _link_section("Swagger UI", links[1]),
+            # no count: credential-gated routes are hidden at runtime
+            _section("Reflex routes", entries, open=True),
             align="start",
             spacing="2",
             padding_x="1em",
