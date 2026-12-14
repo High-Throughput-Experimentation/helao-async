@@ -19,6 +19,7 @@ __all__ = [
     "as_dict",
     "panel_targets",
     "route_map",
+    "server_links",
     "build_app",
     "app",
 ]
@@ -33,6 +34,7 @@ from fastapi import FastAPI
 from helao.helpers import config_loader
 from helao.helpers import helao_logging as logging
 from helao.helpers.launcher_bootstrap import load_alert_config
+from helao.helpers.tls import http_url
 
 
 def _load_backend_config() -> None:
@@ -346,6 +348,26 @@ def route_map(world_cfg: dict, pages, limit_vis=None) -> dict:
     return routes
 
 
+def server_links(world_cfg: dict) -> tuple[list, list]:
+    """Links for the route index: the group's Bokeh apps and Swagger UIs.
+
+    Each is a list of ``(server_key, url)`` in config order. A Bokeh server is
+    served at ``/<bokeh module>``; a FastAPI server's Swagger UI at ``/docs``.
+    URLs come from :func:`http_url`, so they are https under ``tls:``. An entry
+    without ``host``/``port`` is skipped.
+    """
+    bokeh, swagger = [], []
+    for key, cfg in (world_cfg.get("servers") or {}).items():
+        if not isinstance(cfg, dict) or not cfg.get("host") or not cfg.get("port"):
+            continue
+        host, port = str(cfg["host"]), int(cfg["port"])
+        if cfg.get("bokeh"):
+            bokeh.append((key, http_url(host, port, f"/{cfg['bokeh']}")))
+        if cfg.get("fast"):
+            swagger.append((key, http_url(host, port, "/docs")))
+    return bokeh, swagger
+
+
 def _error_card(title: str, detail: str):
     """Render a visible failure instead of a blank slot."""
     return rx.card(
@@ -569,8 +591,29 @@ def _panel_page(title: str, targets: list, empty_note: str, route: str):
     )
 
 
-def _index_page(routes: dict):
-    """Render the route index."""
+def _link_section(title: str, links: list):
+    """A collapsed ``<details>`` of external links (open state stays in the browser)."""
+    return rx.el.details(
+        rx.el.summary(f"{title} ({len(links)})", style={"cursor": "pointer"}),
+        rx.vstack(
+            *[
+                rx.hstack(
+                    rx.text(key, size="2", width="12em"),
+                    rx.link(url, href=url, is_external=True, size="2"),
+                    spacing="3",
+                )
+                for key, url in links
+            ],
+            align="start",
+            spacing="1",
+            padding_left="1.5em",
+            padding_top="0.5em",
+        ),
+    )
+
+
+def _index_page(routes: dict, links: tuple[list, list] = ([], [])):
+    """Render the route index, then the Bokeh and Swagger UI link sections."""
 
     def _entry(path, targets):
         row = rx.hstack(
@@ -586,6 +629,9 @@ def _index_page(routes: dict):
         "Routes",
         rx.vstack(
             *[_entry(path, targets) for path, targets in routes.items() if path != "/"],
+            rx.divider(),
+            _link_section("Bokeh servers", links[0]),
+            _link_section("Swagger UI", links[1]),
             align="start",
             spacing="2",
             padding_x="1em",
@@ -741,7 +787,8 @@ def build_app(world_cfg: dict, server_key: str):
         ],
     )
 
-    application.add_page(lambda: _index_page(routes), route="/", title="HELAO")
+    links = server_links(world_cfg)
+    application.add_page(lambda: _index_page(routes, links), route="/", title="HELAO")
     application.add_page(
         lambda: _panel_page(
             "Live visualizers",

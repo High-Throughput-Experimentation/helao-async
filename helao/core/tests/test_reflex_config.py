@@ -565,3 +565,67 @@ def test_an_unresolvable_panel_module_keeps_the_key_derived_socket():
     }
     target = panel_targets(cfg)[0]
     assert target.ws_path == "ws_data"
+
+
+_LINK_CFG = {
+    "servers": {
+        "ORCH": {
+            "host": "st1.lab",
+            "port": 8001,
+            "group": "orchestrator",
+            "fast": "async_orch2",
+        },
+        "VIS": {
+            "host": "st1.lab",
+            "port": 5002,
+            "group": "visualizer",
+            "bokeh": "live_visualizer",
+        },
+        "UI": {
+            "host": "st1.lab",
+            "port": 5110,
+            "group": "visualizer",
+            "reflex": "helao_ui",
+        },
+        "NOHOST": {"port": 8003, "fast": "x"},
+    }
+}
+
+
+@pytest.fixture
+def no_tls(monkeypatch):
+    from helao.helpers import tls
+
+    for var in ("HELAO_TLS_CA", "HELAO_TLS_CERT", "HELAO_TLS_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    tls.reset_tls_cache()
+    yield
+    tls.reset_tls_cache()
+
+
+def test_server_links_lists_bokeh_apps_and_swagger_docs(no_tls):
+    from helao.ui.reflex.app import server_links
+
+    bokeh, swagger = server_links(_LINK_CFG)
+    assert bokeh == [("VIS", "http://st1.lab:5002/live_visualizer")]
+    assert swagger == [("ORCH", "http://st1.lab:8001/docs")]
+
+
+def test_server_links_are_https_under_tls(tmp_path, monkeypatch, no_tls):
+    from helao.core.tests.tls_fixtures import make_pki, tls_env
+    from helao.helpers import tls
+    from helao.ui.reflex.app import server_links
+
+    tls_env(monkeypatch, make_pki(tmp_path))
+    tls.reset_tls_cache()
+    bokeh, swagger = server_links(_LINK_CFG)
+    assert bokeh[0][1] == "https://st1.lab:5002/live_visualizer"
+    assert swagger[0][1] == "https://st1.lab:8001/docs"
+
+
+def test_index_page_renders_both_link_sections(no_tls):
+    from helao.ui.reflex.app import _index_page, route_map, server_links
+
+    page = str(_index_page(route_map(_vis_cfg(), ["live"]), server_links(_LINK_CFG)))
+    assert "Bokeh servers (1)" in page and "Swagger UI (1)" in page
+    assert "http://st1.lab:8001/docs" in page
