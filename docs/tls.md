@@ -109,6 +109,15 @@ python -m helao.helpers.helao_ca client D:\helao_ca alice --p12
 are prompted for the password; it is never a command-line argument. Hand the
 `.p12` and its password over by separate channels.
 
+To issue many `.p12` files with one password, put it on the first line of a file
+and use `--p12-password-file FILE` instead of `--p12`. On Linux and macOS the
+file must not be readable by group or others (`chmod 600`). Keep it in the CA
+directory or another private place, never in a repository. One shared password
+means anyone who learns it can import every `.p12` they can also get hold of.
+
+A script or Jupyter kernel uses PEM files instead: issue without `--p12` and
+point `HELAO_TLS_CA`/`CERT`/`KEY` at `ca.pem`, `NAME.pem`, `NAME.key`.
+
 `python -m helao.helpers.helao_ca list D:\helao_ca` shows every issued
 certificate with its SANs, key usage and expiry date.
 
@@ -150,8 +159,8 @@ page loads. That is the expected refusal, not a helao fault.
 
 Three scripts in `tools/` do the copying and importing of sections 2 to 5 for
 one credential at a time. They do not issue certificates: that is still
-`python -m helao.helpers.helao_ca` (add `--p12` for a client). None of them
-takes a password as an argument; the `.p12` password is typed at a prompt.
+`python -m helao.helpers.helao_ca` (add `--p12` or `--p12-password-file` for a
+browser client). None of them takes a password as an argument.
 
 1. **On the CA machine**, `tools/helao_pki_push.sh` copies a credential to the
    host that uses it over ssh, restricts it to one account, verifies the copy
@@ -162,12 +171,17 @@ takes a password as an argument; the `.p12` password is typed at a prompt.
    ```
 
    - The leaf's extended key usage decides: a certificate with "TLS Web Server
-     Authentication" is a station and pushes `ca.pem`, `NAME.pem`, `NAME.key`;
-     any other is a client and pushes `ca.pem`, `NAME.p12`. A client issued
-     without `--p12` is refused. `NAME` follows the `helao_ca` rule (a plain
-     stem, not `ca`), and `ca.key` is never pushed.
-   - `ACCOUNT` is the account that runs helao (station) or the browser user
-     (client). On Windows the script locks the directory (existing or new) to it,
+     Authentication" is a station and pushes `ca.pem`, `NAME.pem`, `NAME.key`.
+     Any other is a client: with `NAME.p12` in the CA directory a browser
+     client (pushes `ca.pem`, `NAME.p12`), without it a PEM client for scripts
+     and Jupyter (pushes `ca.pem`, `NAME.pem`, `NAME.key`, like a station).
+     `NAME` follows the `helao_ca` rule (a plain stem, not `ca`), and `ca.key`
+     is never pushed.
+   - `ACCOUNT` is the account that runs helao (station), the browser user
+     (browser client) or the script user (PEM client). For a Linux station or
+     PEM client, `ACCOUNT` may instead be `:GROUP[,GROUP...]`: the key is then
+     `0640 root:GROUP`, and each further group gets read access by ACL (needs
+     `setfacl`, package `acl`). On Windows the script locks the directory (existing or new) to it,
      SYSTEM and Administrators before anything is copied, then refuses unless
      the directory is not a junction or link, is owned by SYSTEM or
      Administrators and has access entries for only those three (a directory
@@ -177,7 +191,8 @@ takes a password as an argument; the `.p12` password is typed at a prompt.
      its parent directories must not be writable or deletable by non-admin
      users. On Linux the secret is `0600`, owned by it; root can read it too.
    - Files go to `C:\helao_pki` on Windows, `/etc/helao_pki` for a Linux
-     station, and the account's home for a Linux client. `-d DEST` overrides.
+     station or PEM client, and the account's home for a Linux browser client.
+     `-d DEST` overrides.
    - `SSH_TARGET` logs in as an administrator (Windows) or a user with
      passwordless sudo (Linux). No existing file is overwritten, except a
      `ca.pem` identical to the CA's. On Linux the files go over ssh straight
@@ -213,6 +228,19 @@ takes a password as an argument; the `.p12` password is typed at a prompt.
    (Windows `-Firefox`) or imported (Linux): the `.p12` is then kept with a
    warning, so a later run can still use it. On Linux `--delete` removes it
    anyway.
+
+**Jupyter on a hub host.** One shared `jupyter` PEM client, readable by every
+hub user, lets each notebook enable TLS with one call (the private deployment's
+`tls_env.enable()` reads `/etc/helao_pki/jupyter.*`):
+
+```
+python -m helao.helpers.helao_ca client CA_DIR jupyter
+tools/helao_pki_push.sh CA_DIR jupyter HUB_HOST linux ':HUB_GROUP[,DOMAIN_GROUP]'
+```
+
+Every member of those groups can then present the `jupyter` certificate, so
+servers cannot tell hub users apart. For per-person accountability, issue one
+PEM client per person instead and push it with that person's account.
 
 For browsers on the station host itself, one shared client certificate per
 station (for example `STATION1-console`) imported into the account that runs

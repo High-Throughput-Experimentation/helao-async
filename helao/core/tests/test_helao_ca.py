@@ -3,6 +3,7 @@
 Spec: docs/superpowers/specs/2026-12-11-tls-encryption-design.md, sections 1 and 6.
 """
 
+import os
 import datetime as dt
 import ssl
 import sys
@@ -251,3 +252,71 @@ def test_cli_jupyter_client_cert_cannot_serve(tmp_path):
 def test_cli_without_ca_exits_1(tmp_path, capsys):
     assert helao_ca.main(["client", str(tmp_path), "bob"]) == 1
     assert "run `init" in capsys.readouterr().err
+
+
+def _pwfile(tmp_path, data: bytes, mode: int = 0o600):
+    f = tmp_path / "pw.txt"
+    f.write_bytes(data)
+    f.chmod(mode)
+    return f
+
+
+def test_cli_p12_password_file_skips_the_prompt(tmp_path, monkeypatch):
+    d = tmp_path / "pki"
+    helao_ca.init_ca(d)
+    _answers(monkeypatch)  # any prompt would raise StopIteration
+    f = _pwfile(tmp_path, b"s3cret\r\n")
+    assert helao_ca.main(["client", str(d), "dave", "--p12-password-file", str(f)]) == 0
+    pkcs12.load_key_and_certificates((d / "dave.p12").read_bytes(), b"s3cret")
+
+
+@pytest.mark.parametrize("data", [b"", b"\n", b"\nsecond line\n"])
+def test_cli_empty_password_file_writes_nothing(tmp_path, capsys, data):
+    d = tmp_path / "pki"
+    helao_ca.init_ca(d)
+    f = _pwfile(tmp_path, data)
+    assert helao_ca.main(["client", str(d), "dave", "--p12-password-file", str(f)]) == 1
+    assert "empty" in capsys.readouterr().err
+    assert not any((d / f"dave.{ext}").exists() for ext in ("pem", "key", "p12"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+def test_cli_group_readable_password_file_is_refused(tmp_path, capsys):
+    d = tmp_path / "pki"
+    helao_ca.init_ca(d)
+    f = _pwfile(tmp_path, b"pw\n", 0o640)
+    assert helao_ca.main(["client", str(d), "dave", "--p12-password-file", str(f)]) == 1
+    assert "chmod 600" in capsys.readouterr().err
+    assert not (d / "dave.pem").exists()
+
+
+def test_cli_missing_password_file_exits_1(tmp_path, capsys):
+    d = tmp_path / "pki"
+    helao_ca.init_ca(d)
+    missing = str(tmp_path / "nope")
+    assert (
+        helao_ca.main(["client", str(d), "dave", "--p12-password-file", missing]) == 1
+    )
+    assert not (d / "dave.pem").exists()
+
+
+def test_password_file_utf8_bom_is_skipped(tmp_path):
+    f = _pwfile(tmp_path, "﻿pässwort\n".encode("utf-8"))
+    assert helao_ca.read_password_file(f) == "pässwort".encode("utf-8")
+
+
+def test_utf16_password_file_is_refused(tmp_path, capsys):
+    d = tmp_path / "pki"
+    helao_ca.init_ca(d)
+    f = _pwfile(tmp_path, "pw\r\n".encode("utf-16"))  # PowerShell 5.1 `echo pw > f`
+    assert helao_ca.main(["client", str(d), "dave", "--p12-password-file", str(f)]) == 1
+    assert "UTF-8" in capsys.readouterr().err
+    assert not (d / "dave.pem").exists()
+
+
+def test_p12_and_password_file_are_exclusive(tmp_path):
+    f = _pwfile(tmp_path, b"pw\n")
+    with pytest.raises(SystemExit):
+        helao_ca.main(
+            ["client", str(tmp_path), "d", "--p12", "--p12-password-file", str(f)]
+        )

@@ -8,22 +8,27 @@
 #
 # NAME.pem decides what NAME is: a leaf whose extended key usage includes "TLS Web Server
 # Authentication" is a station (copies ca.pem + NAME.pem + NAME.key for the tls: block);
-# any other leaf is a client (copies ca.pem + NAME.p12, which ACCOUNT then imports into its
-# browser with tools/import_client_cert.{ps1,sh}; a client issued without --p12 is refused).
+# any other leaf is a client: with NAME.p12 a browser client (copies ca.pem + NAME.p12, which
+# ACCOUNT then imports with tools/import_client_cert.{ps1,sh}), without it a PEM client for
+# scripts and Jupyter (copies ca.pem + NAME.pem + NAME.key, read through HELAO_TLS_*).
 #
-# ACCOUNT is the one that uses the secret: the account that runs helao (station) or the
-# browser user (client). On Windows the directory and every file in it are restricted to
-# ACCOUNT, SYSTEM and Administrators (applied before the secret is copied, also to an
-# existing DEST); on Linux the secret is 0600 owned by ACCOUNT.
-# DEST defaults to C:\helao_pki (Windows), /etc/helao_pki (Linux station) or ACCOUNT's
-# home directory (Linux client). SSH_TARGET must log in as an administrator (Windows) or a
+# ACCOUNT is the one that uses the secret: the account that runs helao (station), the
+# browser user (browser client) or the script/notebook user (PEM client). On Windows the
+# directory and every file in it are restricted to ACCOUNT, SYSTEM and Administrators
+# (applied before the secret is copied, also to an existing DEST); on Linux the secret is
+# 0600 owned by ACCOUNT. Linux station or PEM client only: ACCOUNT ':GROUP[,GROUP...]'
+# makes the secret 0640 root:GROUP, each further GROUP added by ACL (needs setfacl), e.g.
+# every Jupyter user on a hub: ':jupyterhub-users,hte users'.
+# DEST defaults to C:\helao_pki (Windows), /etc/helao_pki (Linux station or PEM client) or
+# ACCOUNT's home directory (Linux browser client). SSH_TARGET must log in as an administrator (Windows) or a
 # user with passwordless sudo (Linux). Existing files are never overwritten, except an
 # identical ca.pem. After the copy is verified by hash, NAME.key and NAME.p12 are deleted
 # from CA_DIR; NAME.pem stays for `helao_ca list`. A failed copy removes what it wrote.
+# Issue with `helao_ca client CA_DIR NAME --p12-password-file FILE` to skip the prompt.
 # Windows note: Defender/EDR may flag the `powershell -EncodedCommand` this runs over ssh.
 set -euo pipefail
 
-usage() { sed -n '2,22s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '2,28s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 DEST=
 if [ "${1:-}" = -d ]; then
     [ $# -ge 2 ] || { echo "-d needs a DEST value" >&2; usage; }
@@ -43,8 +48,24 @@ case $EKU in
     *"TLS Web Server Authentication"*)
         KIND=station SECRET=$NAME.key FILES=(ca.pem "$NAME.pem" "$NAME.key") ;;
     *)
-        [ -f "$CA/$NAME.p12" ] || { echo "$NAME is a client certificate but $CA/$NAME.p12 is missing; reissue with --p12" >&2; exit 1; }
-        KIND=client SECRET=$NAME.p12 FILES=(ca.pem "$NAME.p12") ;;
+        if [ -f "$CA/$NAME.p12" ]; then
+            KIND=client SECRET=$NAME.p12 FILES=(ca.pem "$NAME.p12")
+        else
+            KIND=pem SECRET=$NAME.key FILES=(ca.pem "$NAME.pem" "$NAME.key")
+            echo "$NAME is a client without $NAME.p12: pushing it as a PEM client (unencrypted key for scripts/Jupyter)" >&2
+        fi ;;
+esac
+case $ACCT in
+    :*)
+        [ "$OS" = linux ] && [ $KIND != client ] ||
+            { echo "ACCOUNT ':GROUP' is for a Linux station or PEM client only" >&2; exit 2; }
+        if (LC_ALL=C; [[ $ACCT == *[[:cntrl:]]* || $ACCT == *, || $ACCT == : ]]); then
+            echo "bad ACCOUNT '$ACCT': ':GROUP[,GROUP...]' with no control characters or empty group" >&2; exit 2
+        fi
+        IFS=, read -ra GROUPS_ <<<"${ACCT#:}"
+        for g in "${GROUPS_[@]}"; do
+            case $g in '' | -*) echo "bad group '$g' in ACCOUNT '$ACCT'" >&2; exit 2 ;; esac
+        done ;;
 esac
 [ "$(basename "$SECRET")" != ca.key ] || { echo "refusing to push ca.key" >&2; exit 2; }
 for f in "${FILES[@]}"; do [ -f "$CA/$f" ] || { echo "missing $CA/$f" >&2; exit 1; }; done
@@ -137,15 +158,22 @@ icacls \$s"); then
     fi
 else
     rc=0
-    ENTRY=$("${SSH[@]}" "getent passwd $(printf %q "$ACCT")" </dev/null) || rc=$?
+    if [[ $ACCT == :* ]]; then
+        "${SSH[@]}" "getent group $(printf '%q ' "${GROUPS_[@]}")" </dev/null >/dev/null || rc=$?
+    else
+        ENTRY=$("${SSH[@]}" "getent passwd $(printf %q "$ACCT")" </dev/null) || rc=$?
+    fi
     case $rc in
         0) ;;
-        2) echo "no account $ACCT on $T" >&2; exit 1 ;;
+        2) echo "no account (or one of the groups) $ACCT on $T" >&2; exit 1 ;;
         *) echo "ssh to $T failed (rc=$rc)" >&2; exit 1 ;;
     esac
-    HOME_DIR=$(echo "$ENTRY" | cut -d: -f6)
-    [ -n "$HOME_DIR" ] || { echo "account $ACCT on $T has no home directory" >&2; exit 1; }
-    [ -n "$DEST" ] || { [ $KIND = client ] && DEST=$HOME_DIR || DEST=/etc/helao_pki; }
+    if [ $KIND = client ]; then
+        HOME_DIR=$(echo "$ENTRY" | cut -d: -f6)
+        [ -n "$HOME_DIR" ] || { echo "account $ACCT on $T has no home directory" >&2; exit 1; }
+        DEST=${DEST:-$HOME_DIR}
+    fi
+    DEST=${DEST:-/etc/helao_pki}
     # The files travel on stdin into a root-run script that unpacks them into a root-owned
     # 0700 temp dir it removes itself: no key copy exists on the target outside DEST.
     read -r -d '' REMOTE <<'EOF' || true
@@ -157,15 +185,28 @@ cleanup() { rc=$?; rm -rf "$t"; [ $rc = 0 ] || for f in ${w[@]+"${w[@]}"}; do rm
 trap cleanup EXIT
 tar -x --no-same-owner -f - -C "$t"
 for f in "${@:2}"; do [ ! -e "$d/$f" ] || { echo "$d/$f exists; move it aside first" >&2; exit 1; }; done
+g=()  # ':GROUP[,GROUP...]': secret 0640 root:first group, the rest by ACL
+if [[ $a == :* ]]; then
+    IFS=, read -ra g <<<"${a#:}"
+    [ ${#g[@]} -lt 2 ] || command -v setfacl >/dev/null || { echo "more than one group needs setfacl (package acl)" >&2; exit 1; }
+fi
 if [ -e "$d/ca.pem" ]; then
     [ "$(sha256sum "$d/ca.pem" | cut -c1-64)" = "$ca_sha" ] || { echo "$d/ca.pem differs from this CA's" >&2; exit 1; }
 else
     [ -d "$d" ] || install -d -m 0755 "$d"  # never re-mode an existing dir (a home)
     install -m 0644 -o root -g root "$t/ca.pem" "$d/"; w+=(ca.pem)
 fi
-if [ "$kind" = station ]; then install -m 0644 -o root -g root "$t/$2" "$d/"; w+=("$2"); fi
+if [ "$kind" != client ]; then install -m 0644 -o root -g root "$t/$2" "$d/"; w+=("$2"); fi
 s=${*: -1}
-install -m 0600 -o "$a" "$t/$s" "$d/"; w+=("$s")
+if [ ${#g[@]} -gt 0 ]; then
+    w+=("$s"); install -m 0640 -o root -g "${g[0]}" "$t/$s" "$d/"
+    for x in "${g[@]:1}"; do  # by GID: setfacl's ACL text ends a name at whitespace ('hte users')
+        gid=$(getent group "$x" | cut -d: -f3); [ -n "$gid" ] || { echo "no group $x" >&2; exit 1; }
+        setfacl -m "g:$gid:r" "$d/$s"
+    done
+else
+    w+=("$s"); install -m 0600 -o "$a" "$t/$s" "$d/"  # listed first: a failed chown leaves no stray file
+fi
 [ "$(sha256sum "$d/$s" | cut -c1-64)" = "$s_sha" ] || { echo "hash mismatch for $s on the target" >&2; exit 1; }
 sha256sum "$d/$s" | cut -c1-64
 ls -l "$d/$s"
@@ -184,6 +225,8 @@ if [ "$(echo "$got" | head -1)" != "$SECRET_SHA" ]; then
 fi
 rm -f "$CA/$NAME.key" "$CA/$NAME.p12"
 echo "$NAME ($KIND) installed in $DEST on $T; $NAME.key/.p12 deleted from $CA"
-if [ $KIND = client ]; then
+if [ $KIND = pem ]; then
+    echo "next, in the script or notebook: tls_env.enable(\"$NAME\", \"$DEST\") or set HELAO_TLS_CA/CERT/KEY to $DEST/{ca.pem,$NAME.pem,$NAME.key}"
+elif [ $KIND = client ]; then
     echo "next, as $ACCT in its desktop session: tools/import_client_cert.$([ "$OS" = windows ] && echo ps1 || echo sh) <path to $NAME.p12>"
 fi

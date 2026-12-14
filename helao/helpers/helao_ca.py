@@ -4,7 +4,7 @@ Spec: docs/superpowers/specs/2026-12-11-tls-encryption-design.md, section 1.
 
     python -m helao.helpers.helao_ca init <dir>
     python -m helao.helpers.helao_ca server <dir> <name> --san <host> [--san <host> ...]
-    python -m helao.helpers.helao_ca client <dir> <name> [--p12]
+    python -m helao.helpers.helao_ca client <dir> <name> [--p12 | --p12-password-file <file>]
     python -m helao.helpers.helao_ca list <dir>
 
 Layout in <dir>: ca.pem, ca.key, <name>.pem, <name>.key, <name>.p12. Keys are
@@ -238,6 +238,30 @@ def issue_client(
     return cert_path, key_path
 
 
+def read_password_file(path: pathlib.Path) -> bytes:
+    """The ``.p12`` password: ``path``'s first line, without its line ending.
+
+    Read as UTF-8 (the bytes the prompt gives); a UTF-8 BOM is skipped. Refused
+    (ValueError) if empty, not UTF-8 (e.g. UTF-16 from PowerShell 5.1 ``echo >``),
+    or on POSIX if group or others have any access to it."""
+    path = pathlib.Path(path)
+    if os.name == "posix" and path.stat().st_mode & 0o077:
+        raise ValueError(f"{path} is accessible by group or others; chmod 600 it")
+    data = path.read_bytes()
+    try:
+        if b"\0" in data:
+            raise UnicodeError
+        text = data.decode("utf-8-sig")
+    except UnicodeError:
+        raise ValueError(
+            f"{path} is not UTF-8 text (UTF-16? save it as UTF-8)"
+        ) from None
+    lines = text.splitlines()
+    if not lines or not lines[0]:
+        raise ValueError(f"{path}: the first line (the password) is empty")
+    return lines[0].encode("utf-8")
+
+
 def cert_sans(cert: x509.Certificate) -> list[str]:
     """DNS names, then IP addresses, from the SAN extension ([] if absent)."""
     try:
@@ -299,10 +323,18 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("client", help="client certificate (clientAuth, 2 years)")
     p.add_argument("dir", type=pathlib.Path)
     p.add_argument("name")
-    p.add_argument(
+    g = p.add_mutually_exclusive_group()
+    g.add_argument(
         "--p12",
         action="store_true",
         help="also write <name>.p12 for browser import; the password is prompted",
+    )
+    g.add_argument(
+        "--p12-password-file",
+        type=pathlib.Path,
+        metavar="FILE",
+        help="like --p12, but read the password from FILE (one line; POSIX: must "
+        "be accessible by group or others)",
     )
     p = sub.add_parser("list", help="issued certificates: SANs, EKU, expiry")
     p.add_argument("dir", type=pathlib.Path)
@@ -321,7 +353,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wrote {cert} and {key}")
         elif args.cmd == "client":
             p12_password: bytes | None = None
-            if args.p12:
+            if args.p12_password_file is not None:
+                p12_password = read_password_file(args.p12_password_file)
+                args.p12 = True
+            elif args.p12:
                 first = getpass.getpass("PKCS#12 password: ")
                 if first != getpass.getpass("Repeat password: "):
                     print("error: passwords differ; nothing written", file=sys.stderr)
@@ -339,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"EKU {','.join(row['eku']) or '-'}; "
                     f"SAN {','.join(row['sans']) or '-'}"
                 )
-    except (FileExistsError, FileNotFoundError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
