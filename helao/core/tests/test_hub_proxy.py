@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import http.client
 import json
+import logging
 import socket
 import ssl
 import threading
@@ -462,6 +463,44 @@ def test_ws_refused_when_async_user_is_none(env):
         assert ei.value.code == 403
 
     asyncio.run(run())
+
+
+def _raiser(exc):
+    def get_user(h):
+        raise exc
+
+    return get_user
+
+
+@pytest.mark.parametrize("exc", [web.HTTPError(500, "x"), web.HTTPError(502, "Failed to connect"), RuntimeError("boom")])
+@pytest.mark.parametrize("ws", [False, True])
+def test_no_token_in_error_logs(env, caplog, exc, ws):
+    """tornado's log_exception logs method+uri(+query) and %r of the request: ?token= must not reach any log."""
+    app = make_app({"x": {"ORCH": Target("127.0.0.1", env.up_port)}}, env.ssl_ctx, prefix=PREFIX, get_user=_raiser(exc))
+    env.apps.append(app)
+    port = env.serve(app)
+    url = f"{PREFIX}/x/ORCH/ws?token=SECRET&a=1"
+    with caplog.at_level(logging.DEBUG):
+        if ws:
+
+            async def run():
+                with pytest.raises(HTTPClientError):
+                    await websocket.websocket_connect(f"ws://127.0.0.1:{port}{url}")
+
+            asyncio.run(run())
+        else:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", url)
+            assert c.getresponse().status == getattr(exc, "status_code", 500)
+            c.close()
+        time.sleep(0.3)
+    if not isinstance(exc, RuntimeError):
+        assert any(r.name.startswith("tornado") for r in caplog.records)  # the error path did log
+    for r in caplog.records:
+        assert "SECRET" not in r.getMessage()
+        assert "SECRET" not in (caplog.handler.formatter or logging.Formatter()).format(r)
+    if isinstance(exc, RuntimeError):
+        assert any(r.exc_info for r in caplog.records)  # traceback kept
 
 
 def small_app(env):

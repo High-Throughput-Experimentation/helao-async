@@ -186,6 +186,16 @@ class _Route:
     def _flat_headers(self):
         return dict(self.request.headers)  # repeated headers are comma-joined (Cookie is dropped anyway)
 
+    def _request_summary(self):
+        # tornado uses request.uri, whose query can carry ``?token=``
+        return f"{self.request.method} {self.request.path} ({self.request.remote_ip})"
+
+    def log_exception(self, typ, value, tb):
+        # tornado's default also logs ``%r`` of the request (uri included) for uncaught exceptions
+        if isinstance(value, web.HTTPError):
+            return super().log_exception(typ, value, tb)  # uses _request_summary only
+        log.error("Uncaught exception %s", self._request_summary(), exc_info=(typ, value, tb))
+
     def _access_log(self, status):
         log.info(
             "%s %s %s %s %s %s %dms", self.user, self.dep, self.server,
