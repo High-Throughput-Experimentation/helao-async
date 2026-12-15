@@ -375,39 +375,69 @@ Findings (`jupyterhub/_xsrf_utils.py:189-218`, `services/auth.py:1004-1018`):
   (`_token_authenticated`); notebook calls are unaffected.
 
 Override that works (`HubOAuth` calls `handler.check_xsrf_cookie()` for exactly
-this purpose, `auth.py:1008`). Put it on the proxy's handler base class:
+this purpose, `auth.py:1008`). It exempts read-only methods only. Put it on the
+proxy's handler base class:
 
 ```python
 from urllib.parse import urlsplit
 
 def check_xsrf_cookie(self):
+    if self.request.method not in ("GET", "HEAD", "OPTIONS"):
+        return super().check_xsrf_cookie()
     h = self.request.headers
     site = h.get("Sec-Fetch-Site")
     if site is not None:
         if site == "same-origin":
             return
     else:  # browsers without Fetch Metadata
-        origin = h.get("Origin")
-        if origin and urlsplit(origin).netloc == self.request.host:
+        o = urlsplit(h.get("Origin", ""))
+        if o.scheme == "https" and o.netloc.lower() == self.request.host.lower():
             return
     return super().check_xsrf_cookie()
 ```
 
-Results with the override on an authenticated cookie session:
+Why read-only: on path-based TLJH every user's server and every service share
+the origin `hte-note-01.caltech.edu`, so `Sec-Fetch-Site: same-origin` means "any
+script served from the hub", not "our page". The bundle makes no browser
+POST/DELETE through the proxy (UI actions go over the `/_event` websocket;
+notebooks use token auth), so POST/DELETE with a cookie keep the hub's XSRF
+check and fail with 403.
+
+Results with the override on an authenticated cookie session (probe re-run
+after the change):
 
 | request | status |
 |---|---|
+| GET navigate; GET `no-cors` same-origin style | 200 |
 | GET `cors`/same-origin (empty and script dest) | 200 |
-| POST, DELETE `cors`/same-origin, no `_xsrf` | 200 |
-| POST same-origin with bad `X-Xsrftoken` | 200 |
+| POST, DELETE `cors`/same-origin, no `_xsrf` | 403 |
+| POST same-origin with bad `X-Xsrftoken` | 403 |
 | POST `Sec-Fetch-Site: same-site` | 403 |
 | POST `Sec-Fetch-Site: cross-site`, `Origin: http://evil.example` | 403 |
-| POST/DELETE no `Sec-Fetch-*`, `Origin` = service host | 200 |
+| POST/DELETE no `Sec-Fetch-*`, `Origin: http://<service host>` | 403 |
 | POST no `Sec-Fetch-*`, foreign `Origin` | 403 |
 | POST `Sec-Fetch-Site: cross-site` with matching `Origin` | 403 |
 | no cookie: GET | 302 to hub login |
 | no cookie: POST, DELETE | 403 |
 
+The `Origin` fallback (https scheme and equal lowercased `host:port`) was not
+exercised over https in the spike; the spike hub is plain http. It only matters
+for a browser that sends `Sec-Fetch-Mode` but not `Sec-Fetch-Site`, which should
+not occur, so it may be dropped.
+
 `self.request.host` is the `Host` header, so the proxy must see
-`hte-note-01.caltech.edu` there (Traefik passes it through). The `Sec-Fetch-Site`
-header is set by the browser and cannot be forged by a cross-site page.
+`hte-note-01.caltech.edu` there (Traefik passes it through).
+
+Websocket relay: the proxy's tornado `WebSocketHandler` must keep tornado's
+default `check_origin`, which enforces `Origin` == `Host`. The spike service's
+`check_origin` returning True was spike-only.
+
+Residual risk: the `/_event` websocket is cookie-authenticated without XSRF
+(hub skips it for `Sec-Fetch-Mode: websocket`), and an `Origin` check cannot tell
+hub co-tenants apart, since all share one origin. A script served from another
+user's notebook server on the hub origin can therefore drive a station UI as the
+cookie's user. Every hub user already has equal full access (owner decision), so
+the impact is attribution spoofing in the proxy log, not new access. The real
+fix is a separate origin (a subdomain for the proxy), which `Sec-Fetch-Site` and
+`Origin` would then separate. `Sec-Fetch-Site` stops cross-site pages only; it
+does not protect against same-origin scripts.
