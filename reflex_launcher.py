@@ -81,6 +81,7 @@ from helao.helpers.reflex_urls import (
     LOOPBACK,
     backend_host,
     deploy_url_for,
+    hub_api_url,
     local_backend_url,
     tls_host_problem,
 )
@@ -554,10 +555,15 @@ class BackendRelay:
         app: The ASGI app serving the exported bundle.
         backend_url: ``http://host:port`` of the backend.
         routes: :func:`relay_routes` output.
+        hub_app: The ASGI app serving the hub bundle, or ``None``. Requests
+            carrying ``X-Helao-Proxy: 1`` (set by the JupyterHub proxy, which
+            strips any client value) get it instead of ``app``; with none
+            they get 503. Relayed routes are shared and ignore the header.
     """
 
-    def __init__(self, app, backend_url: str, routes):
+    def __init__(self, app, backend_url: str, routes, hub_app=None):
         self.app = app
+        self.hub_app = hub_app
         self.backend_url = backend_url
         self.routes = routes
 
@@ -588,6 +594,13 @@ class BackendRelay:
                 await socket.close(code=1008)
             else:
                 await self._websocket(socket)
+        elif kind == "http" and (b"x-helao-proxy", b"1") in scope["headers"]:
+            if self.hub_app is None:
+                from starlette.responses import Response
+
+                await Response("no hub bundle installed", 503)(scope, receive, send)
+            else:
+                await self.hub_app(scope, receive, send)
         else:
             await self.app(scope, receive, send)
 
@@ -702,19 +715,83 @@ class BackendRelay:
                 await browser.close()
 
 
-def frontend_app(bundle_dir: str, backend_url: str, tls: bool) -> BackendRelay:
-    """Build the frontend ASGI app: the static bundle behind the backend relay."""
+def frontend_app(
+    bundle_dir: str, backend_url: str, tls: bool, hub_bundle_dir: str = ""
+) -> BackendRelay:
+    """Build the frontend ASGI app: the static bundle behind the backend relay.
+
+    ``hub_bundle_dir`` is served instead to requests with ``X-Helao-Proxy: 1``.
+    """
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
 
-    static_app = FastAPI()
-    # StaticFiles at "/" swallows every path below it; the relay wrapping this
-    # app is checked first, so the static mount is in effect mounted last.
-    static_app.mount("/", StaticFiles(directory=bundle_dir, html=True), name="frontend")
-    return BackendRelay(static_app, backend_url, relay_routes(tls))
+    def static(directory: str):
+        app = FastAPI()
+        # StaticFiles at "/" swallows every path below it; the relay wrapping
+        # this app is checked first, so the mount is in effect mounted last.
+        app.mount("/", StaticFiles(directory=directory, html=True), name="frontend")
+        return app
+
+    return BackendRelay(
+        static(bundle_dir),
+        backend_url,
+        relay_routes(tls),
+        static(hub_bundle_dir) if hub_bundle_dir else None,
+    )
 
 
-def _serve_frontend(bundle_dir: str, host: str, port: int):
+def resolve_hub_bundle(
+    repo_root, root, config_prefix, server_key, hub_proxy, conf_arg, logger
+) -> str:
+    """Return the hub bundle dir (built now if stale/absent and buildable), or ``""``.
+
+    ``""`` when ``tls.hub_proxy`` is unset or on any failure, which is logged
+    with the build command: the hub bundle never stops the local server.
+    """
+    if not hub_proxy:
+        return ""
+    import reflex_bundle
+
+    build_cmd = f"python build_reflex_bundle.py {conf_arg} --server {server_key} --hub"
+    try:
+        api_url = hub_api_url(hub_proxy, config_prefix, server_key)
+        stamp = reflex_bundle.compute_stamp(
+            repo_root, api_url, config_prefix, server_key
+        )
+        choice = reflex_bundle.resolve_bundle(
+            repo_root, root, config_prefix, server_key, stamp, variant="hub"
+        )
+        if choice.source == "config":
+            return choice.path
+        if not may_build_at_launch(repo_root):
+            logger.error(
+                f"no usable hub bundle ({choice.reason}) and this machine cannot "
+                f"build one now; hub requests get 503. Build it with:\n    {build_cmd}"
+            )
+            return ""
+        logger.info(f"rebuilding the hub Reflex bundle: {choice.reason}")
+        with reflex_bundle.build_lock(repo_root, logger=logger):
+            return reflex_bundle.build_bundle(
+                repo_root=repo_root,
+                config_arg=conf_arg,
+                server_key=server_key,
+                api_url=api_url,
+                root=root,
+                config_prefix=config_prefix,
+                logger=logger,
+                variant="hub",
+            )
+    # Catching SystemExit is safe only because the SIGTERM -> sys.exit handler is installed
+    # later (serve_frontend_then): a stop signal cannot arrive here as SystemExit.
+    except (Exception, SystemExit) as exc:  # build_bundle exits on failure
+        logger.error(
+            f"the hub Reflex bundle is unavailable; hub requests get 503. Build "
+            f"it by hand to see the full output:\n    {build_cmd}\n{exc}"
+        )
+        return ""
+
+
+def _serve_frontend(bundle_dir: str, host: str, port: int, hub_bundle_dir: str = ""):
     """Serve the exported static frontend. Blocks until interrupted.
 
     In TLS mode this is the server's only TLS origin (spec section 4.2): uvicorn
@@ -727,7 +804,9 @@ def _serve_frontend(bundle_dir: str, host: str, port: int):
 
     tls = tls_enabled()
     uvicorn.run(
-        frontend_app(bundle_dir, local_backend_url(host, port, tls), tls),
+        frontend_app(
+            bundle_dir, local_backend_url(host, port, tls), tls, hub_bundle_dir
+        ),
         host=host,
         port=port,
         log_level="warning",
@@ -736,7 +815,9 @@ def _serve_frontend(bundle_dir: str, host: str, port: int):
     )
 
 
-def serve_frontend_then(bundle_dir: str, host: str, port: int, cleanup) -> None:
+def serve_frontend_then(
+    bundle_dir: str, host: str, port: int, cleanup, hub_bundle_dir: str = ""
+) -> None:
     """Serve the frontend until stopped, then run ``cleanup`` (the backend
     teardown), however the stop arrives.
 
@@ -750,7 +831,7 @@ def serve_frontend_then(bundle_dir: str, host: str, port: int, cleanup) -> None:
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: sys.exit(0))
     try:
-        _serve_frontend(bundle_dir, host, port)
+        _serve_frontend(bundle_dir, host, port, hub_bundle_dir)
     finally:
         cleanup()
 
@@ -920,6 +1001,18 @@ if __name__ == "__main__":
 
     LOGGER.info(f"serving Reflex frontend bundle from {bundle}")
 
+    hub_bundle = resolve_hub_bundle(
+        helao_repo_root,
+        root,
+        config_prefix,
+        server_key,
+        (CONFIG.get("tls") or {}).get("hub_proxy"),
+        confArg,
+        LOGGER,
+    )
+    if hub_bundle:
+        LOGGER.info(f"serving the hub bundle from {hub_bundle} to proxied requests")
+
     if root is not None:
         from helao.helpers.loaded_modules import write_loaded_modules_snapshot
 
@@ -1054,4 +1147,4 @@ if __name__ == "__main__":
             daemon=True,
         ).start()
 
-    serve_frontend_then(bundle, servHost, servPort, _shutdown_backend)
+    serve_frontend_then(bundle, servHost, servPort, _shutdown_backend, hub_bundle)

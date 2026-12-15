@@ -1,0 +1,501 @@
+"""mTLS forwarding core of the helao hub proxy.
+
+Runs under the JupyterHub env's python: stdlib, tornado, yaml and jupyterhub only, no
+helao.* imports. Authentication is a hook (``get_user``); ``hub_get_user`` is the JupyterHub one.
+"""
+
+import argparse
+import asyncio
+import inspect
+import logging
+import secrets
+import signal
+import ssl
+import sys
+import time
+from urllib.parse import unquote, urlsplit
+
+import tornado
+from tornado import httputil, queues, routing, web, websocket
+from tornado.httpclient import HTTPRequest
+from tornado.simple_httpclient import HTTPStreamClosedError, SimpleAsyncHTTPClient, _HTTPConnection
+
+from helao.hub.registry import load_registry
+
+log = logging.getLogger("helao.hub")
+
+_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailer", "trailers", "transfer-encoding", "upgrade",
+}  # fmt: skip
+# upstream response headers that must not reach the browser on the hub origin
+_DROP_RESP = {"set-cookie", "service-worker-allowed", "clear-site-data"}
+_SET_RESP = {"content-security-policy", "x-content-type-options"}  # replaced on non-UI routes
+# shortcut: one-week cap stands in for "no timeout" (tornado treats None as its 20 s default).
+_NO_TIMEOUT = 7 * 24 * 3600
+
+
+def split_route(path: str) -> tuple[str, str, str]:
+    """``/dep/SERVER/rest`` -> (dep, SERVER, "/rest"); ``rest`` is kept percent-encoded."""
+    dep, _, tail = path.removeprefix("/").partition("/")
+    server, _, rest = tail.partition("/")
+    rest = "/" + rest
+    if not dep or not server:
+        raise ValueError(f"bad route: {path!r}")
+    if ".." in unquote(rest).replace("\\", "/").split("/"):
+        raise ValueError(f"path traversal: {path!r}")
+    return dep, server, rest
+
+
+def forward_headers(headers: dict, *, ui: bool, origin: str) -> dict:
+    """Drop every cookie, credentials, hop-by-hop and spoofable headers; on UI routes add the proxy marker and Origin."""
+    out = {}
+    for k, v in headers.items():
+        low = k.lower()
+        if (
+            low in _HOP
+            # cookie: HubOAuth's session cookie embeds the user's hub token; helao uses no cookies
+            or low in ("cookie", "authorization", "host", "x-helao-proxy")
+            or low.startswith("sec-websocket-")
+            or (ui and low == "origin")
+        ):
+            continue
+        out[k] = v
+    if ui:
+        out["X-Helao-Proxy"] = "1"
+        out["Origin"] = origin
+    return out
+
+
+def strip_token(query: str) -> str:
+    """Remove the ``token`` parameter, leaving the other pairs byte-identical."""
+    return "&".join(
+        p for p in query.split("&") if unquote(p.partition("=")[0].replace("+", " ")) != "token"
+    )
+
+
+def upstream_ssl_context(ca: str, cert: str, key: str) -> ssl.SSLContext:
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=ca)
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
+def _check_tornado():
+    # _Conn/_Client lean on tornado's private simple_httpclient internals (tested in 6.6.x).
+    if tornado.version_info[:2] != (6, 6):
+        log.warning(
+            "tornado %s: helao hub proxy abort-on-disconnect was written for 6.6; re-run its tests",
+            tornado.version,
+        )
+
+
+_check_tornado()
+
+
+class _Conn(_HTTPConnection):
+    """Records itself on the request so a client disconnect can abort the upstream fetch."""
+
+    def __init__(self, client, request, *args):
+        holder = getattr(request, "conn_holder", None)
+        if holder is not None:
+            holder["conn"] = self
+        self._dead = bool(holder and holder.get("closed"))  # client left while we were queued
+        super().__init__(client, request, *args)
+        if self._dead:
+            # deferred: a synchronous abort frees the slot and starts the next queued request,
+            # recursing once per abandoned request (RecursionError, leaked slot, lost callbacks)
+            self.io_loop.add_callback(self.abort)
+
+    async def run(self):
+        if not self._dead:  # never even connect for an abandoned request
+            await super().run()
+
+    def abort(self):
+        if getattr(self, "stream", None) is not None:
+            self.stream.close()  # on_connection_close ends the fetch and frees the slot
+        else:  # queued or still connecting: end the fetch now; run() closes any late stream
+            err = HTTPStreamClosedError("client disconnected")
+            self._handle_exception(type(err), err, None)
+
+
+class _Client(SimpleAsyncHTTPClient):
+    def _connection_class(self):
+        return _Conn
+
+
+def _station_client(clients, target, max_clients):
+    """One client per (host, port): a hung station cannot starve the others.
+    force_instance: AsyncHTTPClient would otherwise share one instance per IOLoop."""
+    if target not in clients:
+        clients[target] = _Client(force_instance=True, max_clients=max_clients, max_body_size=1 << 40)
+    return clients[target]
+
+
+class _Route:
+    """Shared auth + routing; subclasses mix this into a tornado handler."""
+
+    async def prepare(self):
+        self._t0 = time.monotonic()
+        self.user, self.dep, self.server, self.rest, self.target = "-", "-", "-", "-", None
+        s = self.settings
+        canon = s["canonical_host"]
+        if canon and self.request.host != canon:
+            return self.redirect(f"https://{canon}{self.request.uri}", permanent=True)
+        user = s["get_user"](self) if s["get_user"] else None
+        if inspect.isawaitable(user):
+            user = await user
+        if self._finished:  # the hook answered itself (login redirect)
+            return
+        if not (isinstance(user, str) and user):
+            self.set_status(403)
+            return self.finish("forbidden")
+        self.user = user
+        try:
+            self.dep, self.server, self.rest = split_route(self.request.path[len(s["prefix"]):])
+            self.target = s["registry"][self.dep][self.server]
+        except (ValueError, KeyError):
+            self.set_status(404)
+            return self.finish("not found")
+        self._upstream = (
+            f"{self.target.host}:{self.target.port}",
+            self.rest + ("?" + q if (q := strip_token(self.request.query)) else ""),
+        )
+        self._headers_out = forward_headers(
+            self._flat_headers(),
+            ui=self.server == "UI",
+            origin=f"https://{self.target.host}:{self.target.port}",
+        )
+
+    def check_xsrf_cookie(self):
+        """Hub XSRF check (HubOAuth calls this for cookie auth), exempting same-origin read-only requests.
+        Read-only only: on path-based TLJH every hub page shares the origin, so same-origin
+        is not "our page" and POST/DELETE keep the hub's check (spec F4)."""
+        if self.request.method not in ("GET", "HEAD", "OPTIONS"):
+            return super().check_xsrf_cookie()
+        h = self.request.headers
+        site = h.get("Sec-Fetch-Site")
+        if site is not None:
+            if site == "same-origin":
+                return
+        else:  # browsers without Fetch Metadata
+            o = urlsplit(h.get("Origin", ""))
+            if o.scheme == "https" and o.netloc.lower() == self.request.host.lower():
+                return
+        return super().check_xsrf_cookie()
+
+    def _flat_headers(self):
+        return dict(self.request.headers)  # repeated headers are comma-joined (Cookie is dropped anyway)
+
+    def _request_summary(self):
+        # tornado uses request.uri, whose query can carry ``?token=``
+        return f"{self.request.method} {self.request.path} ({self.request.remote_ip})"
+
+    def log_exception(self, typ, value, tb):
+        # tornado's default also logs ``%r`` of the request (uri included) for uncaught exceptions
+        if isinstance(value, web.HTTPError):
+            return super().log_exception(typ, value, tb)  # uses _request_summary only
+        log.error("Uncaught exception %s", self._request_summary(), exc_info=(typ, value, tb))
+
+    def _access_log(self, status):
+        log.info(
+            "%s %s %s %s %s %s %dms", self.user, self.dep, self.server,
+            self.request.method, self.rest, status, (time.monotonic() - self._t0) * 1000,
+        )  # fmt: skip
+
+    def on_finish(self):
+        if self.get_status() != 101:
+            self._access_log(self.get_status())
+
+
+@web.stream_request_body
+class _Http(_Route, web.RequestHandler):
+    async def prepare(self):
+        self._task = None
+        self._queue = queues.Queue(maxsize=8)
+        self._got_headers = False
+        self._closed = False
+        self._conn_holder = {}
+        await super().prepare()
+        if not self._finished:
+            self.request.connection.set_max_body_size(1 << 40)
+
+    def compute_etag(self):
+        return None
+
+    def _client(self):
+        return _station_client(self.settings["_clients"], self.target, self.settings["max_clients"])
+
+    def _has_body(self):
+        h = self.request.headers
+        return int(h.get("Content-Length") or 0) > 0 or "Transfer-Encoding" in h
+
+    def _start(self):
+        if self._task is None:
+            self._task = asyncio.ensure_future(self._forward())
+
+    async def data_received(self, chunk):
+        self._start()
+        await self._queue.put(chunk)
+
+    async def _handle(self, *args):
+        self._start()
+        if self._has_body():
+            await self._queue.put(None)
+        await self._task
+
+    get = head = post = put = patch = delete = options = _handle
+
+    def on_connection_close(self):
+        self._closed = True
+        self._conn_holder["closed"] = True  # a still-queued request aborts when it gets its slot
+        conn = self._conn_holder.get("conn")
+        if conn is not None:
+            conn.abort()
+        if not self._queue.full():
+            self._queue.put_nowait(None)  # unblock a body_producer
+
+    def _on_header(self, line):
+        if line.startswith("HTTP/"):
+            _, code, *reason = line.split(None, 2)
+            self.clear()
+            for h in ("Content-Type", "Server", "Date"):
+                self.clear_header(h)
+            self.set_status(int(code), reason[0].strip() if reason else None)
+            self._got_headers = True
+            if self.server != "UI":  # station-served content shares the hub origin: neuter it
+                self.set_header("Content-Security-Policy", "sandbox")
+                self.set_header("X-Content-Type-Options", "nosniff")
+        elif ":" in line:
+            k, _, v = line.partition(":")
+            k, v = k.strip(), v.strip()
+            low = k.lower()
+            if low in _HOP or low in _DROP_RESP or (self.server != "UI" and low in _SET_RESP):
+                return
+            self.add_header(k, self._rewrite_location(v) if low == "location" else v)
+
+    def _rewrite_location(self, loc):
+        """Keep a station redirect on the proxy: path-absolute ``{prefix}/{dep}/{server}/...``."""
+        base = f"https://{self.target.host}:{self.target.port}"
+        if loc.startswith(base) and loc[len(base) : len(base) + 1] in ("", "/", "?", "#"):
+            loc = loc[len(base) :]
+        elif not loc.startswith("/") or loc.startswith("//"):
+            return loc  # another host (or protocol-relative): not ours to rewrite
+        return f"{self.settings['prefix']}/{self.dep}/{self.server}{loc}"
+
+    def _on_chunk(self, chunk):
+        self.write(chunk)
+        self.flush()
+
+    async def _forward(self):
+        async def producer(write):
+            while (chunk := await self._queue.get()) is not None:
+                await write(chunk)
+
+        hostport, path = self._upstream
+        body = {"body_producer": producer} if self._has_body() else {}
+        req = HTTPRequest(
+            f"https://{hostport}{path}",
+            method=self.request.method,
+            headers=self._headers_out,
+            ssl_options=self.settings["ssl_ctx"],
+            connect_timeout=10,
+            request_timeout=_NO_TIMEOUT,
+            follow_redirects=False,
+            decompress_response=False,
+            allow_nonstandard_methods=True,
+            streaming_callback=self._on_chunk,
+            header_callback=self._on_header,
+            **body,
+        )
+        req.conn_holder = self._conn_holder
+        try:
+            resp = await self._client().fetch(req, raise_error=False)
+            err = resp.error if resp.code == 599 else None
+        except Exception as e:
+            err = e
+        if self._closed:
+            return
+        if err is None:
+            return self.finish()
+        log.warning("upstream %s/%s failed: %r", self.dep, self.server, err)
+        if self._got_headers:  # response already partly sent
+            return self.request.connection.close()
+        self.clear()
+        self.set_status(502)
+        self.finish(f"upstream unavailable: deployment {self.dep!r} server {self.server!r}")
+
+
+class _Ws(_Route, websocket.WebSocketHandler):
+    # check_origin is deliberately not overridden: tornado's default (Origin must match
+    # Host) is the proxy's cross-site websocket protection.
+    async def prepare(self):
+        self.up = None
+        self._pump = None
+        await super().prepare()
+
+    async def open(self, *args):
+        hostport, path = self._upstream
+        try:
+            self.up = await websocket.websocket_connect(
+                HTTPRequest(
+                    f"wss://{hostport}{path}",
+                    headers=self._headers_out,
+                    ssl_options=self.settings["ssl_ctx"],
+                    connect_timeout=10,
+                    request_timeout=30,
+                )
+            )
+        except Exception as e:
+            log.warning("upstream ws %s/%s failed: %r", self.dep, self.server, e)
+            self.close(1011, "upstream unavailable")
+            return
+        if self.ws_connection is None:  # client left while the upstream connect was in flight
+            self.up.close()
+            return
+        self._pump = asyncio.ensure_future(self._relay())
+
+    async def _relay(self):
+        try:
+            while (msg := await self.up.read_message()) is not None:
+                await self.write_message(msg, binary=isinstance(msg, bytes))
+        except websocket.WebSocketClosedError:
+            pass
+        finally:
+            self.close(self.up.close_code, self.up.close_reason)
+
+    async def on_message(self, message):
+        if self.up is None:
+            return
+        try:
+            await self.up.write_message(message, binary=isinstance(message, bytes))
+        except websocket.WebSocketClosedError:
+            self.close()
+
+    def on_close(self):
+        if self._pump:
+            self._pump.cancel()
+        if self.up:
+            self.up.close(self.close_code, self.close_reason)
+        self._access_log(101)
+
+
+class _Upgrade(routing.Matcher):
+    def __init__(self, prefix):
+        self.prefix = prefix + "/"
+
+    def match(self, request):
+        if (
+            request.headers.get("Upgrade", "").lower() == "websocket"
+            and request.path.startswith(self.prefix)
+        ):
+            return {}
+
+
+async def hub_get_user(handler):
+    """Username from a hub token (Authorization header; ``?token=`` only on websockets, and
+    only when the client sends ``Sec-Fetch-Mode: websocket``) or the HubOAuth cookie; None if unauthenticated. An unauthenticated browser page load (GET,
+    Accept text/html) is redirected to the hub login instead."""
+    import os
+
+    from jupyterhub.services.auth import HubOAuth
+    from tornado.httputil import url_concat
+
+    auth = HubOAuth.instance()
+    model = await auth.get_user(handler, sync=False)
+    if model:
+        # token and cookie alike must carry the service's access scope; fail closed if unset
+        need = auth.access_scopes or {f"access:services!service={os.getenv('JUPYTERHUB_SERVICE_NAME', 'helao')}"}
+        name = model.get("name")
+        if isinstance(name, str) and name and auth.check_scopes(need, model):
+            return name
+        return None  # authenticated but not allowed: no login redirect (it would loop)
+    r = handler.request
+    if (
+        r.method == "GET"
+        and "text/html" in r.headers.get("Accept", "")
+        and r.headers.get("Upgrade", "").lower() != "websocket"
+    ):
+        state = auth.set_state_cookie(handler, next_url=r.uri)
+        handler.redirect(url_concat(auth.login_url, {"state": state}))
+    return None
+
+
+def _log_request(handler):
+    """tornado's default access log prints the full URI; the query can carry ``?token=``."""
+    st = handler.get_status()
+    log.log(
+        logging.INFO if st < 400 else logging.WARNING if st < 500 else logging.ERROR,
+        "%s %s %d %.0fms", handler.request.method, handler.request.path, st,
+        handler.request.request_time() * 1000,
+    )  # fmt: skip
+
+
+def make_app(
+    registry, ssl_ctx, *, prefix="/services/helao", get_user=None, canonical_host=None, max_clients=100,
+    extra_rules=(),
+):
+    """``get_user(handler) -> str | None`` (sync or async); anything but a non-empty str
+    (or no hook) means unauthenticated: 403. ``max_clients`` caps concurrent fetches per station.
+    ``extra_rules`` (e.g. the OAuth callback) match before the proxy routes."""
+    app = web.Application(
+        [
+            *extra_rules,
+            routing.Rule(_Upgrade(prefix), _Ws),
+            (rf"{prefix}/.*", _Http),
+        ],
+        registry=registry,
+        ssl_ctx=ssl_ctx,
+        prefix=prefix,
+        get_user=get_user,
+        canonical_host=canonical_host,
+        max_clients=max_clients,
+        _clients={},
+        log_function=_log_request,
+        cookie_secret=secrets.token_bytes(32),  # HubOAuth keeps its token and state in secure cookies
+    )
+    app.close_clients = lambda: [c.close() for c in app.settings["_clients"].values()]
+    return app
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m helao.hub")
+    ap.add_argument("--registry", required=True)
+    ap.add_argument("--ca", required=True)
+    ap.add_argument("--cert", required=True)
+    ap.add_argument("--key", required=True)
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--canonical-host", required=True)
+    a = ap.parse_args(argv)
+
+    h = logging.StreamHandler(sys.stdout)
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    log.addHandler(h)
+    log.setLevel(logging.INFO)
+
+    from jupyterhub.services.auth import HubOAuth, HubOAuthCallbackHandler
+
+    HubOAuth.instance()  # fail at start, not on the first request, if the hub env is missing
+
+    prefix = "/services/helao"
+    app = make_app(
+        load_registry(a.registry),
+        upstream_ssl_context(a.ca, a.cert, a.key),
+        prefix=prefix,
+        get_user=hub_get_user,
+        canonical_host=a.canonical_host,
+        extra_rules=[(rf"{prefix}/oauth_callback", HubOAuthCallbackHandler)],
+    )
+
+    async def serve():
+        # shortcut: loopback only; the hub reaches the service via its configured `url`, so no --host until it must be remote.
+        srv = app.listen(a.port, address="127.0.0.1")
+        stop = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+        log.info("helao hub proxy on 127.0.0.1:%d, canonical host %s", a.port, a.canonical_host)
+        await stop.wait()
+        srv.stop()
+        app.close_clients()
+
+    asyncio.run(serve())
+    return 0

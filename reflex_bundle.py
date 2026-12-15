@@ -88,7 +88,7 @@ from typing import NamedTuple, Optional
 
 # Re-exported (listed in __all__): one definition, shared with runners and
 # launch.py, which must not import this module.
-from helao.helpers.reflex_urls import api_url_for, backend_port
+from helao.helpers.reflex_urls import api_url_for, backend_port, hub_frontend_path
 
 #: Must match ``app_name`` in ``helao/ui/reflex/_app/rxconfig.py``.
 APP_NAME = "helao_ui"
@@ -215,22 +215,35 @@ def bundle_home(repo_root: str, root=None) -> str:
     return os.path.join(repo_root, BUNDLE_DIRNAME)
 
 
-def bundle_dir(repo_root: str, root, config_prefix: str, server_key: str) -> str:
-    """Return the directory owning one ``(config, server)`` bundle and its stamp."""
-    return os.path.join(bundle_home(repo_root, root), f"{config_prefix}_{server_key}")
+def bundle_dir(
+    repo_root: str, root, config_prefix: str, server_key: str, variant: str = ""
+) -> str:
+    """Return the directory owning one ``(config, server)`` bundle and its stamp.
 
-
-def install_dir(repo_root: str, root, config_prefix: str, server_key: str) -> str:
-    """Return where one ``(config, server)`` bundle's files are served from."""
+    ``variant`` (``"hub"``) selects the prefixed bundle, which lives beside the
+    local one under a ``_<variant>`` suffix so neither makes the other stale.
+    """
+    suffix = f"_{variant}" if variant else ""
     return os.path.join(
-        bundle_dir(repo_root, root, config_prefix, server_key), APP_NAME
+        bundle_home(repo_root, root), f"{config_prefix}_{server_key}{suffix}"
     )
 
 
-def stamp_path(repo_root: str, root, config_prefix: str, server_key: str) -> str:
+def install_dir(
+    repo_root: str, root, config_prefix: str, server_key: str, variant: str = ""
+) -> str:
+    """Return where one ``(config, server)`` bundle's files are served from."""
+    return os.path.join(
+        bundle_dir(repo_root, root, config_prefix, server_key, variant), APP_NAME
+    )
+
+
+def stamp_path(
+    repo_root: str, root, config_prefix: str, server_key: str, variant: str = ""
+) -> str:
     """Return the stamp path for one ``(config, server)`` bundle."""
     return os.path.join(
-        bundle_dir(repo_root, root, config_prefix, server_key), STAMP_NAME
+        bundle_dir(repo_root, root, config_prefix, server_key, variant), STAMP_NAME
     )
 
 
@@ -579,7 +592,12 @@ def stamp_mismatch(current: dict, recorded) -> str:
 
 
 def resolve_bundle(
-    repo_root: str, root=None, config_prefix: str = "", server_key: str = "", stamp=None
+    repo_root: str,
+    root=None,
+    config_prefix: str = "",
+    server_key: str = "",
+    stamp=None,
+    variant: str = "",
 ) -> BundleChoice:
     """Decide what, if anything, may be served for one ``(config, server)`` pair.
 
@@ -591,6 +609,7 @@ def resolve_bundle(
         stamp: The freshly computed stamp to compare against the recorded one.
             ``None`` skips the comparison, which is only correct for a caller
             that is asking about presence alone.
+        variant: ``""`` for the local bundle, ``"hub"`` for the prefixed one.
 
     Returns:
         BundleChoice: See its docstring. The legacy fallback is offered only
@@ -599,19 +618,22 @@ def resolve_bundle(
         that would be found first, and the legacy one is no more likely to be
         right.
     """
-    installed = install_dir(repo_root, root, config_prefix, server_key)
+    installed = install_dir(repo_root, root, config_prefix, server_key, variant)
     if usable_bundle(installed):
         if stamp is None:
             return BundleChoice(installed, "config", "")
         reason = stamp_mismatch(
-            stamp, read_stamp(stamp_path(repo_root, root, config_prefix, server_key))
+            stamp,
+            read_stamp(stamp_path(repo_root, root, config_prefix, server_key, variant)),
         )
         if not reason:
             return BundleChoice(installed, "config", "")
         return BundleChoice("", None, f"stale: {reason}")
 
+    # The legacy bundle is unprefixed and baked for the local URL: never a
+    # stand-in for a variant, whose absence must read as absent (503 upstream).
     legacy = legacy_bundle_dir(repo_root)
-    if usable_bundle(legacy):
+    if not variant and usable_bundle(legacy):
         return BundleChoice(legacy, "legacy", baked_api_url(legacy))
     return BundleChoice("", None, "no bundle installed")
 
@@ -891,6 +913,7 @@ def build_bundle(
     config_prefix: str = "",
     stamp=None,
     logger=None,
+    variant: str = "",
 ) -> str:
     """Build and install the bundle for one ``(config, server)`` pair.
 
@@ -910,6 +933,10 @@ def build_bundle(
         stamp: Stamp to record. When ``None`` it is computed here, *after* the
             build, so the xy client asset the build itself writes is included.
         logger: Optional logger; progress goes to ``print`` without one.
+        variant: ``"hub"`` builds the bundle served under
+            ``/services/helao/<config>/<server>``: the export gets that path as
+            ``HELAO_REFLEX_FRONTEND_PATH`` and nests its files below it, so the
+            contents of that nested directory become the bundle root.
 
     Returns:
         str: The installed bundle directory.
@@ -934,8 +961,12 @@ def build_bundle(
     env["HELAO_REFLEX_SERVER_KEY"] = server_key
     env["HELAO_REFLEX_API_URL"] = api_url
     env["PYTHONPATH"] = repo_root + os.pathsep + env.get("PYTHONPATH", "")
+    # Never inherited: a stray value would prefix a local bundle.
+    env.pop("HELAO_REFLEX_FRONTEND_PATH", None)
+    if variant == "hub":
+        env["HELAO_REFLEX_FRONTEND_PATH"] = hub_frontend_path(config_prefix, server_key)
 
-    target = install_dir(repo_root, root, config_prefix, server_key)
+    target = install_dir(repo_root, root, config_prefix, server_key, variant)
     with tempfile.TemporaryDirectory(prefix="helao-reflex-unpack-") as scratch:
         # Build in place when the repo allows it, and in a persistent staged
         # copy when it does not. Only the *build* needs an executable
@@ -983,6 +1014,11 @@ def build_bundle(
         staged = os.path.join(scratch, "unpacked")
         with zipfile.ZipFile(zip_path) as archive:
             archive.extractall(staged)
+        if variant == "hub":
+            # The export nests everything under the frontend path.
+            staged = os.path.join(
+                staged, env["HELAO_REFLEX_FRONTEND_PATH"].strip("/")
+            )
         if not os.path.isfile(os.path.join(staged, INDEX_NAME)):
             raise SystemExit(
                 f"the export contains no {INDEX_NAME}; the previous bundle has "
@@ -1012,5 +1048,7 @@ def build_bundle(
             raise
         if os.path.isdir(replaced):
             shutil.rmtree(replaced, ignore_errors=True)
-        write_stamp(stamp_path(repo_root, root, config_prefix, server_key), recorded)
+        write_stamp(
+            stamp_path(repo_root, root, config_prefix, server_key, variant), recorded
+        )
     return target

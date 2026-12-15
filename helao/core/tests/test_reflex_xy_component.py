@@ -1444,3 +1444,11 @@ def test_plots_chart_opts_progress_in_only_when_passed():
     assert "progress" in str(
         plots.chart(rx_var("s"), rx_var("u"), rx_var("l"), progress=rx_var("p"))
     )
+
+
+def test_shim_js_prefix_refuses_a_moved_anchor(monkeypatch):
+    from helao.ui.reflex import xy_component
+
+    monkeypatch.setattr(xy_component, "_SHIM_JS", "const other = 1;")
+    with pytest.raises(RuntimeError, match="shim"):
+        xy_component.shim_js("/services/helao/x/UI")

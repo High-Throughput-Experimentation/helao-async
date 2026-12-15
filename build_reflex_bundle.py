@@ -32,6 +32,7 @@ import sys
 from importlib import import_module
 
 from helao.helpers.config_loader import read_config
+from helao.helpers.reflex_urls import hub_api_url
 from reflex_bundle import (
     api_url_for,
     build_lock,
@@ -94,7 +95,7 @@ def find_reflex_server(world_cfg: dict, server_key: str = "") -> tuple:
     return key, host, int(port)
 
 
-def build_bundle(config_arg: str, server_key: str = "") -> str:
+def build_bundle(config_arg: str, server_key: str = "", hub: bool = False) -> str:
     """Build and install the bundle for one config, from the command line.
 
     The stamp recorded beside the bundle is computed **after** the Reflex app
@@ -102,6 +103,12 @@ def build_bundle(config_arg: str, server_key: str = "") -> str:
     the stamp's module map is read from ``sys.modules`` and the panel modules
     arrive during that import. A stamp written without them could never
     mismatch, so the bundle would never be rebuilt again.
+
+    Args:
+        config_arg: Config prefix or path.
+        server_key: Reflex server key, when the config has several.
+        hub: Build the variant served through the JupyterHub proxy, whose
+            origin is the config's ``tls.hub_proxy``.
 
     Returns:
         str: The installed bundle directory.
@@ -127,11 +134,24 @@ def build_bundle(config_arg: str, server_key: str = "") -> str:
     import_module("helao.ui.reflex.app")
     from helao.helpers.tls import tls_enabled
 
-    api_url = api_url_for(host, port, tls_enabled())
+    variant = "hub" if hub else ""
+    if hub:
+        hub_proxy = (world_cfg.get("tls") or {}).get("hub_proxy")
+        if not hub_proxy:
+            raise SystemExit(
+                "--hub needs `hub_proxy: https://<hub host>/services/helao` in "
+                "the config's `tls:` block"
+            )
+        try:
+            api_url = hub_api_url(hub_proxy, config_prefix, key)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+    else:
+        api_url = api_url_for(host, port, tls_enabled())
     os.environ["HELAO_REFLEX_API_URL"] = api_url
     print(f"config '{config_arg}': Reflex server '{key}' on {host}:{port}")
     print(f"backend URL baked into the bundle: {api_url}")
-    print(f"installing to: {install_dir(repo_root, root, config_prefix, key)}")
+    print(f"installing to: {install_dir(repo_root, root, config_prefix, key, variant)}")
     if not node_modules_present(repo_root):
         print(
             "no .web/node_modules yet, so this first build also downloads the "
@@ -147,6 +167,7 @@ def build_bundle(config_arg: str, server_key: str = "") -> str:
             api_url=api_url,
             root=root,
             config_prefix=config_prefix,
+            variant=variant,
         )
     print(f"bundle installed at {target}")
     return target
@@ -163,8 +184,14 @@ def main(argv=None) -> int:
         default="",
         help="Reflex server key, when the config declares more than one",
     )
+    parser.add_argument(
+        "--hub",
+        action="store_true",
+        help="build the variant served through the JupyterHub proxy "
+        "(needs tls.hub_proxy in the config)",
+    )
     args = parser.parse_args(argv)
-    build_bundle(args.config, args.server)
+    build_bundle(args.config, args.server, args.hub)
     print(
         "\nThis bundle is valid only for that config and that server. Any "
         "other one gets its own; nothing needs to be rebuilt by hand when this "

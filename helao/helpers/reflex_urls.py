@@ -22,9 +22,14 @@ __all__ = [
     "backend_host",
     "backend_port",
     "deploy_url_for",
+    "hub_api_url",
+    "hub_frontend_path",
+    "validate_hub_proxy",
     "local_backend_url",
     "tls_host_problem",
 ]
+
+from urllib.parse import urlsplit
 
 LOOPBACK = "127.0.0.1"
 
@@ -79,6 +84,44 @@ def deploy_url_for(host: str, port: int, tls: bool = False) -> str:
     if tls:
         return f"https://{host}:{int(port)}"
     return f"http://{host}:{int(port)}"
+
+
+def hub_frontend_path(config_prefix: str, server_key: str) -> str:
+    """Return the path the JupyterHub proxy serves one Reflex server under."""
+    return f"/services/helao/{config_prefix}/{server_key}"
+
+
+def validate_hub_proxy(hub_proxy: str) -> str:
+    """Return ``tls.hub_proxy`` without a trailing ``/``, or raise ``ValueError``.
+
+    It is the full service base URL, ``https://<host>[:port]/services/helao``.
+    The path must be exactly that: the bundle's frontend path is fixed at
+    ``/services/helao/...``, and a different base path would send the baked API
+    URL and the assets to different places.
+    """
+    raw = str(hub_proxy)
+    parts = urlsplit(raw)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path.rstrip("/") != "/services/helao"
+        or parts.query
+        or parts.fragment
+        or "?" in raw  # urlsplit drops an empty query/fragment
+        or "#" in raw
+    ):
+        raise ValueError(
+            f"tls.hub_proxy {hub_proxy!r} must be "
+            "https://<host>[:port]/services/helao"
+        )
+    return f"https://{parts.netloc}/services/helao"
+
+
+def hub_api_url(hub_proxy: str, config_prefix: str, server_key: str) -> str:
+    """Return the backend URL baked into a hub bundle."""
+    return f"{validate_hub_proxy(hub_proxy)}/{config_prefix}/{server_key}"
 
 
 def tls_host_problem(host: str) -> str:

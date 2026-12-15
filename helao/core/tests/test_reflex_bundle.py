@@ -691,3 +691,144 @@ def test_the_stamp_is_json_serializable():
     """It is written to disk; a value that cannot be encoded loses the stamp
     entirely, which degrades staleness to "never stale"."""
     json.dumps(_stamp())
+
+
+# --- Hub variant ------------------------------------------------------------
+
+
+def test_variant_paths_distinct(tmp_path):
+    local = rb.install_dir("/r", str(tmp_path), "golden", "UI")
+    hub = rb.install_dir("/r", str(tmp_path), "golden", "UI", variant="hub")
+    assert hub != local
+    assert os.path.dirname(hub).endswith("_hub")
+    assert rb.stamp_path("/r", str(tmp_path), "golden", "UI", "hub") != rb.stamp_path(
+        "/r", str(tmp_path), "golden", "UI"
+    )
+
+
+def test_stale_hub_does_not_stale_local(tmp_path):
+    root = str(tmp_path)
+    _make_bundle(rb.install_dir("/r", root, "golden", "UI"))
+    _make_bundle(rb.install_dir("/r", root, "golden", "UI", "hub"))
+    rb.write_stamp(rb.stamp_path("/r", root, "golden", "UI"), _stamp())
+    rb.write_stamp(
+        rb.stamp_path("/r", root, "golden", "UI", "hub"), _stamp(api_url="http://x:1")
+    )
+    assert rb.resolve_bundle("/r", root, "golden", "UI", _stamp()).source == "config"
+    hub = rb.resolve_bundle("/r", root, "golden", "UI", _stamp(), variant="hub")
+    assert hub.source is None and hub.reason.startswith("stale")
+
+
+def _nested_export(prefix):
+    """A ``_run`` stand-in whose export nests every file under ``prefix``."""
+
+    def run(command, cwd, env, what, logger=None):
+        if "export" not in " ".join(str(c) for c in command):
+            return
+        with zipfile.ZipFile(os.path.join(cwd, "frontend.zip"), "w") as archive:
+            archive.writestr(f"{prefix}/index.html", "<html>hub</html>")
+            archive.writestr(f"{prefix}/app.js", "//built")
+
+    return run
+
+
+def test_local_build_env_unchanged(buildable, tmp_path, monkeypatch):
+    seen = []
+    fake = _fake_export()
+
+    def run(command, cwd, env, what, logger=None):
+        seen.append(env)
+        fake(command, cwd, env, what, logger)
+
+    monkeypatch.setattr(rb, "_run", run)
+    monkeypatch.setenv("HELAO_REFLEX_FRONTEND_PATH", "/stray")
+    rb.build_bundle(buildable, "golden.yml", "UI", "http://h:5011", root=str(tmp_path))
+    assert seen and all("HELAO_REFLEX_FRONTEND_PATH" not in env for env in seen)
+
+
+def test_hub_build_env_and_nested_install(buildable, tmp_path, monkeypatch):
+    seen = []
+    nested = _nested_export("services/helao/golden/UI")
+
+    def run(command, cwd, env, what, logger=None):
+        seen.append(env)
+        nested(command, cwd, env, what, logger)
+
+    monkeypatch.setattr(rb, "_run", run)
+    root = str(tmp_path / "data")
+    api = "https://hub/services/helao/golden/UI"
+    target = rb.build_bundle(
+        buildable, "golden.yml", "UI", api, root=root, variant="hub"
+    )
+    assert all(
+        env["HELAO_REFLEX_FRONTEND_PATH"] == "/services/helao/golden/UI"
+        and env["HELAO_REFLEX_API_URL"] == api
+        for env in seen
+    )
+    assert target == rb.install_dir(buildable, root, "golden", "UI", "hub")
+    assert rb.usable_bundle(target)  # index.html at the bundle root
+    assert rb.read_stamp(rb.stamp_path(buildable, root, "golden", "UI", "hub"))
+
+
+def test_xy_asset_prefix():
+    from helao.ui.reflex import xy_component as xc
+
+    assert xc.shim_js("") is xc._SHIM_JS
+    js = xc.shim_js("/services/helao/golden/UI")
+    assert 'await fetch("/services/helao/golden/UI" + url)' in js
+    assert '"/services/helao/golden/UI" + "/" + "xy-client"' in js
+    # the backend route is not prefixed
+    assert xc.BUFFER_ROUTE_PREFIX == "/xy/buffers"
+
+
+def test_xy_component_reads_frontend_path_from_env(monkeypatch):
+    from helao.ui.reflex import xy_component as xc
+
+    monkeypatch.setenv("HELAO_REFLEX_FRONTEND_PATH", "/p")
+    assert '"/p" + url' in xc.XYChart()._get_custom_code()
+    monkeypatch.delenv("HELAO_REFLEX_FRONTEND_PATH")
+    assert xc.XYChart()._get_custom_code() == xc._SHIM_JS
+
+
+def test_rxconfig_frontend_path_follows_env(monkeypatch):
+    import importlib
+
+    path = os.path.join(
+        os.path.dirname(rb.__file__), "helao", "ui", "reflex", "_app", "rxconfig.py"
+    )
+
+    def load():
+        spec = importlib.util.spec_from_file_location("_rxcfg_probe", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.config.frontend_path
+
+    monkeypatch.delenv("HELAO_REFLEX_FRONTEND_PATH", raising=False)
+    assert load() == ""
+    monkeypatch.setenv("HELAO_REFLEX_FRONTEND_PATH", "/services/helao/g/UI")
+    assert load() == "/services/helao/g/UI"
+
+
+def test_server_links_hidden_in_hub_bundle(monkeypatch):
+    from helao.ui.reflex.app import server_links
+
+    cfg = {"servers": {"VIS": {"host": "h", "port": 1, "bokeh": "v", "fast": "x"}}}
+    monkeypatch.setenv("HELAO_REFLEX_FRONTEND_PATH", "/services/helao/g/UI")
+    assert server_links(cfg) == ([], [])
+
+
+def test_tls_config_accepts_hub_proxy():
+    from helao.helpers.config_loader import TlsConfig
+
+    assert TlsConfig(ca="a", cert="b", key="c").hub_proxy is None
+    ok = "https://h/services/helao"
+    assert TlsConfig(ca="a", cert="b", key="c", hub_proxy=ok).hub_proxy == ok
+    with pytest.raises(ValueError):
+        TlsConfig(ca="a", cert="b", key="c", hub_proxy="https://h/jhub/services/helao")
+
+
+def test_hub_variant_never_falls_back_to_legacy(tmp_path):
+    _make_bundle(rb.legacy_bundle_dir(str(tmp_path)))
+    choice = rb.resolve_bundle(str(tmp_path), None, "golden", "UI", variant="hub")
+    assert choice.source is None and choice.path == ""
+    assert rb.resolve_bundle(str(tmp_path), None, "golden", "UI").source == "legacy"

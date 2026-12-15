@@ -354,9 +354,12 @@ def server_links(world_cfg: dict) -> tuple[list, list]:
     Each is a list of ``(server_key, url)`` in config order. A Bokeh server is
     served at ``/<bokeh module>``; a FastAPI server's Swagger UI at ``/docs``.
     URLs come from :func:`http_url`, so they are https under ``tls:``. An entry
-    without ``host``/``port`` is skipped.
+    without ``host``/``port`` is skipped. A hub bundle (served under a
+    frontend path) has no route to those ports, so it gets none.
     """
     bokeh, swagger = [], []
+    if os.environ.get("HELAO_REFLEX_FRONTEND_PATH"):
+        return bokeh, swagger
     for key, cfg in (world_cfg.get("servers") or {}).items():
         if not isinstance(cfg, dict) or not cfg.get("host") or not cfg.get("port"):
             continue
