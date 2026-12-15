@@ -263,3 +263,151 @@ The owner chose A.
 - The registry file format details and how the deployment name maps to configs.
 - Name and shape of the `tls.hub_proxy` config key.
 - How the launcher discovers the proxied bundle directory.
+
+## Spike findings
+
+Run 2026-12-15 with reflex 0.11.0, tornado 6.6.2 and jupyterhub 5.5.5. Scratch
+code lived outside the repo and is not committed.
+
+### F1. Reflex export with `frontend_path`
+
+Method: a copy of `helao/ui/reflex/_app` whose `rxconfig.py` adds
+`frontend_path=os.environ.get("HELAO_REFLEX_FRONTEND_PATH", "")`, then
+`reflex init --name helao_ui --no-agents` and `reflex export --frontend-only`
+with `HELAO_REFLEX_API_URL=https://example/services/helao/goldentls/UI` and
+`HELAO_REFLEX_FRONTEND_PATH=/services/helao/goldentls/UI` (config `goldentls`,
+server `UI`). `build_reflex_bundle.py` was not used as is: it overwrites
+`HELAO_REFLEX_API_URL` with `api_url_for(...)`.
+
+- `frontend_path` is supported. Export succeeded (128 files, 1.5 MB zip).
+- Every file in `frontend.zip` sits under `services/helao/goldentls/UI/`:
+  `index.html`, `<route>/index.html`, `<route>.html`, `assets/*.js|css` (each
+  with a `.gz`), `xy-client.js`, `404.html`. The only file outside that
+  directory is `services/helao/goldentls/UI.html` (identical to `index.html`).
+  The zip root has no `index.html`.
+- `index.html` references only prefixed paths:
+  `href="/services/helao/goldentls/UI/assets/app-CA3d2xYA.js"`, `.../assets/app-BAzSiKJt.css`,
+  modulepreloads, and nav links `href="/services/helao/goldentls/UI/action"`
+  (also `/browser /control /group /live /logs /operator /quarantine /runners`).
+  No `href`/`src` in any exported HTML starts with `/` without the prefix.
+- Unprefixed and absolute in `index.html`: the direct station links
+  (`https://127.0.0.1:5102/live_visualizer`, `https://127.0.0.1:8101/docs`,
+  `https://127.0.0.1:8102/docs`), from `server_links`.
+- `.web/react-router.config.js` has `"basename": "/services/helao/goldentls/UI/"`
+  and `vite.config.js` has `base: "/services/helao/goldentls/UI/"`.
+- Consequence for the station: the proxy strips the prefix, so the launcher must
+  serve `<bundle>/services/helao/<deployment>/UI/` as its static root.
+  `usable_bundle()` (`reflex_bundle.py:242-258`) and `baked_api_url()` look for
+  `index.html` and `.js` under the bundle root, so for the proxied bundle they
+  must be pointed at that subdirectory (or the subdirectory moved to the bundle
+  root after extraction). `build_bundle` also needs an `api_url` and a
+  `frontend_path` argument instead of calling `api_url_for`.
+
+### F2. Absolute paths and the prefix
+
+- `rx.link(href="/x")` (nav, `app.py:536`): prefixed automatically in the
+  prerendered HTML (see F1). No change needed.
+- `rx.redirect("/group")` (`runners.py:422`, `app.py:436`): the compiled event is
+  `_redirect` with `path:"/group"` (unprefixed in the JS), and the client handles it
+  with react-router `navigate(path)` (`.web/utils/state.js:595-621`), which resolves
+  against `basename`. Prefixed automatically; no change needed. Read from the
+  client source and compiled output; not driven in a browser.
+- NOT automatic, hard-coded absolute paths that need the prefix:
+  - `import("/xy-client.js")`: `xy_component.py:923` (`"/" + "xy-client" + ".js"`)
+    and the component's library import (docstring `xy_component.py:991`); the
+    compiled `assets/app-*.js` contains ``import(`/xy-client.js`)``. The file itself
+    is exported at `UI/xy-client.js`, so only the URL needs the prefix.
+  - `/xy/buffers/{panel_id}?v=N`: built by the backend at runtime
+    (`plots.py:254`, `BUFFER_ROUTE_PREFIX` `xy_component.py:59`) and fetched with
+    `fetch(url)` (`xy_component.py:820`). It is not in the bundle; the backend must
+    emit `<frontend_path>/xy/buffers/...` for the proxied bundle. The route itself
+    stays at `/xy/buffers` on the station, since the proxy strips the prefix.
+- `/runners/{key}/frame`, `DELETE /runners/{key}` and `/runners_busy` have no
+  browser-side caller in `helao/ui/reflex/*.py` (no `fetch(` for them); they are
+  station-to-station or non-bundle callers. The spec's XSRF note listing
+  `DELETE /runners` as a browser `fetch` is not borne out by this code.
+
+### F3. `/_event` and `/_upload`
+
+Yes, they derive from `api_url` including its path. Compiled
+`assets/reflex-env-*.js`:
+
+```
+PING:`https://example/services/helao/goldentls/UI/ping`
+EVENT:`wss://example/services/helao/goldentls/UI/_event`
+UPLOAD:`https://example/services/helao/goldentls/UI/_upload`
+HEALTH:`.../UI/_health`  ALL_ROUTES:`.../UI/_all_routes`  AUTH_CODESPACE:`.../UI/auth-codespace`
+```
+
+The socket is created with `io(endpoint.href, {path: endpoint.pathname, ...})`
+(`state.js:222`), so the engine.io path is `/services/helao/goldentls/UI/_event`.
+After prefix stripping the station sees `/_event` (engine.io may add a trailing
+slash; not checked). No other backend URL was found in the bundle.
+
+### F4. JupyterHub 5.5.5 `HubOAuthenticated` and XSRF
+
+Method: a real throwaway hub (DummyAuthenticator, sqlite, a no-op `Proxy`
+subclass because configurable-http-proxy is not installed, loopback ports only)
+with a managed service `xs` that has handlers `Plain` (`HubOAuthenticated`
+only) and `Override` (below). The full HubOAuth flow was driven with
+`requests`: hub login, service redirect to `/hub/api/oauth2/authorize`, callback,
+service cookie. `Sec-Fetch-*` headers were set by hand (not a browser).
+
+Findings (`jupyterhub/_xsrf_utils.py:189-218`, `services/auth.py:1004-1018`):
+
+- XSRF is checked for every cookie-authenticated request except: websocket mode,
+  navigate/unspecified-mode read-only requests, and same-origin `no-cors` read-only
+  requests. A browser `fetch` GET (`Sec-Fetch-Mode: cors`) and a module script
+  or `import()` (mode `cors`, dest `script`) are checked too, not only
+  POST/DELETE.
+- A failed check does not raise. `_get_user_cookie` returns no user, so:
+  - GET `cors`/same-origin: 302 to `/hub/api/oauth2/authorize` (login loop);
+  - POST and DELETE: 403.
+- Plain `HubOAuthenticated`, cookie session, no `_xsrf`:
+  - GET navigate 200; GET `no-cors` style same-origin 200;
+  - GET `cors` same-origin (empty or script dest): 302;
+  - POST `cors` same-origin: 403; DELETE: 403; POST with bad `X-Xsrftoken`: 403;
+  - POST with `Origin` equal to the service host and no `Sec-Fetch-*`: 403.
+- Websocket with the service cookie and `Sec-Fetch-Mode: websocket`: accepted,
+  no XSRF (`allow_websocket_cookie_auth` defaults to True). The hub does not check
+  `Origin` for it; the proxy handler must.
+- Requests with an `Authorization: token` header skip the XSRF check
+  (`_token_authenticated`); notebook calls are unaffected.
+
+Override that works (`HubOAuth` calls `handler.check_xsrf_cookie()` for exactly
+this purpose, `auth.py:1008`). Put it on the proxy's handler base class:
+
+```python
+from urllib.parse import urlsplit
+
+def check_xsrf_cookie(self):
+    h = self.request.headers
+    site = h.get("Sec-Fetch-Site")
+    if site is not None:
+        if site == "same-origin":
+            return
+    else:  # browsers without Fetch Metadata
+        origin = h.get("Origin")
+        if origin and urlsplit(origin).netloc == self.request.host:
+            return
+    return super().check_xsrf_cookie()
+```
+
+Results with the override on an authenticated cookie session:
+
+| request | status |
+|---|---|
+| GET `cors`/same-origin (empty and script dest) | 200 |
+| POST, DELETE `cors`/same-origin, no `_xsrf` | 200 |
+| POST same-origin with bad `X-Xsrftoken` | 200 |
+| POST `Sec-Fetch-Site: same-site` | 403 |
+| POST `Sec-Fetch-Site: cross-site`, `Origin: http://evil.example` | 403 |
+| POST/DELETE no `Sec-Fetch-*`, `Origin` = service host | 200 |
+| POST no `Sec-Fetch-*`, foreign `Origin` | 403 |
+| POST `Sec-Fetch-Site: cross-site` with matching `Origin` | 403 |
+| no cookie: GET | 302 to hub login |
+| no cookie: POST, DELETE | 403 |
+
+`self.request.host` is the `Host` header, so the proxy must see
+`hte-note-01.caltech.edu` there (Traefik passes it through). The `Sec-Fetch-Site`
+header is set by the browser and cannot be forged by a cross-site page.
