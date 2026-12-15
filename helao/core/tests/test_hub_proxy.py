@@ -276,7 +276,7 @@ def test_canonical_host_redirect(env):
 
     with pytest.raises(urllib.error.HTTPError) as ei:
         urllib.request.build_opener(NoRedirect).open(r)
-    assert ei.value.code in (301, 302)
+    assert ei.value.code == 301
     assert ei.value.headers["Location"] == f"https://hub.example{PREFIX}/x/ORCH/a?b=1"
 
 

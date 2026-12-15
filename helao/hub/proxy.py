@@ -1,20 +1,26 @@
 """mTLS forwarding core of the helao hub proxy.
 
-Runs under the JupyterHub env's python: stdlib and tornado only, no helao.* imports.
-Authentication is a hook (``get_user``); this module only forwards.
+Runs under the JupyterHub env's python: stdlib, tornado, yaml and jupyterhub only, no
+helao.* imports. Authentication is a hook (``get_user``); ``hub_get_user`` is the JupyterHub one.
 """
 
+import argparse
 import asyncio
 import inspect
 import logging
+import secrets
+import signal
 import ssl
+import sys
 import time
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import tornado
 from tornado import httputil, queues, routing, web, websocket
 from tornado.httpclient import HTTPRequest
 from tornado.simple_httpclient import HTTPStreamClosedError, SimpleAsyncHTTPClient, _HTTPConnection
+
+from helao.hub.registry import load_registry
 
 log = logging.getLogger("helao.hub")
 
@@ -136,10 +142,12 @@ class _Route:
         s = self.settings
         canon = s["canonical_host"]
         if canon and self.request.host != canon:
-            return self.redirect(f"https://{canon}{self.request.uri}")
+            return self.redirect(f"https://{canon}{self.request.uri}", permanent=True)
         user = s["get_user"](self) if s["get_user"] else None
         if inspect.isawaitable(user):
             user = await user
+        if self._finished:  # the hook answered itself (login redirect)
+            return
         if not (isinstance(user, str) and user):
             self.set_status(403)
             return self.finish("forbidden")
@@ -159,6 +167,23 @@ class _Route:
             ui=self.server == "UI",
             origin=f"https://{self.target.host}:{self.target.port}",
         )
+
+    def check_xsrf_cookie(self):
+        """Hub XSRF check (HubOAuth calls this for cookie auth), exempting same-origin read-only requests.
+        Read-only only: on path-based TLJH every hub page shares the origin, so same-origin
+        is not "our page" and POST/DELETE keep the hub's check (spec F4)."""
+        if self.request.method not in ("GET", "HEAD", "OPTIONS"):
+            return super().check_xsrf_cookie()
+        h = self.request.headers
+        site = h.get("Sec-Fetch-Site")
+        if site is not None:
+            if site == "same-origin":
+                return
+        else:  # browsers without Fetch Metadata
+            o = urlsplit(h.get("Origin", ""))
+            if o.scheme == "https" and o.netloc.lower() == self.request.host.lower():
+                return
+        return super().check_xsrf_cookie()
 
     def _flat_headers(self):
         h = self.request.headers
@@ -344,13 +369,45 @@ class _Upgrade(routing.Matcher):
             return {}
 
 
+async def hub_get_user(handler):
+    """Username from a hub token (Authorization header, ``?token=`` on websockets) or the
+    HubOAuth cookie; None if unauthenticated. An unauthenticated browser page load (GET,
+    Accept text/html) is redirected to the hub login instead."""
+    import os
+
+    from jupyterhub.services.auth import HubOAuth
+    from tornado.httputil import url_concat
+
+    auth = HubOAuth.instance()
+    model = await auth.get_user(handler, sync=False)
+    if model:
+        # token and cookie alike must carry the service's access scope; fail closed if unset
+        need = auth.access_scopes or {f"access:services!service={os.getenv('JUPYTERHUB_SERVICE_NAME', 'helao')}"}
+        name = model.get("name")
+        if isinstance(name, str) and name and auth.check_scopes(need, model):
+            return name
+        return None  # authenticated but not allowed: no login redirect (it would loop)
+    r = handler.request
+    if (
+        r.method == "GET"
+        and "text/html" in r.headers.get("Accept", "")
+        and r.headers.get("Upgrade", "").lower() != "websocket"
+    ):
+        state = auth.set_state_cookie(handler, next_url=r.uri)
+        handler.redirect(url_concat(auth.login_url, {"state": state}))
+    return None
+
+
 def make_app(
-    registry, ssl_ctx, *, prefix="/services/helao", get_user=None, canonical_host=None, max_clients=100
+    registry, ssl_ctx, *, prefix="/services/helao", get_user=None, canonical_host=None, max_clients=100,
+    extra_rules=(),
 ):
     """``get_user(handler) -> str | None`` (sync or async); anything but a non-empty str
-    (or no hook) means unauthenticated: 403. ``max_clients`` caps concurrent fetches per station."""
+    (or no hook) means unauthenticated: 403. ``max_clients`` caps concurrent fetches per station.
+    ``extra_rules`` (e.g. the OAuth callback) match before the proxy routes."""
     app = web.Application(
         [
+            *extra_rules,
             routing.Rule(_Upgrade(prefix), _Ws),
             (rf"{prefix}/.*", _Http),
         ],
@@ -361,6 +418,49 @@ def make_app(
         canonical_host=canonical_host,
         max_clients=max_clients,
         _clients={},
+        cookie_secret=secrets.token_bytes(32),  # HubOAuth keeps its token and state in secure cookies
     )
     app.close_clients = lambda: [c.close() for c in app.settings["_clients"].values()]
     return app
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m helao.hub")
+    ap.add_argument("--registry", required=True)
+    ap.add_argument("--ca", required=True)
+    ap.add_argument("--cert", required=True)
+    ap.add_argument("--key", required=True)
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--canonical-host", required=True)
+    a = ap.parse_args(argv)
+
+    h = logging.StreamHandler(sys.stdout)
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    log.addHandler(h)
+    log.setLevel(logging.INFO)
+
+    from jupyterhub.services.auth import HubOAuthCallbackHandler
+
+    prefix = "/services/helao"
+    app = make_app(
+        load_registry(a.registry),
+        upstream_ssl_context(a.ca, a.cert, a.key),
+        prefix=prefix,
+        get_user=hub_get_user,
+        canonical_host=a.canonical_host,
+        extra_rules=[(rf"{prefix}/oauth_callback", HubOAuthCallbackHandler)],
+    )
+
+    async def serve():
+        # shortcut: loopback only; the hub reaches the service via its configured `url`, so no --host until it must be remote.
+        srv = app.listen(a.port, address="127.0.0.1")
+        stop = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+        log.info("helao hub proxy on 127.0.0.1:%d, canonical host %s", a.port, a.canonical_host)
+        await stop.wait()
+        srv.stop()
+        app.close_clients()
+
+    asyncio.run(serve())
+    return 0
