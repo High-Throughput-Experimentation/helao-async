@@ -241,11 +241,14 @@ class TlsConfig(BaseModel):
         ca: CA certificate (the trust anchor).
         cert: This host's certificate, used as server and client certificate.
         key: The private key of ``cert``.
+        hub_proxy: JupyterHub origin (``https://host``) a ``--hub`` Reflex bundle
+            is built for; ``None`` when the config has no hub bundle.
     """
 
     ca: str
     cert: str
     key: str
+    hub_proxy: Optional[str] = None
 
 
 class HelaoConfig(BaseModel):

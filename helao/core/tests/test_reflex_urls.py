@@ -16,6 +16,7 @@ from helao.helpers.reflex_urls import (
     backend_host,
     backend_port,
     deploy_url_for,
+    hub_api_url,
     local_backend_url,
     tls_host_problem,
 )
@@ -110,3 +111,9 @@ def test_hand_run_build_decides_tls_from_the_config_only(monkeypatch):
         monkeypatch.setenv(var, "")  # restored on teardown
     assert brb.build_bundle("cfg") == "http://station5:5011"
     assert seen["env"] == []
+
+
+def test_hub_api_url():
+    want = "https://hte-note-01.caltech.edu/services/helao/eche10/UI"
+    assert hub_api_url("https://hte-note-01.caltech.edu", "eche10", "UI") == want
+    assert hub_api_url("https://hte-note-01.caltech.edu/", "eche10", "UI") == want

@@ -36,6 +36,7 @@ __all__ = [
 ]
 
 import collections
+import json
 import os
 import pathlib
 import threading
@@ -57,6 +58,28 @@ CLIENT_ASSET_NAME = "xy-client.js"
 
 #: URL prefix for the column-buffer route.
 BUFFER_ROUTE_PREFIX = "/xy/buffers"
+
+
+def shim_js(prefix: str = "") -> str:
+    """Return the React shim, with browser-side URLs under ``prefix``.
+
+    A hub bundle is served below a path (``HELAO_REFLEX_FRONTEND_PATH``) but
+    the shim fetches ``/xy-client.js`` and ``/xy/buffers/...`` from the site
+    root. Only the browser's requests gain the prefix; the backend route stays
+    ``BUFFER_ROUTE_PREFIX``, since one backend serves both bundles. An empty
+    prefix returns the shim unchanged, so a local bundle is byte-identical.
+    """
+    if not prefix:
+        return _SHIM_JS
+    quoted = json.dumps(prefix)
+    js = _SHIM_JS
+    for old, new in (
+        ('const clientUrl = "/" +', f"const clientUrl = {quoted} + \"/\" +"),
+        ("await fetch(url)", f"await fetch({quoted} + url)"),
+    ):
+        assert js.count(old) == 1, old
+        js = js.replace(old, new)
+    return js
 
 
 def client_asset_source() -> pathlib.Path:
@@ -1028,7 +1051,7 @@ class XYChart(rx.Component):
 
     def _get_custom_code(self) -> str:
         """Emit the React shim that bridges Reflex to xy's ESM bundle."""
-        return _SHIM_JS
+        return shim_js(os.environ.get("HELAO_REFLEX_FRONTEND_PATH", ""))
 
 
 def xy_chart(**props) -> XYChart:

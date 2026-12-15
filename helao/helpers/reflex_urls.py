@@ -22,6 +22,8 @@ __all__ = [
     "backend_host",
     "backend_port",
     "deploy_url_for",
+    "hub_api_url",
+    "hub_frontend_path",
     "local_backend_url",
     "tls_host_problem",
 ]
@@ -79,6 +81,16 @@ def deploy_url_for(host: str, port: int, tls: bool = False) -> str:
     if tls:
         return f"https://{host}:{int(port)}"
     return f"http://{host}:{int(port)}"
+
+
+def hub_frontend_path(config_prefix: str, server_key: str) -> str:
+    """Return the path the JupyterHub proxy serves one Reflex server under."""
+    return f"/services/helao/{config_prefix}/{server_key}"
+
+
+def hub_api_url(hub_proxy: str, config_prefix: str, server_key: str) -> str:
+    """Return the backend URL baked into a hub bundle: the hub origin plus its path."""
+    return hub_proxy.rstrip("/") + hub_frontend_path(config_prefix, server_key)
 
 
 def tls_host_problem(host: str) -> str:
