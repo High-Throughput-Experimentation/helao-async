@@ -5,13 +5,15 @@ Authentication is a hook (``get_user``); this module only forwards.
 """
 
 import asyncio
+import inspect
 import logging
 import ssl
 import time
 from urllib.parse import unquote
 
 from tornado import httputil, queues, routing, web, websocket
-from tornado.httpclient import AsyncHTTPClient, HTTPRequest
+from tornado.httpclient import HTTPRequest
+from tornado.simple_httpclient import SimpleAsyncHTTPClient, _HTTPConnection
 
 log = logging.getLogger("helao.hub")
 
@@ -42,9 +44,9 @@ def forward_headers(headers: dict, *, ui: bool, origin: str) -> dict:
         low = k.lower()
         if low == "cookie":
             v = "; ".join(
-                c for c in v.split(";") if not c.strip().lower().startswith("jupyterhub-")
+                c.strip() for c in v.split(";") if c.strip() and not c.strip().lower().startswith("jupyterhub-")
             )
-            if not v.strip():
+            if not v:
                 continue
         elif (
             low in _HOP
@@ -53,7 +55,7 @@ def forward_headers(headers: dict, *, ui: bool, origin: str) -> dict:
             or (ui and low == "origin")
         ):
             continue
-        out[k] = v.strip() if low == "cookie" else v
+        out[k] = v
     if ui:
         out["X-Helao-Proxy"] = "1"
         out["Origin"] = origin
@@ -73,10 +75,25 @@ def upstream_ssl_context(ca: str, cert: str, key: str) -> ssl.SSLContext:
     return ctx
 
 
+class _Conn(_HTTPConnection):
+    """Records itself on the request so a client disconnect can close the upstream stream."""
+
+    def __init__(self, client, request, *args):
+        holder = getattr(request, "conn_holder", None)
+        if holder is not None:
+            holder["conn"] = self
+        super().__init__(client, request, *args)
+
+
+class _Client(SimpleAsyncHTTPClient):
+    def _connection_class(self):
+        return _Conn
+
+
 class _Route:
     """Shared auth + routing; subclasses mix this into a tornado handler."""
 
-    def prepare(self):
+    async def prepare(self):
         self._t0 = time.monotonic()
         self.user, self.dep, self.server, self.rest, self.target = "-", "-", "-", "-", None
         s = self.settings
@@ -84,7 +101,9 @@ class _Route:
         if canon and self.request.host != canon:
             return self.redirect(f"https://{canon}{self.request.uri}")
         user = s["get_user"](self) if s["get_user"] else None
-        if user is None:
+        if inspect.isawaitable(user):
+            user = await user
+        if not (isinstance(user, str) and user):
             self.set_status(403)
             return self.finish("forbidden")
         self.user = user
@@ -99,10 +118,17 @@ class _Route:
             self.rest + ("?" + q if (q := strip_token(self.request.query)) else ""),
         )
         self._headers_out = forward_headers(
-            dict(self.request.headers),
+            self._flat_headers(),
             ui=self.server == "UI",
             origin=f"https://{self.target.host}:{self.target.port}",
         )
+
+    def _flat_headers(self):
+        h = self.request.headers
+        d = dict(h)  # repeated headers are comma-joined, valid for all but Cookie
+        if "Cookie" in d:
+            d["Cookie"] = "; ".join(h.get_list("Cookie"))
+        return d
 
     def _access_log(self, status):
         log.info(
@@ -117,22 +143,26 @@ class _Route:
 
 @web.stream_request_body
 class _Http(_Route, web.RequestHandler):
-    def prepare(self):
-        super().prepare()
-        if not self._finished:
-            self.request.connection.set_max_body_size(1 << 40)
+    async def prepare(self):
         self._task = None
         self._queue = queues.Queue(maxsize=8)
         self._got_headers = False
+        self._closed = False
+        self._conn_holder = {}
+        await super().prepare()
+        if not self._finished:
+            self.request.connection.set_max_body_size(1 << 40)
 
     def compute_etag(self):
         return None
 
     def _client(self):
-        s = self.settings
-        if "_client" not in s:
-            s["_client"] = AsyncHTTPClient(force_instance=True, max_clients=100, max_body_size=1 << 40)
-        return s["_client"]
+        clients = self.settings["_clients"]  # one client per station: a hung one cannot starve the rest
+        if self.target not in clients:
+            clients[self.target] = _Client(
+                max_clients=self.settings["max_clients"], max_body_size=1 << 40
+            )
+        return clients[self.target]
 
     def _has_body(self):
         h = self.request.headers
@@ -155,8 +185,12 @@ class _Http(_Route, web.RequestHandler):
     get = head = post = put = patch = delete = options = _handle
 
     def on_connection_close(self):
-        if self._task is not None:
-            self._task.cancel()
+        self._closed = True
+        conn = self._conn_holder.get("conn")
+        if conn is not None and getattr(conn, "stream", None) is not None:
+            conn.stream.close()  # ends the fetch and frees the client slot
+        if not self._queue.full():
+            self._queue.put_nowait(None)  # unblock a body_producer
 
     def _on_header(self, line):
         if line.startswith("HTTP/"):
@@ -196,13 +230,14 @@ class _Http(_Route, web.RequestHandler):
             header_callback=self._on_header,
             **body,
         )
+        req.conn_holder = self._conn_holder
         try:
             resp = await self._client().fetch(req, raise_error=False)
             err = resp.error if resp.code == 599 else None
-        except asyncio.CancelledError:
-            return
         except Exception as e:
             err = e
+        if self._closed:
+            return
         if err is None:
             return self.finish()
         log.warning("upstream %s/%s failed: %r", self.dep, self.server, err)
@@ -216,10 +251,10 @@ class _Http(_Route, web.RequestHandler):
 class _Ws(_Route, websocket.WebSocketHandler):
     # check_origin is deliberately not overridden: tornado's default (Origin must match
     # Host) is the proxy's cross-site websocket protection.
-    def prepare(self):
-        super().prepare()
+    async def prepare(self):
         self.up = None
         self._pump = None
+        await super().prepare()
 
     async def open(self, *args):
         hostport, path = self._upstream
@@ -276,8 +311,11 @@ class _Upgrade(routing.Matcher):
             return {}
 
 
-def make_app(registry, ssl_ctx, *, prefix="/services/helao", get_user=None, canonical_host=None):
-    """``get_user(handler) -> str | None``; ``None`` (or no hook) means unauthenticated: 403."""
+def make_app(
+    registry, ssl_ctx, *, prefix="/services/helao", get_user=None, canonical_host=None, max_clients=100
+):
+    """``get_user(handler) -> str | None`` (sync or async); anything but a non-empty str
+    (or no hook) means unauthenticated: 403. ``max_clients`` caps concurrent fetches per station."""
     return web.Application(
         [
             routing.Rule(_Upgrade(prefix), _Ws),
@@ -288,4 +326,6 @@ def make_app(registry, ssl_ctx, *, prefix="/services/helao", get_user=None, cano
         prefix=prefix,
         get_user=get_user,
         canonical_host=canonical_host,
+        max_clients=max_clients,
+        _clients={},
     )

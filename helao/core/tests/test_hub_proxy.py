@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import http.client
 import json
 import socket
 import ssl
@@ -98,6 +99,22 @@ class Slow(web.RequestHandler):
         self.write("slow-done")
 
 
+class Hang(web.RequestHandler):
+    async def get(self):
+        await asyncio.sleep(3600)
+
+
+async def _co(value):
+    return value
+
+
+def auth_stub(h):
+    """Mode from X-Mode: sync or async user lookups, valid and invalid results."""
+    mode = h.request.headers.get("X-Mode", "")
+    value = {"none": None, "empty": "", "dict": {"n": "a"}, "alice": "alice"}[mode.split("-")[1]]
+    return value if mode.startswith("sync") else _co(value)
+
+
 class EchoWS(websocket.WebSocketHandler):
     events: list = []
 
@@ -150,7 +167,7 @@ def env(tmp_path_factory):
         return port
 
     up_app = web.Application(
-        [(r"/slow", Slow), (r"/ws", EchoWS), (r"/.*", Echo)]
+        [(r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/.*", Echo)]
     )
     e.up_port = serve(up_app, up_ctx)
     e.down_port = _free_port()
@@ -169,6 +186,15 @@ def env(tmp_path_factory):
         get_user=lambda h: h.request.headers.get("X-User"),
     )
     e.proxy_port = serve(proxy_app)
+    e.auth_port = serve(make_app(registry, e.ssl_ctx, prefix=PREFIX, get_user=auth_stub))
+    # A and B are the same upstream under different (host, port) keys; one slot per station.
+    small = {
+        "x": {"ORCH": Target("127.0.0.1", e.up_port)},
+        "y": {"ORCH": Target("localhost", e.up_port)},
+    }
+    e.small_port = serve(
+        make_app(small, e.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u", max_clients=1)
+    )
     e.canon_port = serve(
         make_app(registry, e.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u",
                  canonical_host="hub.example")
@@ -327,3 +353,67 @@ def test_ws_unauthenticated_refused(env):
         assert ei.value.code == 403
 
     asyncio.run(run())
+
+
+def test_multiple_cookie_lines_do_not_leak_hub_cookie(env):
+    c = http.client.HTTPConnection("127.0.0.1", env.proxy_port, timeout=30)
+    c.putrequest("GET", f"{PREFIX}/x/ORCH/a")
+    c.putheader("X-User", "alice")
+    c.putheader("Cookie", "keep=1")
+    c.putheader("Cookie", "jupyterhub-hub-login=SECRET")
+    c.putheader("Cookie", "also=2; jupyterhub-services=S2")
+    c.endheaders()
+    r = c.getresponse()
+    got = json.loads(r.read())
+    assert r.status == 200
+    assert "SECRET" not in got["headers"]["cookie"] and "jupyterhub" not in got["headers"]["cookie"]
+    assert got["headers"]["cookie"] == "keep=1; also=2"
+
+
+@pytest.mark.parametrize("mode", ["async-none", "sync-empty", "async-empty", "sync-dict", "sync-none"])
+def test_auth_gate_rejects_non_str_users(env, mode):
+    assert call(env, "/x/ORCH/a", user=None, port=env.auth_port, headers={"X-Mode": mode})[0] == 403
+
+
+def test_async_get_user_forwarded(env):
+    got = echo(env, "/x/ORCH/a", user=None, port=env.auth_port, headers={"X-Mode": "async-alice"})
+    assert got["path"] == "/a"
+
+
+def test_ws_refused_when_async_user_is_none(env):
+    async def run():
+        with pytest.raises(HTTPClientError) as ei:
+            await websocket.websocket_connect(
+                HTTPRequest(
+                    f"ws://127.0.0.1:{env.auth_port}{PREFIX}/x/ORCH/ws", headers={"X-Mode": "async-none"}
+                )
+            )
+        assert ei.value.code == 403
+
+    asyncio.run(run())
+
+
+def _hang(env):
+    s = socket.create_connection(("127.0.0.1", env.small_port))
+    s.sendall(f"GET {PREFIX}/x/ORCH/hang HTTP/1.1\r\nHost: h\r\nX-User: u\r\n\r\n".encode())
+    time.sleep(1)  # let the proxy reach the upstream
+    return s
+
+
+def test_hung_station_does_not_starve_another(env):
+    s = _hang(env)  # occupies station A's only slot
+    try:
+        t0 = time.monotonic()
+        assert call(env, "/y/ORCH/a", user="u", port=env.small_port, timeout=8)[0] == 200
+        assert time.monotonic() - t0 < 5
+    finally:
+        s.close()
+
+
+def test_client_disconnect_frees_station_slot(env):
+    s = _hang(env)
+    s.close()
+    time.sleep(0.5)
+    t0 = time.monotonic()
+    assert call(env, "/x/ORCH/a", user="u", port=env.small_port, timeout=8)[0] == 200
+    assert time.monotonic() - t0 < 5
