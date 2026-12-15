@@ -505,3 +505,34 @@ def test_tornado_version_warning(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger="helao.hub"):
         proxy._check_tornado()
     assert "tornado" in caplog.text and "6.6" in caplog.text
+
+
+def test_many_abandoned_queued_requests_do_not_recurse_or_leak(env):
+    from helao.hub.proxy import _Client
+
+    async def run():
+        c = _Client(force_instance=True, max_clients=1)
+        def req(port, holder, path="/x"):
+            r = HTTPRequest(
+                f"https://127.0.0.1:{port}{path}", ssl_options=env.ssl_ctx,
+                connect_timeout=10, request_timeout=120,
+            )
+            r.conn_holder = holder
+            return c.fetch(r, raise_error=False)
+
+        try:
+            first = {}
+            f0 = asyncio.ensure_future(req(env.hole_port, first))  # holds the only slot
+            queued = [asyncio.ensure_future(req(env.hole_port, {"closed": True})) for _ in range(400)]
+            await asyncio.sleep(0.5)
+            first["conn"].abort()  # release: the abandoned chain now drains
+            done = await asyncio.wait_for(asyncio.gather(f0, *queued, return_exceptions=True), 20)
+            # every fetch resolved (none lost): non-HTTP errors surface as exceptions
+            assert len(done) == 401 and all(isinstance(r, Exception) for r in done)
+            assert not c.active and not c.queue
+            ok = await asyncio.wait_for(req(env.up_port, {}), 5)
+            assert ok.code == 200
+        finally:
+            c.close()
+
+    asyncio.run(run())

@@ -95,9 +95,16 @@ class _Conn(_HTTPConnection):
         holder = getattr(request, "conn_holder", None)
         if holder is not None:
             holder["conn"] = self
+        self._dead = bool(holder and holder.get("closed"))  # client left while we were queued
         super().__init__(client, request, *args)
-        if holder is not None and holder.get("closed"):  # client left while we were queued
-            self.abort()
+        if self._dead:
+            # deferred: a synchronous abort frees the slot and starts the next queued request,
+            # recursing once per abandoned request (RecursionError, leaked slot, lost callbacks)
+            self.io_loop.add_callback(self.abort)
+
+    async def run(self):
+        if not self._dead:  # never even connect for an abandoned request
+            await super().run()
 
     def abort(self):
         if getattr(self, "stream", None) is not None:
