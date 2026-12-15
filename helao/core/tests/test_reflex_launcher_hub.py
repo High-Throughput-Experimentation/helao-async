@@ -63,7 +63,16 @@ def _resolve(logger, hub_proxy=PROXY):
     return rl.resolve_hub_bundle("/repo", None, "conf", "UI", hub_proxy, "conf", logger)
 
 
-def test_hub_build_failure_does_not_exit(monkeypatch):
+@pytest.mark.parametrize(
+    "failure",
+    [
+        SystemExit("npm run export failed (exit 1)"),  # build_bundle's real contract
+        RuntimeError("npm exploded"),
+        reflex_bundle.BuildLockBusy("lock held"),
+    ],
+    ids=["SystemExit", "RuntimeError", "BuildLockBusy"],
+)
+def test_hub_build_failure_does_not_exit(monkeypatch, failure):
     monkeypatch.setattr(
         reflex_bundle, "resolve_bundle", lambda *a, **k: reflex_bundle.BundleChoice("", None, "no bundle installed")
     )
@@ -74,7 +83,7 @@ def test_hub_build_failure_does_not_exit(monkeypatch):
     def boom(**kw):
         assert kw["variant"] == "hub"
         assert kw["api_url"] == f"{PROXY}/conf/UI"
-        raise RuntimeError("npm exploded")
+        raise failure
 
     monkeypatch.setattr(reflex_bundle, "build_bundle", boom)
     log = _Log()

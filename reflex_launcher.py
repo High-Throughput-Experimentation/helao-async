@@ -781,7 +781,7 @@ def resolve_hub_bundle(
                 logger=logger,
                 variant="hub",
             )
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:  # build_bundle exits on failure
         logger.error(
             f"the hub Reflex bundle is unavailable; hub requests get 503. Build "
             f"it by hand to see the full output:\n    {build_cmd}\n{exc}"
