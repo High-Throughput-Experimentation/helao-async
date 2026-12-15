@@ -40,7 +40,8 @@ class HelaoOperator:
             helao_repo_root = os.path.dirname(helao_repo_root)
         self.helao_config = read_config(config_arg, helao_repo_root)
         self.deployment = Path(self.helao_config["loaded_config_path"]).stem
-        self.hub = hub_settings()
+        hub = hub_settings()  # raises early if the token is missing
+        self.hub_base = hub[0] if hub else None  # the token is read per request, never stored
         self.orch_key = orch_key
         orch_config = self.helao_config.get("servers", {}).get(self.orch_key, {})
         if not orch_config:
@@ -71,9 +72,10 @@ class HelaoOperator:
             ``loop_state`` and ``loop_intent`` as ``"unreachable"``.
         """
         try:
-            if self.hub:
+            if self.hub_base:
                 resp, error_code = hub_dispatcher(
-                    *self.hub,
+                    self.hub_base,
+                    hub_settings()[1],
                     self.deployment,
                     self.orch_key,
                     endpoint,

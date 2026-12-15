@@ -781,6 +781,8 @@ def resolve_hub_bundle(
                 logger=logger,
                 variant="hub",
             )
+    # Catching SystemExit is safe only because the SIGTERM -> sys.exit handler is installed
+    # later (serve_frontend_then): a stop signal cannot arrive here as SystemExit.
     except (Exception, SystemExit) as exc:  # build_bundle exits on failure
         logger.error(
             f"the hub Reflex bundle is unavailable; hub requests get 503. Build "

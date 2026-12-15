@@ -77,7 +77,8 @@ def shim_js(prefix: str = "") -> str:
         ('const clientUrl = "/" +', f"const clientUrl = {quoted} + \"/\" +"),
         ("await fetch(url)", f"await fetch({quoted} + url)"),
     ):
-        assert js.count(old) == 1, old
+        if js.count(old) != 1:  # not an assert: must survive python -O
+            raise RuntimeError(f"xy shim anchor {old!r} not found exactly once; update shim_js()")
         js = js.replace(old, new)
     return js
 

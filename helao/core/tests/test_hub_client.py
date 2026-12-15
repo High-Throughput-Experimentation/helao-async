@@ -81,7 +81,7 @@ def _operator(monkeypatch, tmp_path):
 
 def test_operator_uses_hub_when_set(monkeypatch, tmp_path):
     monkeypatch.setenv("HELAO_HUB_PROXY", "https://h/services/helao")
-    monkeypatch.setenv("JUPYTERHUB_API_TOKEN", "t")
+    monkeypatch.setenv("JUPYTERHUB_API_TOKEN", "tok-secret")
     calls = []
     monkeypatch.setattr(
         helao_operator,
@@ -95,11 +95,12 @@ def test_operator_uses_hub_when_set(monkeypatch, tmp_path):
     )
     op = _operator(monkeypatch, tmp_path)
     assert op.deployment == "eche10"
+    assert "tok-secret" not in repr(vars(op))  # token is read per request, not kept
     assert op.request("start", {"p": 1}, {"j": 2}) == {"hub": 1}
     assert calls == [
         (
             "https://h/services/helao",
-            "t",
+            "tok-secret",
             "eche10",
             "ORCH",
             "start",
@@ -122,5 +123,5 @@ def test_operator_unchanged_when_unset(monkeypatch, tmp_path):
         lambda *a, **k: ({"priv": 1}, ErrorCodes.none),
     )
     op = _operator(monkeypatch, tmp_path)
-    assert op.hub is None
+    assert op.hub_base is None
     assert op.request("start") == {"priv": 1}

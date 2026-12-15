@@ -131,6 +131,53 @@ class WsHeaders(websocket.WebSocketHandler):
         self.write_message({k.lower(): v for k, v in self.request.headers.get_all()})
 
 
+class Leaky(web.RequestHandler):
+    def get(self):
+        self.add_header("Set-Cookie", "jupyterhub-session-id=x; Path=/")
+        self.add_header("Set-Cookie", "other=1")
+        self.add_header("Service-Worker-Allowed", "/")
+        self.add_header("Clear-Site-Data", '"cookies"')
+        self.set_header("Content-Security-Policy", "default-src *")
+        self.set_header("X-Content-Type-Options", "sniff-please")
+        self.write("ok")
+
+
+class Redir(web.RequestHandler):
+    def get(self, kind):
+        self.set_status(307)
+        self.set_header(
+            "Location",
+            {
+                "abs": f"https://{self.request.host}/dir/?a=1",
+                "bare": f"https://{self.request.host}",
+                "path": "/dir/",
+                "other": "https://example.org/dir/",
+                "lookalike": f"https://{self.request.host}9/dir/",
+            }[kind],
+        )
+
+
+class SlowWS(websocket.WebSocketHandler):
+    events: list = []
+
+    async def prepare(self):
+        await asyncio.sleep(1.5)
+
+    def open(self):
+        SlowWS.events.append("opened")
+
+    def on_close(self):
+        SlowWS.events.append("closed")
+
+
+class Hit(web.RequestHandler):
+    hits: list = []
+
+    def get(self, *a):
+        Hit.hits.append(self.request.path)
+        self.write("hit")
+
+
 class Env:
     pass
 
@@ -177,15 +224,34 @@ def env(tmp_path_factory):
         return port
 
     up_app = web.Application(
-        [(r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/wshdr", WsHeaders), (r"/.*", Echo)]
+        [
+            (r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/wshdr", WsHeaders),
+            (r"/slowws", SlowWS), (r"/leak", Leaky), (r"/redir/(.*)", Redir), (r"/.*", Echo),
+        ]
     )
     e.up_port = serve(up_app, up_ctx)
     e.down_port = _free_port()
+    # stations whose cert the proxy must refuse: signed by a foreign CA, and wrong SAN
+    rd = tmp_path_factory.mktemp("rogue")
+    helao_ca.init_ca(rd)
+    rc, rk = helao_ca.issue_server(rd, "rogue", ["127.0.0.1"])
+    # issue_server always adds 127.0.0.1 to the SANs, so use the private signer for a wrong-SAN leaf
+    bc, bk, _, _ = helao_ca._issue(
+        d, "badsan", days=30, ekus=[helao_ca.ExtendedKeyUsageOID.SERVER_AUTH], sans=["10.9.9.9"]
+    )
+    hit_app = web.Application([(r"/.*", Hit)])
+    plain = {}
+    for name, (c, k) in {"rogue": (rc, rk), "badsan": (bc, bk)}.items():
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(str(c), str(k))
+        plain[name] = serve(hit_app, ctx)
     registry = {
         "x": {
             "UI": Target("127.0.0.1", e.up_port),
             "ORCH": Target("127.0.0.1", e.up_port),
             "DOWN": Target("127.0.0.1", e.down_port),
+            "ROGUE": Target("127.0.0.1", plain["rogue"]),
+            "BADSAN": Target("127.0.0.1", plain["badsan"]),
         }
     }
     e.ssl_ctx = upstream_ssl_context(ca, str(cli_cert), str(cli_key))
@@ -560,3 +626,86 @@ def test_hub_session_cookies_never_reach_upstream_ws(env):
 
     got = asyncio.run(run())
     assert "x-user" in got and "cookie" not in got  # x-user proves headers were relayed at all
+
+
+# ---- final-review fixes ----
+
+
+def raw(env, path, headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", env.proxy_port, timeout=30)
+    c.request("GET", f"{PREFIX}{path}", headers={"X-User": "alice", **(headers or {})})
+    r = c.getresponse()
+    body = r.read()
+    return r, body
+
+
+@pytest.mark.parametrize("server", ["UI", "ORCH"])
+def test_upstream_cookie_and_sw_headers_dropped(env, server):
+    r, _ = raw(env, f"/x/{server}/leak")
+    assert r.status == 200
+    names = {k.lower() for k, _ in r.getheaders()}
+    assert not names & {"set-cookie", "service-worker-allowed", "clear-site-data"}
+
+
+@pytest.mark.parametrize(
+    "kind,loc",
+    [
+        ("abs", "/services/helao/x/ORCH/dir/?a=1"),
+        ("bare", "/services/helao/x/ORCH"),
+        ("path", "/services/helao/x/ORCH/dir/"),
+        ("other", "https://example.org/dir/"),
+        ("lookalike", None),  # host:port9 is a different authority: untouched
+    ],
+)
+def test_upstream_location_rewritten_to_proxy_path(env, kind, loc):
+    r, _ = raw(env, f"/x/ORCH/redir/{kind}")
+    assert r.status == 307
+    got = r.getheader("Location")
+    if loc is None:
+        assert got == f"https://127.0.0.1:{env.up_port}9/dir/"
+    else:
+        assert got == loc
+
+
+def test_non_ui_routes_get_csp_sandbox_ui_keeps_upstream(env):
+    r, _ = raw(env, "/x/ORCH/leak")
+    assert r.getheader("Content-Security-Policy") == "sandbox"
+    assert r.getheader("X-Content-Type-Options") == "nosniff"
+    r, _ = raw(env, "/x/UI/leak")
+    assert r.getheader("Content-Security-Policy") == "default-src *"
+    assert r.getheader("X-Content-Type-Options") == "sniff-please"
+
+
+def test_query_token_never_logged(env, caplog):
+    with caplog.at_level("INFO"):
+        assert call(env, "/x/NOPE/a?token=secretvalue&b=1")[0] == 404
+        time.sleep(0.3)
+    assert "secretvalue" not in caplog.text
+    assert "/services/helao/x/NOPE/a" in caplog.text  # path and status are logged
+
+
+def test_ws_client_gone_during_upstream_connect_closes_upstream(env):
+    SlowWS.events.clear()
+    s = socket.create_connection(("127.0.0.1", env.proxy_port))
+    s.sendall(
+        (
+            f"GET {PREFIX}/x/ORCH/slowws HTTP/1.1\r\nHost: h\r\nX-User: alice\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+    )
+    time.sleep(0.5)  # proxy is now waiting for the upstream handshake
+    s.close()
+    for _ in range(80):
+        if "closed" in SlowWS.events:
+            break
+        time.sleep(0.1)
+    assert SlowWS.events == ["opened", "closed"]
+
+
+@pytest.mark.parametrize("server", ["ROGUE", "BADSAN"])
+def test_untrusted_station_cert_refused_502(env, server):
+    Hit.hits.clear()
+    status, body = call(env, f"/x/{server}/secret")
+    assert status == 502 and server.encode() in body
+    assert Hit.hits == []  # handshake failed: the request was never relayed

@@ -154,10 +154,11 @@ The owner chose A.
   redirected there. The proxied bundle bakes that origin, so the page and its
   websocket must share it.
 - XSRF: JupyterHub 5's `HubOAuthenticated` enforces XSRF on cookie-authenticated
-  non-navigation requests. Reflex's `fetch` calls (`/_upload`, `/xy/buffers`,
-  `DELETE /runners`) cannot send the hub's XSRF token. The first plan task is a
-  spike that settles this, e.g. an exemption for same-origin requests checked by
-  `Origin`/`Sec-Fetch-Site`, before the handler design is fixed.
+  non-navigation requests. The bundle's only browser `fetch` is the GET of
+  `/xy/buffers/...`, which cannot send the hub's XSRF token; `/_upload` and
+  `DELETE /runners` have no browser caller (spike F2, F4). The spike settled this
+  with an exemption for same-origin read-only requests checked by
+  `Origin`/`Sec-Fetch-Site` (F4); POST/DELETE keep the hub's check.
 - Forwarding:
   - Strip the hub cookies, `Authorization`, and a `token` query parameter.
   - Add `X-Helao-Proxy: 1` for UI routes, so the station picks the proxied
@@ -441,3 +442,16 @@ the impact is attribution spoofing in the proxy log, not new access. The real
 fix is a separate origin (a subdomain for the proxy), which `Sec-Fetch-Site` and
 `Origin` would then separate. `Sec-Fetch-Site` stops cross-site pages only; it
 does not protect against same-origin scripts.
+
+Residual risk, reverse direction: any script a station or helao server serves
+through the proxy runs as the hub origin (a compromised station bundle, HTML or
+XSS from a helao server, FastAPI `/docs` loading CDN JS). Such a script can read
+hub pages and `_xsrf` and call the hub API as the viewer. For a TLJH admin viewer
+that reaches root on note1 through their sudo-capable user server. A cross-site
+top-level navigation passes the hub cookie, so the victim only has to open a
+link. Mitigation in place: non-UI routes are answered with
+`Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`
+(replacing any upstream value), and the proxy drops upstream `Set-Cookie`,
+`Service-Worker-Allowed` and `Clear-Site-Data`. UI routes are not sandboxed (the
+Reflex app needs its scripts). The real fix is a dedicated subdomain origin for
+the proxy; that is pending an owner decision.

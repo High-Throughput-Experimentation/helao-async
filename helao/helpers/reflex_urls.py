@@ -99,19 +99,24 @@ def validate_hub_proxy(hub_proxy: str) -> str:
     ``/services/helao/...``, and a different base path would send the baked API
     URL and the assets to different places.
     """
-    parts = urlsplit(str(hub_proxy))
+    raw = str(hub_proxy)
+    parts = urlsplit(raw)
     if (
         parts.scheme != "https"
-        or not parts.netloc
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
         or parts.path.rstrip("/") != "/services/helao"
         or parts.query
         or parts.fragment
+        or "?" in raw  # urlsplit drops an empty query/fragment
+        or "#" in raw
     ):
         raise ValueError(
             f"tls.hub_proxy {hub_proxy!r} must be "
             "https://<host>[:port]/services/helao"
         )
-    return hub_proxy.rstrip("/")
+    return f"https://{parts.netloc}/services/helao"
 
 
 def hub_api_url(hub_proxy: str, config_prefix: str, server_key: str) -> str:

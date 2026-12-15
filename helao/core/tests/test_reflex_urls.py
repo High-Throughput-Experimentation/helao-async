@@ -135,6 +135,10 @@ def test_hub_api_url():
         "https://hub",
         "https://hub/services",
         "https://hub/services/helao?x=1",
+        "https://h/services/helao?",
+        "https://h/services/helao#",
+        "https://u:p@h/services/helao",
+        "https://:8443/services/helao",
     ],
 )
 def test_hub_proxy_rejects_bad_values(bad):

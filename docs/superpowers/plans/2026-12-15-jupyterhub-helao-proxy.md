@@ -421,6 +421,14 @@ deployments:
   - The proxy journal shows the user name.
 - [ ] **Step 8:** Add a RUNBOOK entry: account, cert, registry, hub config,
   checks. Commit in sysadmin.
+- [ ] **Step 9:** Confirm these deployment constraints hold (final review):
+  - The proxy assumes each deployment's Reflex server key is `UI`.
+  - `--canonical-host` must equal the host in every station's `tls.hub_proxy`,
+    or websockets fail `check_origin`.
+  - The notebook environment must see `helao/deploy/*/configs` for `HelaoOperator`.
+  - `cookie_secret` is per process, so a proxy restart logs users out.
+  - A malformed `tls.hub_proxy` blocks station launch; a hub bundle build delays
+    startup.
 
 ### Task 9: Roll out to all deployments and lock down jupyter.key (ops, owner go-ahead per step)
 

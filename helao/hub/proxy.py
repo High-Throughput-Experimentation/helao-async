@@ -28,6 +28,9 @@ _HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "trailers", "transfer-encoding", "upgrade",
 }  # fmt: skip
+# upstream response headers that must not reach the browser on the hub origin
+_DROP_RESP = {"set-cookie", "service-worker-allowed", "clear-site-data"}
+_SET_RESP = {"content-security-policy", "x-content-type-options"}  # replaced on non-UI routes
 # shortcut: one-week cap stands in for "no timeout" (tornado treats None as its 20 s default).
 _NO_TIMEOUT = 7 * 24 * 3600
 
@@ -249,10 +252,25 @@ class _Http(_Route, web.RequestHandler):
                 self.clear_header(h)
             self.set_status(int(code), reason[0].strip() if reason else None)
             self._got_headers = True
+            if self.server != "UI":  # station-served content shares the hub origin: neuter it
+                self.set_header("Content-Security-Policy", "sandbox")
+                self.set_header("X-Content-Type-Options", "nosniff")
         elif ":" in line:
             k, _, v = line.partition(":")
-            if k.strip().lower() not in _HOP:
-                self.add_header(k.strip(), v.strip())
+            k, v = k.strip(), v.strip()
+            low = k.lower()
+            if low in _HOP or low in _DROP_RESP or (self.server != "UI" and low in _SET_RESP):
+                return
+            self.add_header(k, self._rewrite_location(v) if low == "location" else v)
+
+    def _rewrite_location(self, loc):
+        """Keep a station redirect on the proxy: path-absolute ``{prefix}/{dep}/{server}/...``."""
+        base = f"https://{self.target.host}:{self.target.port}"
+        if loc.startswith(base) and loc[len(base) : len(base) + 1] in ("", "/", "?", "#"):
+            loc = loc[len(base) :]
+        elif not loc.startswith("/") or loc.startswith("//"):
+            return loc  # another host (or protocol-relative): not ours to rewrite
+        return f"{self.settings['prefix']}/{self.dep}/{self.server}{loc}"
 
     def _on_chunk(self, chunk):
         self.write(chunk)
@@ -321,6 +339,9 @@ class _Ws(_Route, websocket.WebSocketHandler):
             log.warning("upstream ws %s/%s failed: %r", self.dep, self.server, e)
             self.close(1011, "upstream unavailable")
             return
+        if self.ws_connection is None:  # client left while the upstream connect was in flight
+            self.up.close()
+            return
         self._pump = asyncio.ensure_future(self._relay())
 
     async def _relay(self):
@@ -361,8 +382,8 @@ class _Upgrade(routing.Matcher):
 
 
 async def hub_get_user(handler):
-    """Username from a hub token (Authorization header, ``?token=`` on websockets) or the
-    HubOAuth cookie; None if unauthenticated. An unauthenticated browser page load (GET,
+    """Username from a hub token (Authorization header; ``?token=`` only on websockets, and
+    only when the client sends ``Sec-Fetch-Mode: websocket``) or the HubOAuth cookie; None if unauthenticated. An unauthenticated browser page load (GET,
     Accept text/html) is redirected to the hub login instead."""
     import os
 
@@ -389,6 +410,16 @@ async def hub_get_user(handler):
     return None
 
 
+def _log_request(handler):
+    """tornado's default access log prints the full URI; the query can carry ``?token=``."""
+    st = handler.get_status()
+    log.log(
+        logging.INFO if st < 400 else logging.WARNING if st < 500 else logging.ERROR,
+        "%s %s %d %.0fms", handler.request.method, handler.request.path, st,
+        handler.request.request_time() * 1000,
+    )  # fmt: skip
+
+
 def make_app(
     registry, ssl_ctx, *, prefix="/services/helao", get_user=None, canonical_host=None, max_clients=100,
     extra_rules=(),
@@ -409,6 +440,7 @@ def make_app(
         canonical_host=canonical_host,
         max_clients=max_clients,
         _clients={},
+        log_function=_log_request,
         cookie_secret=secrets.token_bytes(32),  # HubOAuth keeps its token and state in secure cookies
     )
     app.close_clients = lambda: [c.close() for c in app.settings["_clients"].values()]
@@ -430,7 +462,9 @@ def main(argv=None) -> int:
     log.addHandler(h)
     log.setLevel(logging.INFO)
 
-    from jupyterhub.services.auth import HubOAuthCallbackHandler
+    from jupyterhub.services.auth import HubOAuth, HubOAuthCallbackHandler
+
+    HubOAuth.instance()  # fail at start, not on the first request, if the hub env is missing
 
     prefix = "/services/helao"
     app = make_app(
