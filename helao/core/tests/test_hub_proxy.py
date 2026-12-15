@@ -1,0 +1,329 @@
+"""Tests for helao.hub.proxy: mTLS forwarding core. Self-contained (no root conftest)."""
+
+import asyncio
+import hashlib
+import json
+import socket
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+from tornado import httpserver, netutil, web, websocket
+from tornado.httpclient import HTTPClientError, HTTPRequest
+
+from helao.helpers import helao_ca
+from helao.hub.proxy import (
+    forward_headers,
+    make_app,
+    split_route,
+    strip_token,
+    upstream_ssl_context,
+)
+from helao.hub.registry import Target
+
+PREFIX = "/services/helao"
+
+
+def test_split_route():
+    assert split_route("/eche10/UI/_event/x") == ("eche10", "UI", "/_event/x")
+    assert split_route("/eche10/ORCH") == ("eche10", "ORCH", "/")
+
+
+@pytest.mark.parametrize(
+    "path", ["/eche10/UI/%2e%2e/x", "/eche10/UI/a/../../b", "//UI/x", "/eche10//x", "/eche10"]
+)
+def test_split_route_rejects(path):
+    with pytest.raises(ValueError):
+        split_route(path)
+
+
+def test_forward_headers_strips_credentials():
+    out = forward_headers(
+        {
+            "Cookie": "jupyterhub-hub-login=a; keep=1; jupyterhub-services=b",
+            "Authorization": "token t",
+            "Host": "hte-note-01.caltech.edu",
+            "Connection": "keep-alive",
+            "Transfer-Encoding": "chunked",
+            "X-Helao-Proxy": "spoofed",
+            "Accept": "x",
+        },
+        ui=False,
+        origin="https://h:1",
+    )
+    low = {k.lower(): v for k, v in out.items()}
+    assert low == {"cookie": "keep=1", "accept": "x"}
+    only_hub = forward_headers({"Cookie": "jupyterhub-a=1"}, ui=False, origin="")
+    assert "cookie" not in {k.lower() for k in only_hub}
+
+
+def test_forward_headers_ui():
+    out = forward_headers({"origin": "https://evil", "Accept": "x"}, ui=True, origin="https://h:1")
+    assert out["X-Helao-Proxy"] == "1" and out["Origin"] == "https://h:1"
+    assert [k for k in out if k.lower() == "origin"] == ["Origin"]
+
+
+def test_strip_token():
+    assert strip_token("token=abc&a=1&b=%20x") == "a=1&b=%20x"
+    assert strip_token("a=1&%74oken=z&token") == "a=1"
+    assert strip_token("") == ""
+
+
+# ---- end-to-end fixture: fake mTLS upstream + proxy, one background loop ----
+
+
+class Echo(web.RequestHandler):
+    def _go(self, *args):
+        body = self.request.body
+        self.write(
+            {
+                "method": self.request.method,
+                "path": self.request.path,
+                "query": self.request.query,
+                "headers": {k.lower(): v for k, v in self.request.headers.get_all()},
+                "len": len(body),
+                "sha": hashlib.sha256(body).hexdigest(),
+            }
+        )
+
+    get = post = put = delete = _go
+
+
+class Slow(web.RequestHandler):
+    async def get(self):
+        await asyncio.sleep(25)
+        self.write("slow-done")
+
+
+class EchoWS(websocket.WebSocketHandler):
+    events: list = []
+
+    def on_message(self, message):
+        if message == "bye":
+            self.close(4001, "up-bye")
+        else:
+            self.write_message(message, binary=isinstance(message, bytes))
+
+    def on_close(self):
+        EchoWS.events.append(("closed", self.close_code))
+
+
+class Env:
+    pass
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory):
+    d = tmp_path_factory.mktemp("pki")
+    helao_ca.init_ca(d)
+    ca = str(d / helao_ca.CA_CERT)
+    srv_cert, srv_key = helao_ca.issue_server(d, "upstream", ["127.0.0.1"])
+    cli_cert, cli_key = helao_ca.issue_client(d, "proxy")
+
+    e = Env()
+    e.ca = ca
+    e.loop = asyncio.new_event_loop()
+    threading.Thread(target=e.loop.run_forever, daemon=True).start()
+
+    up_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    up_ctx.load_cert_chain(str(srv_cert), str(srv_key))
+    up_ctx.load_verify_locations(ca)
+    up_ctx.verify_mode = ssl.CERT_REQUIRED
+
+    def serve(app, ctx=None):
+        async def start():
+            socks = netutil.bind_sockets(0, "127.0.0.1")
+            srv = httpserver.HTTPServer(app, ssl_options=ctx)
+            srv.add_sockets(socks)
+            return srv, socks[0].getsockname()[1]
+
+        srv, port = asyncio.run_coroutine_threadsafe(start(), e.loop).result(10)
+        return port
+
+    up_app = web.Application(
+        [(r"/slow", Slow), (r"/ws", EchoWS), (r"/.*", Echo)]
+    )
+    e.up_port = serve(up_app, up_ctx)
+    e.down_port = _free_port()
+    registry = {
+        "x": {
+            "UI": Target("127.0.0.1", e.up_port),
+            "ORCH": Target("127.0.0.1", e.up_port),
+            "DOWN": Target("127.0.0.1", e.down_port),
+        }
+    }
+    e.ssl_ctx = upstream_ssl_context(ca, str(cli_cert), str(cli_key))
+    proxy_app = make_app(
+        registry,
+        e.ssl_ctx,
+        prefix=PREFIX,
+        get_user=lambda h: h.request.headers.get("X-User"),
+    )
+    e.proxy_port = serve(proxy_app)
+    e.canon_port = serve(
+        make_app(registry, e.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u",
+                 canonical_host="hub.example")
+    )
+    yield e
+    e.loop.call_soon_threadsafe(e.loop.stop)
+
+
+def call(env, path, *, method="GET", headers=None, data=None, user="alice", timeout=60, port=None):
+    h = dict(headers or {})
+    if user:
+        h["X-User"] = user
+    r = urllib.request.Request(
+        f"http://127.0.0.1:{port or env.proxy_port}{PREFIX}{path}", method=method, headers=h, data=data
+    )
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+
+def echo(env, path, **kw):
+    status, body = call(env, path, **kw)
+    assert status == 200, body
+    return json.loads(body)
+
+
+def test_encoded_traversal_rejected_via_app(env):
+    assert call(env, "/x/UI/%2e%2e/x")[0] == 404
+    assert call(env, "/x/UI/a/../../b")[0] == 404
+
+
+def test_ui_route_adds_proxy_header_and_origin(env):
+    ui = echo(env, "/x/UI/_event/y", headers={"Origin": "https://evil.example"})
+    assert ui["headers"]["x-helao-proxy"] == "1"
+    assert ui["headers"]["origin"] == f"https://127.0.0.1:{env.up_port}"
+    assert ui["path"] == "/_event/y"
+    orch = echo(env, "/x/ORCH/start", headers={"X-Helao-Proxy": "spoof"})
+    assert "x-helao-proxy" not in orch["headers"] and "origin" not in orch["headers"]
+
+
+def test_credentials_stripped_end_to_end(env):
+    got = echo(
+        env,
+        "/x/ORCH/a",
+        headers={"Cookie": "jupyterhub-hub-login=s; keep=1", "Authorization": "token t"},
+    )
+    assert got["headers"]["cookie"] == "keep=1"
+    assert "authorization" not in got["headers"]
+
+
+def test_post_body_and_query_forwarded(env):
+    body = b"0123456789abcdef" * (10 * 1024 * 1024 // 16)
+    got = echo(env, "/x/ORCH/start?token=abc&a=1", method="POST", data=body)
+    assert got["method"] == "POST" and got["path"] == "/start"
+    assert got["query"] == "a=1"
+    assert got["len"] == len(body) and got["sha"] == hashlib.sha256(body).hexdigest()
+
+
+def test_unknown_deployment_or_server_404(env):
+    assert call(env, "/nope/UI/x")[0] == 404
+    assert call(env, "/x/NOPE/x")[0] == 404
+
+
+def test_unauthenticated_403(env):
+    assert call(env, "/x/ORCH/start", user=None)[0] == 403
+
+
+def test_canonical_host_redirect(env):
+    r = urllib.request.Request(f"http://127.0.0.1:{env.canon_port}{PREFIX}/x/ORCH/a?b=1")
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    with pytest.raises(urllib.error.HTTPError) as ei:
+        urllib.request.build_opener(NoRedirect).open(r)
+    assert ei.value.code in (301, 302)
+    assert ei.value.headers["Location"] == f"https://hub.example{PREFIX}/x/ORCH/a?b=1"
+
+
+def test_client_cert_presented(env):
+    bare = ssl.create_default_context(cafile=env.ca)
+    with pytest.raises(OSError):
+        with urllib.request.urlopen(f"https://127.0.0.1:{env.up_port}/x", context=bare, timeout=10) as r:
+            r.read()
+    assert echo(env, "/x/ORCH/x")["path"] == "/x"
+
+
+def test_upstream_down_502(env):
+    status, body = call(env, "/x/DOWN/start")
+    assert status == 502 and b"x" in body and b"DOWN" in body
+    assert b"deployment 'x'" in body and b"server 'DOWN'" in body
+
+
+def test_slow_upstream_completes(env):
+    assert call(env, "/x/ORCH/slow", timeout=60) == (200, b"slow-done")
+
+
+def _ws(env, path="/x/ORCH/ws", headers=None):
+    h = {"X-User": "alice", **(headers or {})}
+    return websocket.websocket_connect(
+        HTTPRequest(f"ws://127.0.0.1:{env.proxy_port}{PREFIX}{path}", headers=h)
+    )
+
+
+def test_ws_relay_idle_and_close(env):
+    async def run():
+        c = await _ws(env)
+        await c.write_message("hi")
+        assert await c.read_message() == "hi"
+        await asyncio.sleep(30)
+        await c.write_message(b"\x00\x01", binary=True)
+        assert await c.read_message() == b"\x00\x01"
+        await c.write_message("again")
+        assert await c.read_message() == "again"
+        # upstream closes -> client side closes
+        await c.write_message("bye")
+        assert await c.read_message() is None
+        assert c.close_code == 4001
+        # client closes -> upstream side closes
+        EchoWS.events.clear()
+        c2 = await _ws(env)
+        await c2.write_message("ping")
+        assert await c2.read_message() == "ping"
+        c2.close(4002, "client-bye")
+        for _ in range(50):
+            if EchoWS.events:
+                break
+            await asyncio.sleep(0.1)
+        assert EchoWS.events == [("closed", 4002)]
+
+    asyncio.run(run())
+
+
+def test_ws_ui_origin_rewrite_and_foreign_origin_refused(env):
+    async def run():
+        c = await _ws(env, "/x/UI/ws", {"Origin": f"http://127.0.0.1:{env.proxy_port}"})
+        await c.write_message("ok")
+        assert await c.read_message() == "ok"
+        c.close()
+        with pytest.raises(HTTPClientError) as ei:
+            await _ws(env, headers={"Origin": "http://evil.example"})
+        assert ei.value.code == 403
+
+    asyncio.run(run())
+
+
+def test_ws_unauthenticated_refused(env):
+    async def run():
+        with pytest.raises(HTTPClientError) as ei:
+            await websocket.websocket_connect(
+                f"ws://127.0.0.1:{env.proxy_port}{PREFIX}/x/ORCH/ws"
+            )
+        assert ei.value.code == 403
+
+    asyncio.run(run())
