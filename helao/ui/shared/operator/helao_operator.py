@@ -1,10 +1,12 @@
 """Lightweight client for issuing requests to a HELAO orchestrator server."""
 
 import os
+from pathlib import Path
 
 from helao.core.error import ErrorCodes
 from helao.helpers.config_loader import read_config
 from helao.helpers.dispatcher import private_dispatcher
+from helao.helpers.hub_client import hub_dispatcher, hub_settings
 from helao.helpers.premodels import Experiment, Sequence
 
 
@@ -37,6 +39,8 @@ class HelaoOperator:
         while "launch.py" not in os.listdir(helao_repo_root):
             helao_repo_root = os.path.dirname(helao_repo_root)
         self.helao_config = read_config(config_arg, helao_repo_root)
+        self.deployment = Path(self.helao_config["loaded_config_path"]).stem
+        self.hub = hub_settings()
         self.orch_key = orch_key
         orch_config = self.helao_config.get("servers", {}).get(self.orch_key, {})
         if not orch_config:
@@ -67,14 +71,24 @@ class HelaoOperator:
             ``loop_state`` and ``loop_intent`` as ``"unreachable"``.
         """
         try:
-            resp, error_code = private_dispatcher(
-                self.orch_key,
-                self.orch_host,
-                self.orch_port,
-                endpoint,
-                path_params,
-                json_params,
-            )
+            if self.hub:
+                resp, error_code = hub_dispatcher(
+                    *self.hub,
+                    self.deployment,
+                    self.orch_key,
+                    endpoint,
+                    path_params,
+                    json_params,
+                )
+            else:
+                resp, error_code = private_dispatcher(
+                    self.orch_key,
+                    self.orch_host,
+                    self.orch_port,
+                    endpoint,
+                    path_params,
+                    json_params,
+                )
         except Exception:
             resp = {
                 k: "unreachable" for k in ("orch_state", "loop_state", "loop_intent")
