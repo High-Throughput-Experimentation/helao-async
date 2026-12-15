@@ -158,6 +158,16 @@ class Redir(web.RequestHandler):
         )
 
 
+class ProtoWS(websocket.WebSocketHandler):
+    """Like Reflex's backend: echo the first offered subprotocol, report what it got."""
+
+    def select_subprotocol(self, subprotocols):
+        return subprotocols[0] if subprotocols else None
+
+    def open(self):
+        self.write_message(self.selected_subprotocol or "")
+
+
 class SlowWS(websocket.WebSocketHandler):
     events: list = []
 
@@ -226,7 +236,7 @@ def env(tmp_path_factory):
 
     up_app = web.Application(
         [
-            (r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/wshdr", WsHeaders),
+            (r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/wshdr", WsHeaders), (r"/wsproto", ProtoWS),
             (r"/slowws", SlowWS), (r"/leak", Leaky), (r"/redir/(.*)", Redir), (r"/.*", Echo),
         ]
     )
@@ -748,3 +758,23 @@ def test_untrusted_station_cert_refused_502(env, server):
     status, body = call(env, f"/x/{server}/secret")
     assert status == 502 and server.encode() in body
     assert Hit.hits == []  # handshake failed: the request was never relayed
+
+
+def test_ws_subprotocol_is_negotiated_end_to_end(env):
+    """Browsers fail a websocket whose server does not echo a requested subprotocol;
+    Reflex's client always requests one (its version)."""
+
+    async def run():
+        c = await websocket.websocket_connect(
+            HTTPRequest(f"ws://127.0.0.1:{env.proxy_port}{PREFIX}/x/ORCH/wsproto", headers={"X-User": "alice"}),
+            subprotocols=["0.11.0", "other"],
+        )
+        assert c.selected_subprotocol == "0.11.0"  # proxy echoed it to the client
+        assert await c.read_message() == "0.11.0"  # and the station was offered it
+        c.close()
+        plain = await _ws(env, "/x/ORCH/wsproto")  # no subprotocol offered: none selected
+        assert plain.selected_subprotocol is None
+        assert await plain.read_message() == ""
+        plain.close()
+
+    asyncio.run(run())

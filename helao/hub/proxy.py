@@ -331,7 +331,15 @@ class _Ws(_Route, websocket.WebSocketHandler):
     async def prepare(self):
         self.up = None
         self._pump = None
+        self._offered = []
         await super().prepare()
+
+    def select_subprotocol(self, subprotocols):
+        # Browsers fail a websocket whose handshake does not echo a requested subprotocol, and
+        # Reflex's client always requests one (its version). The station's backend echoes the
+        # first one, so echo that here too and offer the same list upstream.
+        self._offered = list(subprotocols)
+        return subprotocols[0] if subprotocols else None
 
     async def open(self, *args):
         hostport, path = self._upstream
@@ -343,7 +351,8 @@ class _Ws(_Route, websocket.WebSocketHandler):
                     ssl_options=self.settings["ssl_ctx"],
                     connect_timeout=10,
                     request_timeout=30,
-                )
+                ),
+                subprotocols=self._offered or None,
             )
         except Exception as e:
             log.warning("upstream ws %s/%s failed: %r", self.dep, self.server, e)
