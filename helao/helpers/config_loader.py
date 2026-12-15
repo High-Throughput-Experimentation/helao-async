@@ -24,7 +24,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from .yml_tools import yml_load
 
@@ -241,7 +241,8 @@ class TlsConfig(BaseModel):
         ca: CA certificate (the trust anchor).
         cert: This host's certificate, used as server and client certificate.
         key: The private key of ``cert``.
-        hub_proxy: JupyterHub origin (``https://host``) a ``--hub`` Reflex bundle
+        hub_proxy: JupyterHub service base
+            (``https://host[:port]/services/helao``) a ``--hub`` Reflex bundle
             is built for; ``None`` when the config has no hub bundle.
     """
 
@@ -249,6 +250,15 @@ class TlsConfig(BaseModel):
     cert: str
     key: str
     hub_proxy: Optional[str] = None
+
+    @field_validator("hub_proxy")
+    @classmethod
+    def _hub_proxy_is_service_base(cls, value):
+        if value is not None:
+            from helao.helpers.reflex_urls import validate_hub_proxy
+
+            validate_hub_proxy(value)
+        return value
 
 
 class HelaoConfig(BaseModel):

@@ -630,8 +630,10 @@ def resolve_bundle(
             return BundleChoice(installed, "config", "")
         return BundleChoice("", None, f"stale: {reason}")
 
+    # The legacy bundle is unprefixed and baked for the local URL: never a
+    # stand-in for a variant, whose absence must read as absent (503 upstream).
     legacy = legacy_bundle_dir(repo_root)
-    if usable_bundle(legacy):
+    if not variant and usable_bundle(legacy):
         return BundleChoice(legacy, "legacy", baked_api_url(legacy))
     return BundleChoice("", None, "no bundle installed")
 

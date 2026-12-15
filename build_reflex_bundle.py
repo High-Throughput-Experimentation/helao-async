@@ -139,10 +139,13 @@ def build_bundle(config_arg: str, server_key: str = "", hub: bool = False) -> st
         hub_proxy = (world_cfg.get("tls") or {}).get("hub_proxy")
         if not hub_proxy:
             raise SystemExit(
-                "--hub needs `hub_proxy: https://<hub host>` in the config's "
-                "`tls:` block"
+                "--hub needs `hub_proxy: https://<hub host>/services/helao` in "
+                "the config's `tls:` block"
             )
-        api_url = hub_api_url(hub_proxy, config_prefix, key)
+        try:
+            api_url = hub_api_url(hub_proxy, config_prefix, key)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
     else:
         api_url = api_url_for(host, port, tls_enabled())
     os.environ["HELAO_REFLEX_API_URL"] = api_url

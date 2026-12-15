@@ -24,9 +24,12 @@ __all__ = [
     "deploy_url_for",
     "hub_api_url",
     "hub_frontend_path",
+    "validate_hub_proxy",
     "local_backend_url",
     "tls_host_problem",
 ]
+
+from urllib.parse import urlsplit
 
 LOOPBACK = "127.0.0.1"
 
@@ -88,9 +91,32 @@ def hub_frontend_path(config_prefix: str, server_key: str) -> str:
     return f"/services/helao/{config_prefix}/{server_key}"
 
 
+def validate_hub_proxy(hub_proxy: str) -> str:
+    """Return ``tls.hub_proxy`` without a trailing ``/``, or raise ``ValueError``.
+
+    It is the full service base URL, ``https://<host>[:port]/services/helao``.
+    The path must be exactly that: the bundle's frontend path is fixed at
+    ``/services/helao/...``, and a different base path would send the baked API
+    URL and the assets to different places.
+    """
+    parts = urlsplit(str(hub_proxy))
+    if (
+        parts.scheme != "https"
+        or not parts.netloc
+        or parts.path.rstrip("/") != "/services/helao"
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError(
+            f"tls.hub_proxy {hub_proxy!r} must be "
+            "https://<host>[:port]/services/helao"
+        )
+    return hub_proxy.rstrip("/")
+
+
 def hub_api_url(hub_proxy: str, config_prefix: str, server_key: str) -> str:
-    """Return the backend URL baked into a hub bundle: the hub origin plus its path."""
-    return hub_proxy.rstrip("/") + hub_frontend_path(config_prefix, server_key)
+    """Return the backend URL baked into a hub bundle."""
+    return f"{validate_hub_proxy(hub_proxy)}/{config_prefix}/{server_key}"
 
 
 def tls_host_problem(host: str) -> str:

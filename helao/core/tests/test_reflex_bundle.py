@@ -821,6 +821,14 @@ def test_tls_config_accepts_hub_proxy():
     from helao.helpers.config_loader import TlsConfig
 
     assert TlsConfig(ca="a", cert="b", key="c").hub_proxy is None
-    assert TlsConfig(ca="a", cert="b", key="c", hub_proxy="https://h").hub_proxy == (
-        "https://h"
-    )
+    ok = "https://h/services/helao"
+    assert TlsConfig(ca="a", cert="b", key="c", hub_proxy=ok).hub_proxy == ok
+    with pytest.raises(ValueError):
+        TlsConfig(ca="a", cert="b", key="c", hub_proxy="https://h/jhub/services/helao")
+
+
+def test_hub_variant_never_falls_back_to_legacy(tmp_path):
+    _make_bundle(rb.legacy_bundle_dir(str(tmp_path)))
+    choice = rb.resolve_bundle(str(tmp_path), None, "golden", "UI", variant="hub")
+    assert choice.source is None and choice.path == ""
+    assert rb.resolve_bundle(str(tmp_path), None, "golden", "UI").source == "legacy"

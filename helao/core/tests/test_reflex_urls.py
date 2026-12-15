@@ -5,6 +5,8 @@ import os
 import pathlib
 import re
 
+import pytest
+
 import reflex_base
 
 import build_reflex_bundle as brb
@@ -17,6 +19,7 @@ from helao.helpers.reflex_urls import (
     backend_port,
     deploy_url_for,
     hub_api_url,
+    validate_hub_proxy,
     local_backend_url,
     tls_host_problem,
 )
@@ -115,5 +118,25 @@ def test_hand_run_build_decides_tls_from_the_config_only(monkeypatch):
 
 def test_hub_api_url():
     want = "https://hte-note-01.caltech.edu/services/helao/eche10/UI"
-    assert hub_api_url("https://hte-note-01.caltech.edu", "eche10", "UI") == want
-    assert hub_api_url("https://hte-note-01.caltech.edu/", "eche10", "UI") == want
+    base = "https://hte-note-01.caltech.edu/services/helao"
+    assert hub_api_url(base, "eche10", "UI") == want
+    assert hub_api_url(base + "/", "eche10", "UI") == want
+    assert validate_hub_proxy("https://h:8443/services/helao") == (
+        "https://h:8443/services/helao"
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "hte-note-01.caltech.edu",
+        "http://hub/services/helao",
+        "https://hub/jhub/services/helao",
+        "https://hub",
+        "https://hub/services",
+        "https://hub/services/helao?x=1",
+    ],
+)
+def test_hub_proxy_rejects_bad_values(bad):
+    with pytest.raises(ValueError):
+        hub_api_url(bad, "eche10", "UI")
