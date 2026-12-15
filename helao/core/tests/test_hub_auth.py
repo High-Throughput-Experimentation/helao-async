@@ -3,6 +3,7 @@
 Hub-env only (needs jupyterhub); self-contained, no root conftest.
 """
 
+import asyncio
 import http.client
 import logging
 import os
@@ -17,6 +18,9 @@ import pytest
 pytest.importorskip("jupyterhub")
 
 import yaml  # noqa: E402
+from tornado import websocket  # noqa: E402
+from tornado.httpclient import HTTPClientError, HTTPRequest  # noqa: E402
+from tornado.web import create_signed_value  # noqa: E402
 from jupyterhub.services.auth import HubAuth, HubOAuth  # noqa: E402
 
 from helao.core.tests.test_hub_proxy import PREFIX, env  # noqa: E402,F401  (env: fixture)
@@ -25,6 +29,8 @@ from helao.hub.proxy import hub_get_user, make_app  # noqa: E402
 from helao.hub.registry import Target  # noqa: E402
 
 CANON = "hte-note-01.caltech.edu"
+COOKIE: dict = {}
+NOSCOPE_COOKIE: dict = {}
 SCOPE = "access:services!service=helao"
 
 
@@ -53,19 +59,16 @@ def hub(env):
         model = {"name": "alice", "scopes": scopes[token]} if token in scopes else None
         return model if sync else _co(model)
 
-    # cookie session without a real hub: the cookie "contains" cookie-token iff X-Fake-Cookie is sent
     mp.setattr(HubAuth, "user_for_token", user_for_token)
-    mp.setattr(
-        HubOAuth,
-        "_get_token_cookie",
-        lambda self, h: (
-            "cookie-" + h.request.headers["X-Fake-Cookie"] if "X-Fake-Cookie" in h.request.headers else None
-        ),
-    )
     reg = {"x": {"UI": Target("127.0.0.1", env.up_port)}}
     app = make_app(reg, env.ssl_ctx, prefix=PREFIX, get_user=hub_get_user, canonical_host=CANON)
     env.apps.append(app)
     env.hub_port = env.serve(app)
+    # real signed HubOAuth session cookies; only the hub API call is faked
+    name = HubOAuth.instance().cookie_name
+    for d, tok in ((COOKIE, "cookie-token"), (NOSCOPE_COOKIE, "cookie-noscope")):
+        v = create_signed_value(app.settings["cookie_secret"], name, tok).decode()
+        d["Cookie"] = f"{name}={v}; _xsrf=z; jupyterhub-session-id=s"
     yield env
     mp.undo()
     HubOAuth.clear_instance()
@@ -81,7 +84,7 @@ def req(hub, path="/x/UI/a?b=1", *, method="GET", headers=None, host=CANON, body
     return out
 
 
-COOKIE = {"X-Fake-Cookie": "token"}
+
 
 
 def test_token_auth_accepts_valid_token(hub, caplog):
@@ -98,7 +101,7 @@ def test_token_without_service_scope_403(hub):
 
 def test_cookie_without_service_scope_not_forwarded(hub):
     for accept in ("application/json", "text/html"):
-        status, h, _ = req(hub, headers={"X-Fake-Cookie": "noscope", "Accept": accept})
+        status, h, _ = req(hub, headers={**NOSCOPE_COOKIE, "Accept": accept})
         assert status == 403 and "Location" not in h
 
 
@@ -154,6 +157,25 @@ def test_non_canonical_host_redirects(hub):
     assert h["Location"] == f"https://{CANON}{PREFIX}/x/UI/a?b=1"
 
 
+def _ws(hub, headers):
+    h = {"Host": CANON, "Origin": f"https://{CANON}", "Sec-Fetch-Mode": "websocket", **headers}
+    return websocket.websocket_connect(HTTPRequest(f"ws://127.0.0.1:{hub.hub_port}{PREFIX}/x/UI/ws", headers=h))
+
+
+def test_ws_upgrade_with_real_session_cookie(hub):
+    async def run():
+        c = await _ws(hub, COOKIE)
+        await c.write_message("hi")
+        assert await c.read_message() == "hi"
+        c.close()
+        for h in (NOSCOPE_COOKIE, {}):
+            with pytest.raises(HTTPClientError) as ei:
+                await _ws(hub, h)
+            assert ei.value.code == 403
+
+    asyncio.run(run())
+
+
 def test_main_serves_and_stops_on_sigterm(tmp_path):
     d = tmp_path
     helao_ca.init_ca(d)
@@ -186,6 +208,13 @@ def test_main_serves_and_stops_on_sigterm(tmp_path):
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                 c.request("GET", PREFIX + "/x/UI/", headers={"Host": "other.example"})
                 assert c.getresponse().status == 301
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", PREFIX + "/oauth_callback", headers={"Host": CANON})
+                assert c.getresponse().status == 400  # callback route mounted
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", PREFIX + "/x/UI/", headers={"Host": CANON, "Accept": "text/html"})
+                r = c.getresponse()
+                assert r.status == 302 and "/hub/api/oauth2/authorize" in r.getheader("Location")  # get_user wired
                 break
             except OSError:
                 time.sleep(0.2)

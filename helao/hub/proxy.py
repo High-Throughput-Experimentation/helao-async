@@ -45,19 +45,14 @@ def split_route(path: str) -> tuple[str, str, str]:
 
 
 def forward_headers(headers: dict, *, ui: bool, origin: str) -> dict:
-    """Drop credentials, hop-by-hop and spoofable headers; on UI routes add the proxy marker and Origin."""
+    """Drop every cookie, credentials, hop-by-hop and spoofable headers; on UI routes add the proxy marker and Origin."""
     out = {}
     for k, v in headers.items():
         low = k.lower()
-        if low == "cookie":
-            v = "; ".join(
-                c.strip() for c in v.split(";") if c.strip() and not c.strip().lower().startswith("jupyterhub-")
-            )
-            if not v:
-                continue
-        elif (
+        if (
             low in _HOP
-            or low in ("authorization", "host", "x-helao-proxy")
+            # cookie: HubOAuth's session cookie embeds the user's hub token; helao uses no cookies
+            or low in ("cookie", "authorization", "host", "x-helao-proxy")
             or low.startswith("sec-websocket-")
             or (ui and low == "origin")
         ):
@@ -186,11 +181,7 @@ class _Route:
         return super().check_xsrf_cookie()
 
     def _flat_headers(self):
-        h = self.request.headers
-        d = dict(h)  # repeated headers are comma-joined, valid for all but Cookie
-        if "Cookie" in d:
-            d["Cookie"] = "; ".join(h.get_list("Cookie"))
-        return d
+        return dict(self.request.headers)  # repeated headers are comma-joined (Cookie is dropped anyway)
 
     def _access_log(self, status):
         log.info(

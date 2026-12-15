@@ -56,9 +56,7 @@ def test_forward_headers_strips_credentials():
         origin="https://h:1",
     )
     low = {k.lower(): v for k, v in out.items()}
-    assert low == {"cookie": "keep=1", "accept": "x"}
-    only_hub = forward_headers({"Cookie": "jupyterhub-a=1"}, ui=False, origin="")
-    assert "cookie" not in {k.lower() for k in only_hub}
+    assert low == {"accept": "x"}  # every cookie is dropped
 
 
 def test_forward_headers_ui():
@@ -128,6 +126,11 @@ class EchoWS(websocket.WebSocketHandler):
         EchoWS.events.append(("closed", self.close_code))
 
 
+class WsHeaders(websocket.WebSocketHandler):
+    def open(self):
+        self.write_message({k.lower(): v for k, v in self.request.headers.get_all()})
+
+
 class Env:
     pass
 
@@ -174,7 +177,7 @@ def env(tmp_path_factory):
         return port
 
     up_app = web.Application(
-        [(r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/.*", Echo)]
+        [(r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/wshdr", WsHeaders), (r"/.*", Echo)]
     )
     e.up_port = serve(up_app, up_ctx)
     e.down_port = _free_port()
@@ -246,7 +249,7 @@ def test_credentials_stripped_end_to_end(env):
         "/x/ORCH/a",
         headers={"Cookie": "jupyterhub-hub-login=s; keep=1", "Authorization": "token t"},
     )
-    assert got["headers"]["cookie"] == "keep=1"
+    assert "cookie" not in got["headers"]
     assert "authorization" not in got["headers"]
 
 
@@ -369,8 +372,7 @@ def test_multiple_cookie_lines_do_not_leak_hub_cookie(env):
     r = c.getresponse()
     got = json.loads(r.read())
     assert r.status == 200
-    assert "SECRET" not in got["headers"]["cookie"] and "jupyterhub" not in got["headers"]["cookie"]
-    assert got["headers"]["cookie"] == "keep=1; also=2"
+    assert "cookie" not in got["headers"]
 
 
 @pytest.mark.parametrize("mode", ["async-none", "sync-empty", "async-empty", "sync-dict", "sync-none"])
@@ -536,3 +538,25 @@ def test_many_abandoned_queued_requests_do_not_recurse_or_leak(env):
             c.close()
 
     asyncio.run(run())
+
+
+HUB_COOKIES = (
+    "jupyterhub-session-id=s; service-helao=2|1:0|10:1|8:dG9rZW4=|sig; "
+    "__Host-service-helao=x; service-helao-oauth-state=y; _xsrf=z"
+)
+
+
+def test_hub_session_cookies_never_reach_upstream_http(env):
+    got = echo(env, "/x/ORCH/a", headers={"Cookie": HUB_COOKIES})
+    assert "cookie" not in got["headers"]
+
+
+def test_hub_session_cookies_never_reach_upstream_ws(env):
+    async def run():
+        c = await _ws(env, "/x/ORCH/wshdr", {"Cookie": HUB_COOKIES})
+        got = json.loads(await c.read_message())
+        c.close()
+        return got
+
+    got = asyncio.run(run())
+    assert "x-user" in got and "cookie" not in got  # x-user proves headers were relayed at all
