@@ -9,7 +9,8 @@ Make sample registration in experiment code short and uniform, and make sample
 provenance and metadata easy to retrieve. Keep the existing sample schema, adding
 only `parent_sample_label` and widening `partial_molarity`. Limit assembly nesting
 to one level. Replace the dilute / non-dilute and combine / non-combine branches
-with a single rule set for mixtures.
+with a single rule set for mixtures. Register MFC gas flows as samples, closing
+the gas-metadata gap in ECMS.
 
 ## Current state (summary)
 
@@ -274,13 +275,103 @@ parts walk become one flat loop over `parts`.
 - Parent repo: model, domain module, `sample_api`. hte repo: archive driver, PAL,
   sample server, experiments. Private deployment repos: call sites. One branch
   per repo, from the same base.
-- Before merge, a golden diff on one PAL station (aliquot sequence) and one
-  ECHE/ANEC station (additions to a cell), because sample records change shape.
+- Before merge, golden diffs on one PAL station (aliquot sequence), one
+  ECHE/ANEC station (additions to a cell) and the ECMS station (flow streams),
+  because sample records change shape.
 - Merging to a default branch deploys through note1 autopull, so merges happen
   only after owner approval.
+
+## Section 5: MFC gas flows
+
+### Gap today (hte ECMS)
+
+- Gas identity per MFC is implied by the device name (`CO2`, `Caligas`,
+  `Caligassecond`); no experiment calls `set_gas`.
+- Flow exists only as the `set_flowrate` setpoint in action_params; ECMS never
+  runs `acquire_flowrate`.
+- The process gas (CO2 or inert carrier) is never a GasSample, so it has no
+  supplier, lot or purity.
+- The calibration cylinder is recorded only when `caligas_sample_no` is nonzero
+  (a load and immediate unload into `caligas`), and nothing records which
+  cylinder feeds which MFC.
+
+### Rules for flows
+
+7. **A flow segment is a stream sample.** Each set of MFC setpoints in force over
+   an interval is one GasSample, the stream. Rule 1 (accumulating mix) does not
+   apply to flow-through gas.
+8. **A stream stores rates, not volume.** `etc.flow_sccm = {cylinder_label:
+   sccm}` and `etc.total_flow_sccm`; `volume_ml = 0` marks a flowing sample. The
+   segment's duration comes from the timestamps of the next flow action. Cylinder
+   volume is not reduced by flows.
+9. **A stream is not an assembly part.** It sits in its own custom position
+   (`cell1_gas`). Actions that run under it list both the cell assembly and the
+   stream in `samples_in`. Dissolved gas in the electrolyte is not modelled.
+
+### Domain
+
+`sample_ops.stream(sources: dict[GasSample, float], prev: GasSample | None) ->
+OpResult`, where the float is sccm:
+
+- composition from `mix()` arithmetic with flow as the weight;
+- `etc.flow_sccm` and `etc.total_flow_sccm` as above; `volume_ml = 0`;
+- `source` = cylinder labels in device order;
+- `parent_sample_label = prev`, which becomes `merged`;
+- sources at 0 sccm are dropped; if every source is 0, no stream is produced and
+  `prev` becomes `destroyed` (gas off).
+
+### Binding a cylinder to an MFC
+
+- MFC server config: each device gets `gas_position: mfc_<device>` and a fallback
+  `gas:` name (for example `CO2`, `O2`, `Ar`).
+- Sample server config: one reservoir custom position `mfc_<device>` per device.
+- Sequence param `cylinders: {device: label}`, loaded at sequence start with
+  `archive_custom_load`. It replaces `caligas_sample_no` and `_load_caligas`. The
+  old param stays accepted and maps to the `Caligas` device.
+- Unbound MFC: the stream records the config `gas:` name as a chemical with
+  `partial_molarity` None and supplier None, and a warning is logged. The run
+  proceeds; the metadata shows the gap.
+
+### Action
+
+Sample server action `archive_flow(position="cell1_gas", flows={device: sccm})`:
+
+- reads the cylinders at the `mfc_*` positions;
+- calls `stream()`, then `Archive.commit`;
+- loads the new stream into `cell1_gas`;
+- `samples_in` = cylinders and the previous stream; `samples_out` = the new
+  stream.
+
+ECMS changes (`helao/deploy/hte/experiments/ECMS_exp.py`):
+
+- `_ecms_mfc`, run at every setpoint change, emits one `archive_flow` with the
+  full flow set after its `set_flowrate` actions. A stepped CO2 profile gets one
+  stream per step.
+- `ECMS_sub_alloff` and `ECMS_sub_normal_state` emit `archive_flow` with all
+  flows at 0.
+- Delete `ECMS_sub_load_gas` (unused, and it passes `volume_ml` to
+  `archive_custom_load`, which does not accept it).
+- CA and MS actions take `cell1_gas` into `samples_in` through the existing
+  query-sample pattern.
+
+### Analysis (private deployments)
+
+- FE and calibration analysis read composition and `total_flow_sccm` from the
+  stream in `samples_in`.
+- Archived runs fall back to the current paths (`set_flowrate` params,
+  `caligas_sample_no`).
+- Private deployments that reuse the ECMS pattern migrate the same way.
+
+### Testing
+
+- `stream()`: hand-computed flow-weighted mole fractions for CO2 plus an O2
+  cylinder; zero-flow sources dropped; the all-off case.
+- `archive_flow` round trip on a scratch database.
+- The ECMS station golden diff (see Rollout) covers flows.
 
 ### Out of scope
 
 - Backfilling `parent_sample_label` into existing databases or records.
-- Registering MFC gas flows as samples. Only cylinders registered as stock are
-  covered.
+- Measured flow readback (`acquire_flowrate` during ECMS). Streams use setpoints;
+  readback can be added on top later.
+- Integrating stream volume or reducing cylinder volume for flows.
