@@ -11,9 +11,10 @@ import ssl
 import time
 from urllib.parse import unquote
 
+import tornado
 from tornado import httputil, queues, routing, web, websocket
 from tornado.httpclient import HTTPRequest
-from tornado.simple_httpclient import SimpleAsyncHTTPClient, _HTTPConnection
+from tornado.simple_httpclient import HTTPStreamClosedError, SimpleAsyncHTTPClient, _HTTPConnection
 
 log = logging.getLogger("helao.hub")
 
@@ -75,19 +76,48 @@ def upstream_ssl_context(ca: str, cert: str, key: str) -> ssl.SSLContext:
     return ctx
 
 
+def _check_tornado():
+    # _Conn/_Client lean on tornado's private simple_httpclient internals (tested in 6.6.x).
+    if tornado.version_info[:2] != (6, 6):
+        log.warning(
+            "tornado %s: helao hub proxy abort-on-disconnect was written for 6.6; re-run its tests",
+            tornado.version,
+        )
+
+
+_check_tornado()
+
+
 class _Conn(_HTTPConnection):
-    """Records itself on the request so a client disconnect can close the upstream stream."""
+    """Records itself on the request so a client disconnect can abort the upstream fetch."""
 
     def __init__(self, client, request, *args):
         holder = getattr(request, "conn_holder", None)
         if holder is not None:
             holder["conn"] = self
         super().__init__(client, request, *args)
+        if holder is not None and holder.get("closed"):  # client left while we were queued
+            self.abort()
+
+    def abort(self):
+        if getattr(self, "stream", None) is not None:
+            self.stream.close()  # on_connection_close ends the fetch and frees the slot
+        else:  # queued or still connecting: end the fetch now; run() closes any late stream
+            err = HTTPStreamClosedError("client disconnected")
+            self._handle_exception(type(err), err, None)
 
 
 class _Client(SimpleAsyncHTTPClient):
     def _connection_class(self):
         return _Conn
+
+
+def _station_client(clients, target, max_clients):
+    """One client per (host, port): a hung station cannot starve the others.
+    force_instance: AsyncHTTPClient would otherwise share one instance per IOLoop."""
+    if target not in clients:
+        clients[target] = _Client(force_instance=True, max_clients=max_clients, max_body_size=1 << 40)
+    return clients[target]
 
 
 class _Route:
@@ -157,12 +187,7 @@ class _Http(_Route, web.RequestHandler):
         return None
 
     def _client(self):
-        clients = self.settings["_clients"]  # one client per station: a hung one cannot starve the rest
-        if self.target not in clients:
-            clients[self.target] = _Client(
-                max_clients=self.settings["max_clients"], max_body_size=1 << 40
-            )
-        return clients[self.target]
+        return _station_client(self.settings["_clients"], self.target, self.settings["max_clients"])
 
     def _has_body(self):
         h = self.request.headers
@@ -186,9 +211,10 @@ class _Http(_Route, web.RequestHandler):
 
     def on_connection_close(self):
         self._closed = True
+        self._conn_holder["closed"] = True  # a still-queued request aborts when it gets its slot
         conn = self._conn_holder.get("conn")
-        if conn is not None and getattr(conn, "stream", None) is not None:
-            conn.stream.close()  # ends the fetch and frees the client slot
+        if conn is not None:
+            conn.abort()
         if not self._queue.full():
             self._queue.put_nowait(None)  # unblock a body_producer
 
@@ -316,7 +342,7 @@ def make_app(
 ):
     """``get_user(handler) -> str | None`` (sync or async); anything but a non-empty str
     (or no hook) means unauthenticated: 403. ``max_clients`` caps concurrent fetches per station."""
-    return web.Application(
+    app = web.Application(
         [
             routing.Rule(_Upgrade(prefix), _Ws),
             (rf"{prefix}/.*", _Http),
@@ -329,3 +355,5 @@ def make_app(
         max_clients=max_clients,
         _clients={},
     )
+    app.close_clients = lambda: [c.close() for c in app.settings["_clients"].values()]
+    return app

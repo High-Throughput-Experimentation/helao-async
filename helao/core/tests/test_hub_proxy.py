@@ -151,6 +151,13 @@ def env(tmp_path_factory):
     e.loop = asyncio.new_event_loop()
     threading.Thread(target=e.loop.run_forever, daemon=True).start()
 
+    async def black_hole():  # accepts TCP, never speaks TLS: the connect hangs
+        held = []
+        srv = await asyncio.start_server(lambda r, w: held.append(w), "127.0.0.1", 0)
+        return srv, srv.sockets[0].getsockname()[1]
+
+    e.hole_port = asyncio.run_coroutine_threadsafe(black_hole(), e.loop).result(10)[1]
+
     up_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     up_ctx.load_cert_chain(str(srv_cert), str(srv_key))
     up_ctx.load_verify_locations(ca)
@@ -187,19 +194,15 @@ def env(tmp_path_factory):
     )
     e.proxy_port = serve(proxy_app)
     e.auth_port = serve(make_app(registry, e.ssl_ctx, prefix=PREFIX, get_user=auth_stub))
-    # A and B are the same upstream under different (host, port) keys; one slot per station.
-    small = {
-        "x": {"ORCH": Target("127.0.0.1", e.up_port)},
-        "y": {"ORCH": Target("localhost", e.up_port)},
-    }
-    e.small_port = serve(
-        make_app(small, e.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u", max_clients=1)
-    )
+    e.serve = serve
+    e.apps = []
     e.canon_port = serve(
         make_app(registry, e.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u",
                  canonical_host="hub.example")
     )
     yield e
+    for a in e.apps:
+        e.loop.call_soon_threadsafe(a.close_clients)
     e.loop.call_soon_threadsafe(e.loop.stop)
 
 
@@ -393,27 +396,112 @@ def test_ws_refused_when_async_user_is_none(env):
     asyncio.run(run())
 
 
-def _hang(env):
-    s = socket.create_connection(("127.0.0.1", env.small_port))
-    s.sendall(f"GET {PREFIX}/x/ORCH/hang HTTP/1.1\r\nHost: h\r\nX-User: u\r\n\r\n".encode())
+def small_app(env):
+    """Fresh app (fresh per-station clients), one slot per station.
+    Stations: x/ORCH = A (127.0.0.1), y/ORCH = B (localhost, same upstream), x/HOLE = black hole."""
+    reg = {
+        "x": {
+            "ORCH": Target("127.0.0.1", env.up_port),
+            "HOLE": Target("127.0.0.1", env.hole_port),
+        },
+        "y": {"ORCH": Target("localhost", env.up_port)},
+    }
+    app = make_app(reg, env.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u", max_clients=1)
+    env.apps.append(app)
+    return app, env.serve(app)
+
+
+def _raw_get(port, path):
+    s = socket.create_connection(("127.0.0.1", port))
+    s.sendall(f"GET {PREFIX}{path} HTTP/1.1\r\nHost: h\r\nX-User: u\r\n\r\n".encode())
     time.sleep(1)  # let the proxy reach the upstream
     return s
 
 
+def _ok(env, port, path):
+    t0 = time.monotonic()
+    assert call(env, path, user="u", port=port, timeout=8)[0] == 200
+    assert time.monotonic() - t0 < 5
+
+
+def test_station_clients_are_distinct_with_configured_slots():
+    from helao.hub.proxy import _station_client
+
+    async def run():
+        clients = {}
+        a = _station_client(clients, Target("a", 1), 2)
+        b = _station_client(clients, Target("b", 1), 2)
+        try:
+            assert a is not b and a.max_clients == b.max_clients == 2
+            assert _station_client(clients, Target("a", 1), 2) is a
+        finally:
+            a.close()
+            b.close()
+
+    asyncio.run(run())
+
+
 def test_hung_station_does_not_starve_another(env):
-    s = _hang(env)  # occupies station A's only slot
+    _, port = small_app(env)
+    s = _raw_get(port, "/x/ORCH/hang")  # occupies station A's only slot
     try:
-        t0 = time.monotonic()
-        assert call(env, "/y/ORCH/a", user="u", port=env.small_port, timeout=8)[0] == 200
-        assert time.monotonic() - t0 < 5
+        _ok(env, port, "/y/ORCH/a")
     finally:
         s.close()
 
 
 def test_client_disconnect_frees_station_slot(env):
-    s = _hang(env)
-    s.close()
+    _, port = small_app(env)
+    _raw_get(port, "/x/ORCH/hang").close()
     time.sleep(0.5)
-    t0 = time.monotonic()
-    assert call(env, "/x/ORCH/a", user="u", port=env.small_port, timeout=8)[0] == 200
-    assert time.monotonic() - t0 < 5
+    _ok(env, port, "/x/ORCH/a")
+
+
+def test_abandoned_queued_request_never_holds_slot(env):
+    _, port = small_app(env)
+    s1 = _raw_get(port, "/x/ORCH/hang")  # holds A's slot
+    _raw_get(port, "/x/ORCH/hang").close()  # queued behind it, then abandoned
+    s1.close()  # slot released: the abandoned one must not take it
+    time.sleep(0.5)
+    _ok(env, port, "/x/ORCH/a")
+
+
+def test_disconnect_during_connect_frees_slot(env):
+    app, port = small_app(env)
+    _raw_get(port, "/x/HOLE/a").close()  # TLS handshake to the black hole never completes
+    time.sleep(0.5)
+    (client,) = app.settings["_clients"].values()
+    assert not client.active  # without abort the slot is held until connect_timeout (10 s)
+
+
+def test_tornado_internals_guard():
+    import inspect
+    import logging
+
+    import tornado
+    from tornado.simple_httpclient import SimpleAsyncHTTPClient
+
+    from helao.hub import proxy
+
+    async def run():
+        c = proxy._Client(force_instance=True)
+        try:
+            assert c._connection_class() is proxy._Conn
+        finally:
+            c.close()
+
+    asyncio.run(run())
+    assert "self._connection_class()(" in inspect.getsource(SimpleAsyncHTTPClient._handle_request)
+    assert "_handle_exception" in inspect.getsource(proxy._Conn.abort)
+    assert tornado.version_info[:2] == (6, 6), "re-verify abort-on-disconnect on this tornado"
+
+
+def test_tornado_version_warning(monkeypatch, caplog):
+    import tornado
+
+    from helao.hub import proxy
+
+    monkeypatch.setattr(tornado, "version_info", (6, 7, 0, 0))
+    with caplog.at_level("WARNING", logger="helao.hub"):
+        proxy._check_tornado()
+    assert "tornado" in caplog.text and "6.6" in caplog.text
