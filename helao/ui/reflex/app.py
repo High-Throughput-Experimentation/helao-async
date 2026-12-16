@@ -542,9 +542,25 @@ NAV_ICONS = {
 }
 
 
+# Config prefix (e.g. "eche10"), set by build_app; tells hub proxy tiles apart.
+_CONFIG_PREFIX = ""
+
+
+def config_prefix(world_cfg: dict) -> str:
+    """Return the config file's stem, or "" when the config has no loaded path."""
+    return pathlib.Path(world_cfg.get("loaded_config_path") or "").stem
+
+
+def _tab_title(name: str = "") -> str:
+    """Browser tab title: "HELAO [eche10] operator"."""
+    tag = f" [{_CONFIG_PREFIX}]" if _CONFIG_PREFIX else ""
+    return f"HELAO{tag} {name}".rstrip()
+
+
 def _nav(title: str = ""):
     """Render the shared navigation bar, with the page *title* after the brand."""
-    heading = f"HELAO dashboard - {title}" if title else "HELAO dashboard"
+    brand = f"HELAO dashboard [{_CONFIG_PREFIX}]" if _CONFIG_PREFIX else "HELAO dashboard"
+    heading = f"{brand} - {title}" if title else brand
     return rx.hstack(
         rx.heading(heading, size="4"),
         rx.spacer(),
@@ -721,6 +737,8 @@ def build_app(world_cfg: dict, server_key: str):
     pages = as_list(params.get("pages")) or ["live", "action"]
     limit_vis = as_list(params.get("limit_vis"))
     routes = route_map(world_cfg, pages, limit_vis=limit_vis)
+    global _CONFIG_PREFIX
+    _CONFIG_PREFIX = config_prefix(world_cfg)
 
     registry = IngestRegistry(world_cfg)
     set_registry(registry)
@@ -813,7 +831,7 @@ def build_app(world_cfg: dict, server_key: str):
     )
 
     links = server_links(world_cfg)
-    application.add_page(lambda: _index_page(routes, links), route="/", title="HELAO")
+    application.add_page(lambda: _index_page(routes, links), route="/", title=_tab_title())
     application.add_page(
         lambda: _panel_page(
             "Live visualizers",
@@ -822,7 +840,7 @@ def build_app(world_cfg: dict, server_key: str):
             "/live",
         ),
         route="/live",
-        title="HELAO live",
+        title=_tab_title("live"),
     )
     application.add_page(
         lambda: _panel_page(
@@ -832,67 +850,67 @@ def build_app(world_cfg: dict, server_key: str):
             "/action",
         ),
         route="/action",
-        title="HELAO action",
+        title=_tab_title("action"),
     )
     application.add_page(
         lambda: _page("Operator", operator_page(), "/operator"),
         route="/operator",
-        title="HELAO operator",
+        title=_tab_title("operator"),
     )
     application.add_page(
         lambda: _page("Server group", group_page(), "/group"),
         route="/group",
-        title="HELAO group",
+        title=_tab_title("group"),
     )
     application.add_page(
         lambda: _page("Runners", runners_page(), "/runners"),
         route="/runners",
-        title="HELAO runners",
+        title=_tab_title("runners"),
     )
     application.add_page(
         lambda: _page("Data browser", browser_page(), "/browser"),
         route="/browser",
-        title="HELAO browser",
+        title=_tab_title("browser"),
     )
     application.add_page(
         lambda: _page("Engineering controls", control_page(), "/control"),
         route="/control",
-        title="HELAO control",
+        title=_tab_title("control"),
     )
     application.add_page(
         lambda: _page("Composition", composition_page(), "/composition"),
         route="/composition",
-        title="HELAO composition",
+        title=_tab_title("composition"),
     )
     application.add_page(
         lambda: _page("UV-Vis", uvvis_page(), "/uvvis"),
         route="/uvvis",
-        title="HELAO UV-Vis",
+        title=_tab_title("UV-Vis"),
     )
     application.add_page(
         lambda: _page("XAFS", xafs_page(), "/xafs"),
         route="/xafs",
-        title="HELAO XAFS",
+        title=_tab_title("XAFS"),
     )
     application.add_page(
         lambda: _page("XRD", xrds_page(), "/xrds"),
         route="/xrds",
-        title="HELAO XRD",
+        title=_tab_title("XRD"),
     )
     application.add_page(
         lambda: _page("Retire sequence", retire_page(), "/retire"),
         route="/retire",
-        title="HELAO retire",
+        title=_tab_title("retire"),
     )
     application.add_page(
         lambda: _page("Sync quarantine", sync_quarantine_page(), "/quarantine"),
         route="/quarantine",
-        title="HELAO quarantine",
+        title=_tab_title("quarantine"),
     )
     application.add_page(
         lambda: _page("Logs", logs_page(), "/logs"),
         route="/logs",
-        title="HELAO logs",
+        title=_tab_title("logs"),
     )
 
     @contextlib.asynccontextmanager
