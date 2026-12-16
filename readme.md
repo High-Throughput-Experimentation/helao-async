@@ -1,4 +1,4 @@
-# <img src="docs/assets/helao_icon_dark.svg" alt="HELAO icon" width="56" align="absmiddle"> HELAO-async
+# <img src="docs/assets/helao_icon_dark.svg" alt="HELAO icon" width="56" align="absbottom"> HELAO-async
 
 HELAO-async is Caltech HTE group's instrument control software following [HELAO](https://doi.org/10.26434/chemrxiv-2021-kr87t) design principles. This repository contains the framework (models, server hosts, orchestrator, operator and visualizer UIs, data syncer), the shared framework services in `helao/deploy/base`, and the `test` deployment of simulators and demos. The HTE group's instrument drivers, station configs, experiments and sequences live in the public [`hte` deployment](https://github.com/High-Throughput-Experimentation/helao-hte-deployment), which the setup scripts install into `helao/deploy/hte` (see [Deployments](#deployments)). As of version 2025.07.07, it no longer depends on the [HELAO-core](https://github.com/High-Throughput-Experimentation/helao-core) package.
 
