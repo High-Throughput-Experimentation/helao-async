@@ -127,11 +127,12 @@ def test_probe_dispatcher_error_is_unknown(fakes):
 
 
 def test_tcp_reachable_refused_on_closed_port():
+    # Windows retries a refused SYN for ~2 s, so the timeout must exceed that.
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
     s.close()
-    assert asyncio.run(control_lock._tcp_reachable("127.0.0.1", port, 2.0)) == "refused"
+    assert asyncio.run(control_lock._tcp_reachable("127.0.0.1", port, 5.0)) == "refused"
 
 
 def test_tcp_reachable_ok_on_listening_port():
@@ -206,7 +207,7 @@ def test_tcp_reachable_refused_on_closed_port_multi_address():
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
     s.close()
-    assert asyncio.run(control_lock._tcp_reachable("localhost", port, 2.0)) == "refused"
+    assert asyncio.run(control_lock._tcp_reachable("localhost", port, 5.0)) == "refused"
 
 
 def _group_reachable(monkeypatch, *excs):
