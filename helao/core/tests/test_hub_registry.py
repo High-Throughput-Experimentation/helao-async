@@ -21,8 +21,8 @@ def test_loads_tls_config(tmp_path):
         {
             "tls": {"ca": "ca.pem"},
             "servers": {
-                "ORCH": {"host": "hte-x.htejcap.caltech.edu", "port": 8001},
-                "UI": {"host": "hte-x.htejcap.caltech.edu", "port": 5110},
+                "ORCH": {"host": "hte-x.htejcap.caltech.edu", "port": 8001, "group": "orchestrator"},
+                "UI": {"host": "hte-x.htejcap.caltech.edu", "port": 5110, "group": "visualizer"},
             },
         },
     )
@@ -45,7 +45,7 @@ def test_skips_loopback_servers(tmp_path):
             "servers": {
                 "A": {"host": "localhost", "port": 1},
                 "B": {"host": "127.0.0.1", "port": 2},
-                "C": {"host": "hte-x", "port": 3},
+                "C": {"host": "hte-x", "port": 3, "group": "orchestrator"},
             },
         },
     )
@@ -61,3 +61,21 @@ def test_missing_config_file_names_deployment(tmp_path):
     )
     with pytest.raises(FileNotFoundError, match="ghost"):
         load_registry(str(reg))
+
+
+def test_only_orchestrator_and_ui_are_proxied(tmp_path):
+    """Action servers (and their Swagger) and Bokeh apps stay station-only."""
+    reg = _setup(
+        tmp_path,
+        {
+            "tls": {},
+            "servers": {
+                "ORCH": {"host": "h", "port": 8001, "group": "orchestrator"},
+                "PSTAT": {"host": "h", "port": 8003, "group": "action"},
+                "OPERATOR": {"host": "h", "port": 5002, "group": "operator", "bokeh": "standalone_operator"},
+                "VIS": {"host": "h", "port": 5001, "group": "visualizer", "bokeh": "live_visualizer"},
+                "UI": {"host": "h", "port": 5110, "group": "visualizer", "reflex": "helao_ui"},
+            },
+        },
+    )
+    assert set(load_registry(reg)["x"]) == {"ORCH", "UI"}

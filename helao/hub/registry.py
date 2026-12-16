@@ -16,8 +16,17 @@ class Target(NamedTuple):
     port: int
 
 
+def _proxied(key: str, srv: dict) -> bool:
+    """Remote users get the orchestrator (scheduled work) and the Reflex UI only.
+
+    Action-server APIs, their Swagger pages and engineering controls skip the
+    orchestrator's scheduling, so they stay reachable only at the station.
+    """
+    return srv["host"] not in _LOOPBACK and (key == "UI" or srv.get("group") == "orchestrator")
+
+
 def load_registry(path: str) -> dict[str, dict[str, Target]]:
-    """Map deployment name to {SERVER: Target} for TLS configs, skipping loopback servers."""
+    """Map deployment name to {SERVER: Target} for TLS configs: orchestrator and UI only."""
     with open(path) as f:
         reg = yaml.safe_load(f)
     checkout = reg["checkout"]
@@ -34,6 +43,6 @@ def load_registry(path: str) -> dict[str, dict[str, Target]]:
         out[name] = {
             key: Target(srv["host"], int(srv["port"]))
             for key, srv in cfg.get("servers", {}).items()
-            if srv["host"] not in _LOOPBACK
+            if _proxied(key, srv)
         }
     return out
