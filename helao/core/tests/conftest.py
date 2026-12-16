@@ -41,3 +41,18 @@ def reflex_registration():
     _LAST_CONTEXT[:] = [context]
     with context:
         yield
+
+
+@pytest.fixture
+def ctx(tmp_path, monkeypatch):
+    """A control context whose holder already holds the session; station idle."""
+    from helao.ui.shared import control_lock as cl
+
+    async def _idle(cfg, timeout=3.0):
+        return [cl.ServerState("MOTOR", "ok"), cl.ServerState("IO", "ok")]
+
+    monkeypatch.setattr(cl, "probe_station", _idle)
+    store = cl.SessionStore(tmp_path / "s.json")
+    h = cl.Holder("reflex:t", "station", "Test")
+    store.take(h)
+    return cl.ControlContext({}, store, h)

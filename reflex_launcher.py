@@ -468,6 +468,8 @@ _DROP_HEADERS = frozenset(
         "trailer",
         "transfer-encoding",
         "upgrade",
+        # Set by the relay from the peer cert; a browser-sent value is a spoof.
+        "x-helao-client-cn",
     }
 )
 
@@ -544,6 +546,17 @@ def relayed(routes, path: str, method: str) -> bool:
     )
 
 
+def _client_cn_headers(scope) -> list:
+    """``[(x-helao-client-cn, CN)]`` from the TLS peer cert behind ``scope``, else ``[]``.
+
+    The backend trusts the header only because it binds loopback.
+    """
+    from helao.ui.shared.peer_identity import CLIENT_CN_HEADER, peer_cn
+
+    cn = peer_cn(scope)
+    return [(CLIENT_CN_HEADER, cn)] if cn else []
+
+
 class BackendRelay:
     """ASGI wrapper that relays matching requests to the Reflex backend.
 
@@ -617,7 +630,7 @@ class BackendRelay:
             (key, value)
             for key, value in request.headers.items()
             if key not in _DROP_HEADERS
-        ]
+        ] + _client_cn_headers(request.scope)
         try:
             body = await request.body()
         except ClientDisconnect:
@@ -667,7 +680,8 @@ class BackendRelay:
                     (key, value)
                     for key, value in browser.headers.items()
                     if key == "cookie"
-                ],
+                ]
+                + _client_cn_headers(browser.scope),
                 # State deltas can exceed websockets' 1 MiB default.
                 max_size=None,
                 # engine.io runs its own heartbeat over this socket.
@@ -791,6 +805,26 @@ def resolve_hub_bundle(
         return ""
 
 
+def _peer_cert_kwargs() -> dict:
+    """uvicorn kwargs that let the relay read the TLS peer cert.
+
+    uvicorn hands the app no peer cert, so its protocol classes are wrapped to
+    remember it by ``scope["client"]``. ``proxy_headers=False`` is required: the
+    default rewrites that address from a forged X-Forwarded-For.
+    """
+    from uvicorn.config import HTTP_PROTOCOLS, WS_PROTOCOLS
+    from uvicorn.importer import import_from_string
+
+    from helao.ui.shared.peer_identity import track_peer_certs
+
+    ws = import_from_string(WS_PROTOCOLS["auto"])
+    return {
+        "http": track_peer_certs(import_from_string(HTTP_PROTOCOLS["auto"])),
+        "ws": track_peer_certs(ws) if ws else "auto",
+        "proxy_headers": False,
+    }
+
+
 def _serve_frontend(bundle_dir: str, host: str, port: int, hub_bundle_dir: str = ""):
     """Serve the exported static frontend. Blocks until interrupted.
 
@@ -810,6 +844,7 @@ def _serve_frontend(bundle_dir: str, host: str, port: int, hub_bundle_dir: str =
         host=host,
         port=port,
         log_level="warning",
+        **_peer_cert_kwargs(),
         timeout_graceful_shutdown=FRONTEND_SHUTDOWN_TIMEOUT,
         **uvicorn_kwargs(),
     )

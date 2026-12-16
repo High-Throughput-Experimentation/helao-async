@@ -33,6 +33,8 @@ from pathlib import Path
 
 import pytest
 
+from helao.ui.shared.control_lock import ServerState
+
 from helao.core.error import ErrorCodes
 from helao.ui.shared import palette
 from helao.ui.shared.motion_control import (
@@ -146,7 +148,22 @@ class _FakeState:
         self.followup_server = ""
         self.followup_since = 0.0
         self.followup_busy = False
+        self.holding = False
+        self.lock_line = ""
+        self.session_line = ""
+        self.last_notice = ""
+        self.checking = False
+        self.lock_busy = False
+        self.lock_seq = 0
+        self.lock_pending = False
+        self.lock_at = -1e9
+        self.router = types.SimpleNamespace(
+            session=types.SimpleNamespace(client_token="tok"),
+            headers=types.SimpleNamespace(raw_headers={}),
+        )
 
+    _ctx = ControlState._ctx
+    _refresh_lock = ControlState._refresh_lock
     _state_of = ControlState._state_of
     _apply = ControlState._apply
     _read_into_rows = ControlState._read_into_rows
@@ -166,8 +183,14 @@ class _FakeState:
 
 
 @pytest.fixture
-def page(monkeypatch):
+def page(monkeypatch, tmp_path):
     """Configure the page and script what the endpoints reply."""
+    monkeypatch.setenv("HELAO_CONTROL_SESSION_DIR", str(tmp_path))
+
+    async def _idle(cfg, timeout=3.0):
+        return [ServerState("IO", "ok"), ServerState("MOTOR", "ok")]
+
+    monkeypatch.setattr(control_mod, "probe_station", _idle)
     sent: list = []
     script: dict = {
         "read": {},
@@ -185,7 +208,7 @@ def page(monkeypatch):
     async def _read(server_key, host, port):
         return dict(script["read"].get(server_key, {}))
 
-    async def _write(server_key, host, port, do_name, on):
+    async def _write(server_key, host, port, do_name, on, ctx=None):
         sent.append(("set", server_key, do_name, on))
         return dict(script["write"])
 
@@ -1254,6 +1277,39 @@ def test_the_cadence_is_the_shared_layer_s_and_not_the_page_s():
 def _rendered(component) -> str:
     """Flatten a Reflex component to the text a build would compile."""
     return json.dumps(component.render(), default=str)
+
+
+def _find(node, pred, out):
+    if isinstance(node, dict):
+        if pred(node):
+            out.append(node)
+        for v in node.values():
+            _find(v, pred, out)
+    elif isinstance(node, list):
+        for v in node:
+            _find(v, pred, out)
+    return out
+
+
+def test_stop_button_has_no_disabled_prop_but_move_does(page):
+    tree = control_mod.control_page().render()
+    stop_cls = palette.REFLEX_MOTION_STOP_CLASS
+    stops = _find(
+        tree,
+        lambda n: any(stop_cls in str(p) for p in n.get("props", [])),
+        [],
+    )
+    assert stops, "no Stop button found"
+    for n in stops:
+        assert not any(str(p).startswith("disabled") for p in n["props"]), n["props"]
+    moves = _find(
+        tree,
+        lambda n: any(str(p).startswith("disabled") and "can_command" in str(p)
+                      for p in n.get("props", [])),
+        [],
+    )
+    assert moves, "command widgets are not gated on can_command"
+    print("test_stop_button_has_no_disabled_prop_but_move_does PASS")
 
 
 def test_the_page_renders_a_motion_block_per_server(page):

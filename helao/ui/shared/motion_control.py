@@ -74,6 +74,7 @@ from typing import NamedTuple, NewType, Optional
 from helao.core.error import ErrorCodes
 from helao.helpers import helao_logging as logging
 from helao.helpers.dispatcher import async_private_dispatcher
+from helao.ui.shared.control_lock import ControlContext, gate, note_stop
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
@@ -504,6 +505,8 @@ async def move_axis(
     mode=None,
     units: Units = Units.mm,
     speed: Optional[int] = None,
+    *,
+    ctx: ControlContext,
 ) -> tuple:
     """Command one axis and report how the server answered.
 
@@ -523,12 +526,16 @@ async def move_axis(
         units: The unit ``value`` is in.
         speed: Optional speed override; omitted from the call when ``None`` so
             the server keeps its configured default.
+        ctx: Control-lock context; the move is refused unless it holds control.
 
     Returns:
         tuple[ErrorCodes, dict]: The server's code and payload. The code is
         returned rather than swallowed because *refused* and *failed* are
         different outcomes a panel must show differently -- see
         :func:`outcome_status`.
+
+    Raises:
+        ControlLocked: the control lock refuses the command (not caught here).
     """
     params_dict = {
         "axis": str(getattr(axis, "value", axis)),
@@ -539,6 +546,7 @@ async def move_axis(
         params_dict["mode"] = str(getattr(mode, "value", mode))
     if speed is not None:
         params_dict["speed"] = int(speed)
+    await gate(ctx, server_key)
     try:
         response, error_code = await async_private_dispatcher(
             server_key=server_key,
@@ -577,6 +585,7 @@ async def stop_motion(server_key: str, host: str, port: int) -> tuple:
         tuple[ErrorCodes, dict]: The server's code and payload, typically
         ``{"stopped": [axis, ...]}``.
     """
+    note_stop(server_key)
     try:
         response, error_code = await async_private_dispatcher(
             server_key=server_key,

@@ -14,15 +14,18 @@ __all__ = ["DigitalOutPanel"]
 
 from functools import partial
 
+from bokeh.document import without_document_lock
 from bokeh.events import ButtonClick
 from bokeh.layouts import Spacer, layout, row
 from bokeh.models import Button, Div
 
+from helao.ui.bokeh.control_session import ControlSession
 from helao.ui.bokeh.theme import (
     SECTION_MARGIN,
     semantic_button_stylesheet,
     stretch_section,
 )
+from helao.ui.shared.control_lock import ControlLocked
 from helao.ui.shared.io_control import (
     discover_do_items,
     group_do_items,
@@ -82,6 +85,8 @@ class DigitalOutPanel:
 
         self.host = self.serv_config.get("host", None)
         self.port = self.serv_config.get("port", None)
+        #: Control lock shared by every panel on this document.
+        self.control = ControlSession.for_doc(self.vis)
         # `getattr` rather than `self.DO_GROUPS`, because the class default
         # above is silently *wrong* for a panel that is not a digital-output
         # panel rather than absent. A sibling control panel declaring nothing
@@ -206,6 +211,7 @@ class DigitalOutPanel:
         )
         button.on_event(ButtonClick, partial(self._callback_toggle, do_name=item.name))
         self.buttons[item.name] = button
+        self.control.register(button)
         self._restyle(item.name)
         return button
 
@@ -246,14 +252,41 @@ class DigitalOutPanel:
 
     async def _apply_toggle(self, do_name: str, on: bool) -> None:
         """Send one toggle and fold the server's readback into the panel."""
+        if not self.control.begin():
+            return
         self.status_div.text = f"setting {do_name} {'on' if on else 'off'}..."
-        states = await set_digital_out(
-            server_key=self.serv_key,
-            host=self.host,
-            port=self.port,
-            do_name=do_name,
-            on=on,
-        )
+
+        # Check and dispatch run without the document lock (a Stop click needs
+        # it); the disabled state above flushes in this locked tick first.
+        @without_document_lock
+        async def send():
+            states, locked = None, None
+            try:
+                states = await set_digital_out(
+                    server_key=self.serv_key,
+                    host=self.host,
+                    port=self.port,
+                    do_name=do_name,
+                    on=on,
+                    ctx=self.control.ctx,
+                )
+            except ControlLocked as e:
+                locked = str(e)
+            except Exception:
+                LOGGER.error(f"'{self.serv_key}' set {do_name} failed", exc_info=True)
+                locked = "set failed"
+            self.vis.doc.add_next_tick_callback(
+                partial(self._finish_toggle, do_name, states, locked)
+            )
+
+        self.vis.doc.add_next_tick_callback(send)
+
+    def _finish_toggle(self, do_name: str, states, locked) -> None:
+        """Locked tick after the unlocked send: re-enable and fold in the readback."""
+        self.control.end()
+        if locked is not None:
+            self.status_div.text = f"{do_name}: {locked}"
+            return
         if not states:
             # The write may or may not have landed, so the honest state is
             # unknown rather than either settled value.

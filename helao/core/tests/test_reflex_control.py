@@ -12,10 +12,13 @@ transport result into ``rows``, and that is what can be wrong.
 
 import asyncio
 import json
+import types
 
 import pytest
 
 from helao.ui.shared import io_control
+from helao.ui.shared.io_control import set_digital_out as _real_set_digital_out
+from helao.ui.shared.control_lock import ServerState
 from helao.ui.reflex import control as control_mod
 from helao.ui.reflex.control import ControlState, control_targets
 
@@ -97,15 +100,21 @@ def test_an_unresolvable_panel_module_is_skipped_not_raised():
 
 
 @pytest.fixture
-def page(monkeypatch):
+def page(monkeypatch, tmp_path):
     """Configure the page and script what the endpoints reply."""
+    monkeypatch.setenv("HELAO_CONTROL_SESSION_DIR", str(tmp_path))
+
+    async def _idle(cfg, timeout=3.0):
+        return [ServerState("IO", "ok"), ServerState("NI", "ok")]
+
+    monkeypatch.setattr(control_mod, "probe_station", _idle)
     sent = []
     script = {"read": {}, "write": {}}
 
     async def _read(server_key, host, port):
         return dict(script["read"].get(server_key, {}))
 
-    async def _write(server_key, host, port, do_name, on):
+    async def _write(server_key, host, port, do_name, on, ctx=None):
         sent.append((server_key, do_name, on))
         return dict(script["write"])
 
@@ -132,8 +141,32 @@ class _FakeState:
 
     def __init__(self):
         self.rows = []
+        self.motion_rows = []
         self.status = ""
         self.loaded = False
+        self.tick_ms = control_mod.IDLE_TICK_MS
+        self.followup_server = ""
+        self.followup_since = 0.0
+        self.followup_busy = False
+        self.holding = False
+        self.lock_line = "Locked: reading station state"
+        self.session_line = ""
+        self.last_notice = ""
+        self.checking = False
+        self.lock_busy = False
+        self.lock_seq = 0
+        self.lock_pending = False
+        self.lock_at = -1e9
+        self.router = types.SimpleNamespace(
+            session=types.SimpleNamespace(client_token="tok"),
+            headers=types.SimpleNamespace(raw_headers={}),
+        )
+
+    _ctx = ControlState._ctx
+    _refresh_lock = ControlState._refresh_lock
+    _refresh_positions = ControlState._refresh_positions
+    _rewrite_motion = ControlState._rewrite_motion
+    _begin_followup = ControlState._begin_followup
 
     # The real implementations, exercised rather than reimplemented. Every
     # non-event method the handlers reach through `self` has to be listed:
@@ -443,3 +476,339 @@ def test_a_server_with_no_lines_says_so_rather_than_rendering_a_group(page):
     finally:
         control_mod.configure_control(WORLD, "REFLEX")
     print("test_a_server_with_no_lines_says_so_rather_than_rendering_a_group PASS")
+
+
+# --------------------------------------------------------------------------
+# control lock
+# --------------------------------------------------------------------------
+
+
+def _take(state, on=True):
+    asyncio.run(ControlState.take_control.fn(state, on))
+
+
+def test_toggle_refused_when_not_holding(page, monkeypatch):
+    _, script = page
+    calls = []
+
+    async def _dispatch(**kw):
+        calls.append(kw)
+        return ({}, None)
+
+    monkeypatch.setattr(io_control, "async_private_dispatcher", _dispatch)
+    monkeypatch.setattr(control_mod, "set_digital_out", _real_set_digital_out)
+    script["read"] = {"IO": {"gamry_aux": True}}
+    state = _FakeState()
+    _load(state)
+
+    _toggle(state, "IO", "gamry_aux")
+
+    assert calls == [], "a refused toggle must not reach the dispatcher"
+    assert state.status == "Take control first", state.status
+    assert state.checking is False
+    print("test_toggle_refused_when_not_holding PASS")
+
+
+def test_stop_enabled_without_session(page, monkeypatch):
+    from helao.core.error import ErrorCodes
+    from helao.ui.shared import motion_control
+
+    stopped = []
+
+    async def _stop(server_key, host, port):
+        stopped.append(server_key)
+        return ErrorCodes.none, {"stopped": ["x"]}
+
+    monkeypatch.setattr(control_mod, "stop_motion", _stop)
+    state = _FakeState()
+    assert state.holding is False
+
+    asyncio.run(ControlState.stop.fn(state, "IO"))
+
+    assert stopped == ["IO"]
+    print("test_stop_enabled_without_session PASS")
+
+
+def test_take_control_sets_holding(page):
+    state = _FakeState()
+    _take(state, True)
+    assert state.holding is True
+    assert state.session_line == ""
+
+    _take(state, False)
+    assert state.holding is False
+    print("test_take_control_sets_holding PASS")
+
+
+def test_second_tab_cannot_take_a_held_session(page):
+    a, b = _FakeState(), _FakeState()
+    b.router.session.client_token = "other"
+    _take(a)
+    _take(b)
+    assert a.holding and not b.holding
+    assert b.session_line.startswith("Controlled by remote"), b.session_line
+    print("test_second_tab_cannot_take_a_held_session PASS")
+
+
+def _tls_on(monkeypatch):
+    monkeypatch.setattr(control_mod, "tls_enabled", lambda: True)
+
+
+def test_console_header_marks_station_side(page, monkeypatch):
+    _tls_on(monkeypatch)
+    state = _FakeState()
+    state.router.headers.raw_headers = {"x-helao-client-cn": "STATION1-console"}
+    monkeypatch.setitem(control_mod._CONFIG, "station_host", "station1")
+
+    ctx = state._ctx()
+
+    assert ctx.holder.side == "station"
+    assert ctx.holder.label == "station console"
+    assert ctx.holder.id == "reflex:tok"
+    print("test_console_header_marks_station_side PASS")
+
+
+def test_hub_header_labels_the_holder_remote_hub(page, monkeypatch):
+    _tls_on(monkeypatch)
+    state = _FakeState()
+    state.router.headers.raw_headers = {"x-helao-client-cn": "hte-note-01-proxy"}
+    assert state._ctx().holder.label == "remote (hub)"
+    print("test_hub_header_labels_the_holder_remote_hub PASS")
+
+
+def test_session_file_is_logged_at_configure(monkeypatch):
+    msgs = []
+    monkeypatch.setattr(control_mod.LOGGER, "info", msgs.append)
+    control_mod.configure_control(WORLD, "REFLEX")
+    assert any("control session file" in m and ".json" in m for m in msgs), msgs
+
+
+def test_lock_line_starts_locked_and_load_refreshes_it(page, monkeypatch):
+    assert ControlState.get_fields()["lock_line"].default == "Locked: reading station state"
+
+    async def _idle(cfg, timeout=3.0):
+        return []
+
+    monkeypatch.setattr(control_mod, "probe_station", _idle)
+    state = _FakeState()
+    assert state.lock_line == "Locked: reading station state"
+    _load(state)
+    assert state.lock_line == ""  # load refreshed it without waiting for a tick
+
+
+def test_cancelled_refresh_does_not_unlock_the_display(page, monkeypatch):
+    state = _FakeState()
+    _take(state)
+    assert state.holding
+
+    async def _cancel(cfg, timeout=3.0):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(control_mod, "probe_station", _cancel)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(state._refresh_lock(state._ctx(), force=True))
+    assert not state.holding
+    assert state.lock_line == "Locked: reading station state"
+
+
+def test_station_host_fqdn_is_normalised(monkeypatch):
+    world = {"servers": {"REFLEX": {"host": "Station1.Example.edu", "port": 1}}}
+    control_mod.configure_control(world, "REFLEX")
+    assert control_mod._CONFIG["station_host"] == "station1"
+    print("test_station_host_fqdn_is_normalised PASS")
+
+
+def test_header_ignored_without_tls(page, monkeypatch):
+    monkeypatch.setattr(control_mod, "tls_enabled", lambda: False)
+    state = _FakeState()
+    state.router.headers.raw_headers = {"x-helao-client-cn": "STATION1-console"}
+    assert state._ctx().holder.side == "remote"
+    print("test_header_ignored_without_tls PASS")
+
+
+def test_refresh_shows_lock_line_and_fails_closed(page, monkeypatch):
+    state = _FakeState()
+    _take(state)
+
+    async def _busy(cfg, timeout=3.0):
+        return [ServerState("IO", "ok", active=("run_CA",))]
+
+    monkeypatch.setattr(control_mod, "probe_station", _busy)
+    state.lock_at = -1e9  # defeat the throttle
+    asyncio.run(ControlState.follow_up.fn(state))
+    assert state.lock_line == "Locked: IO running run_CA", state.lock_line
+    state.lock_at = -1e9  # defeat the throttle
+
+    async def _boom(cfg, timeout=3.0):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(control_mod, "probe_station", _boom)
+    asyncio.run(ControlState.follow_up.fn(state))
+    assert state.lock_line == "Locked: cannot read station state"
+    print("test_refresh_shows_lock_line_and_fails_closed PASS")
+
+
+def test_release_on_unmount_drops_the_session(page):
+    state = _FakeState()
+    _take(state)
+    asyncio.run(ControlState.release_on_unmount.fn(state))
+    assert state.holding is False
+    assert state._ctx().store.current() is None
+    print("test_release_on_unmount_drops_the_session PASS")
+
+
+def test_page_has_take_control_switch_and_stop_is_ungated(page):
+    text = _rendered(control_mod.control_page())
+    assert "Take control" in text
+    assert "can_command" in text
+    print("test_page_has_take_control_switch_and_stop_is_ungated PASS")
+
+
+def test_move_refused_when_not_holding_shows_the_reason(page, monkeypatch):
+    async def _locked(**kw):
+        raise control_mod.ControlLocked("Take control first")
+
+    monkeypatch.setattr(control_mod, "move_axis", _locked)
+    state = _FakeState()
+    state.motion_rows = [["MOTOR", "x", "", "1", "relative", "mm", "ready", "enabled", "", "", ""]]
+    state.followup_server = ""
+    monkeypatch.setitem(control_mod._CONFIG, "servers", {"MOTOR": types.SimpleNamespace(
+        server_key="MOTOR", host="h", port=1,
+        axes=(types.SimpleNamespace(axis="x", move_enabled=True),))})
+    monkeypatch.setattr(control_mod, "exceeds_warn_threshold", lambda *a, **k: False)
+    state._motion_row_of = lambda s, a: state.motion_rows[0]
+    asyncio.run(ControlState.move.fn(state, "MOTOR", "x"))
+    assert "Take control first" in state.status, state.status
+    assert state.checking is False
+    print("test_move_refused_when_not_holding_shows_the_reason PASS")
+
+
+def test_refresh_is_throttled(page, monkeypatch):
+    n = []
+
+    async def _probe(cfg, timeout=3.0):
+        n.append(1)
+        return []
+
+    monkeypatch.setattr(control_mod, "probe_station", _probe)
+    state = _FakeState()
+    for _ in range(3):
+        asyncio.run(ControlState.follow_up.fn(state))
+    assert len(n) == 1, n
+    print("test_refresh_is_throttled PASS")
+
+
+def test_stale_refresh_cannot_undo_a_take(page, monkeypatch):
+    state = _FakeState()
+
+    async def _probe(cfg, timeout=3.0):
+        # A take lands while this refresh is in flight.
+        state.lock_seq += 1
+        state.holding = True
+        return []
+
+    monkeypatch.setattr(control_mod, "probe_station", _probe)
+    asyncio.run(state._refresh_lock(state._ctx()))
+    assert state.holding is True
+    print("test_stale_refresh_cannot_undo_a_take PASS")
+
+
+def test_checking_never_sticks_if_ctx_fails(page):
+    state = _FakeState()
+    state.router = None  # _ctx() raises
+    with pytest.raises(AttributeError):
+        _toggle(state, "IO", "gamry_aux")
+    assert state.checking is False
+    print("test_checking_never_sticks_if_ctx_fails PASS")
+
+
+def test_free_state_prompts_to_take_control(page):
+    state = _FakeState()
+    asyncio.run(state._refresh_lock(state._ctx()))
+    assert state.session_line == "Take control to send commands", state.session_line
+    print("test_free_state_prompts_to_take_control PASS")
+
+
+def test_any_tab_releases_when_orchestrator_goes_busy(page, monkeypatch):
+    a, b = _FakeState(), _FakeState()
+    b.router.session.client_token = "other"
+    _take(a)
+
+    async def _busy(cfg, timeout=3.0):
+        return [ServerState("ORCH", "ok", orch_state="busy")]
+
+    monkeypatch.setattr(control_mod, "probe_station", _busy)
+    asyncio.run(b._refresh_lock(b._ctx(), force=True))  # b does not hold
+    assert b._ctx().store.current() is None
+    asyncio.run(a._refresh_lock(a._ctx(), force=True))
+    assert a.holding is False
+    assert a.session_line == "Released: orchestrator started", a.session_line
+    print("test_any_tab_releases_when_orchestrator_goes_busy PASS")
+
+
+def test_ip_host_warns_at_configure(monkeypatch):
+    msgs = []
+    monkeypatch.setattr(control_mod.LOGGER, "warning", msgs.append)
+    control_mod.configure_control(
+        {"servers": {"REFLEX": {"host": "10.0.0.5", "port": 1}}}, "REFLEX"
+    )
+    assert any("IP address" in m for m in msgs), msgs
+    print("test_ip_host_warns_at_configure PASS")
+
+
+def test_idle_tick_with_jitter_still_refreshes(page, monkeypatch):
+    n = []
+
+    async def _probe(cfg, timeout=3.0):
+        n.append(1)
+        return []
+
+    monkeypatch.setattr(control_mod, "probe_station", _probe)
+    state = _FakeState()
+    state.lock_at = control_mod.time.monotonic() - 4.99
+    asyncio.run(ControlState.follow_up.fn(state))
+    assert n == [1], n
+    print("test_idle_tick_with_jitter_still_refreshes PASS")
+
+
+def test_stale_busy_does_not_release_a_newer_holder(page, monkeypatch):
+    a, c, b = _FakeState(), _FakeState(), _FakeState()
+    c.router.session.client_token = "c"
+    b.router.session.client_token = "b"
+    _take(a)
+
+    async def _busy_then_swap(cfg, timeout=3.0):
+        # While b's refresh is in flight: a releases, c takes.
+        store = a._ctx().store
+        store.release(a._ctx().holder.id)
+        store.take(c._ctx().holder)
+        return [ServerState("ORCH", "ok", orch_state="busy")]
+
+    monkeypatch.setattr(control_mod, "probe_station", _busy_then_swap)
+    asyncio.run(b._refresh_lock(b._ctx(), force=True))
+    assert b._ctx().store.current()["holder_id"] == "reflex:c"
+    print("test_stale_busy_does_not_release_a_newer_holder PASS")
+
+
+def test_unmount_bumps_the_sequence(page):
+    state = _FakeState()
+    asyncio.run(ControlState.release_on_unmount.fn(state))
+    assert state.lock_seq == 1
+    print("test_unmount_bumps_the_sequence PASS")
+
+
+def test_forced_refresh_during_a_running_one_reruns_once(page, monkeypatch):
+    state = _FakeState()
+    n = []
+
+    async def _probe(cfg, timeout=3.0):
+        n.append(1)
+        if len(n) == 1:  # a take's forced refresh arrives mid-flight
+            await state._refresh_lock(state._ctx(), force=True)
+            assert state.lock_pending is True
+        return []
+
+    monkeypatch.setattr(control_mod, "probe_station", _probe)
+    asyncio.run(state._refresh_lock(state._ctx(), force=True))
+    assert len(n) == 2 and state.lock_pending is False, n
+    print("test_forced_refresh_during_a_running_one_reruns_once PASS")

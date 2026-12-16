@@ -171,12 +171,12 @@ def test_read_returns_empty_when_the_server_is_unreachable(dispatched):
     print("test_read_returns_empty_when_the_server_is_unreachable PASS")
 
 
-def test_set_sends_the_name_and_state_and_returns_the_readback(dispatched):
+def test_set_sends_the_name_and_state_and_returns_the_readback(dispatched, ctx):
     calls, reply = dispatched
     reply["value"] = ((ErrorCodes.none, {"gamry_aux": True}), ErrorCodes.none)
 
     states = asyncio.run(
-        set_digital_out("IO", "127.0.0.1", 8005, do_name="gamry_aux", on=True)
+        set_digital_out("IO", "127.0.0.1", 8005, do_name="gamry_aux", on=True, ctx=ctx)
     )
 
     assert states == {"gamry_aux": True}
@@ -185,24 +185,24 @@ def test_set_sends_the_name_and_state_and_returns_the_readback(dispatched):
     print("test_set_sends_the_name_and_state_and_returns_the_readback PASS")
 
 
-def test_set_returns_empty_on_a_refused_name(dispatched):
+def test_set_returns_empty_on_a_refused_name(dispatched, ctx):
     _, reply = dispatched
     reply["value"] = ((ErrorCodes.not_available, {}), ErrorCodes.not_available)
 
     # The write did not land, so the caller must not be told a state.
     assert (
-        asyncio.run(set_digital_out("IO", "127.0.0.1", 8005, do_name="nope", on=True))
+        asyncio.run(set_digital_out("IO", "127.0.0.1", 8005, do_name="nope", on=True, ctx=ctx))
         == {}
     )
     print("test_set_returns_empty_on_a_refused_name PASS")
 
 
-def test_set_returns_empty_when_the_call_raises(dispatched):
+def test_set_returns_empty_when_the_call_raises(dispatched, ctx):
     _, reply = dispatched
     reply["value"] = RuntimeError("connection refused")
 
     assert (
-        asyncio.run(set_digital_out("IO", "127.0.0.1", 8005, do_name="a", on=False))
+        asyncio.run(set_digital_out("IO", "127.0.0.1", 8005, do_name="a", on=False, ctx=ctx))
         == {}
     )
     print("test_set_returns_empty_when_the_call_raises PASS")
@@ -252,10 +252,10 @@ def test_the_heading_drops_the_config_prefix():
 # --------------------------------------------------------------------------
 
 
-def test_io_calls_use_the_panel_timeout_and_the_read_write_retry_counts(dispatched):
+def test_io_calls_use_the_panel_timeout_and_the_read_write_retry_counts(dispatched, ctx):
     calls, _ = dispatched
     asyncio.run(read_digital_outs("IO", "127.0.0.1", 8005))
-    asyncio.run(set_digital_out("IO", "127.0.0.1", 8005, do_name="d", on=False))
+    asyncio.run(set_digital_out("IO", "127.0.0.1", 8005, do_name="d", on=False, ctx=ctx))
 
     # 5 s, not the dispatcher's 60: these run on a UI callback.
     assert [c["timeout"] for c in calls] == [io_control.CALL_TIMEOUT] * 2
