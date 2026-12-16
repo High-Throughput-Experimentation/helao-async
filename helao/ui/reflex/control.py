@@ -54,6 +54,7 @@ from helao.ui.shared.control_lock import (
     SessionStore,
     evaluate,
     probe_station,
+    register_store,
     session_path,
 )
 from helao.ui.shared.discovery import resolve_panel_module
@@ -307,6 +308,7 @@ def configure_control(world_cfg: dict, server_key: str) -> None:
     _CONFIG["servers"] = {t.server_key: t for t in targets}
     _CONFIG["world_cfg"] = world_cfg
     _CONFIG["store"] = SessionStore(session_path(world_cfg))
+    register_store(_CONFIG["store"])
     LOGGER.info(f"control session file: {session_path(world_cfg)}")
     # The console cert CN is "<short host>-console"; compare on the short name.
     host = str(server_cfg.get("host") or "")

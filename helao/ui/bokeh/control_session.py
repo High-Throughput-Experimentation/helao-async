@@ -38,6 +38,7 @@ from helao.ui.shared.control_lock import (
     SessionStore,
     evaluate,
     probe_station,
+    register_store,
     session_path,
 )
 from helao.ui.shared.palette import BODY_TEXT
@@ -98,7 +99,9 @@ class ControlSession:
             "station" if is_station_console(cn, station) else "remote",
             holder_label(cn, station, HUB_CN),
         )
-        self.ctx = ControlContext(vis.world_cfg, SessionStore(session_path(vis.world_cfg)), holder)
+        store = SessionStore(session_path(vis.world_cfg))
+        register_store(store)
+        self.ctx = ControlContext(vis.world_cfg, store, holder)
         LOGGER.info(f"control session file: {session_path(vis.world_cfg)}")
 
         self.holding = False

@@ -440,6 +440,7 @@ async def async_private_dispatcher(
     timeout: int = 60,
     retries: int = 5,
     loopback_rpc: bool = False,
+    quiet: bool = False,
 ) -> tuple:
     """Call a private (non-action) endpoint on a peer server with RPC-then-HTTP fallback.
 
@@ -461,10 +462,15 @@ async def async_private_dispatcher(
         retries: Maximum HTTP retry attempts before giving up.
         loopback_rpc: The peer is a runner: in TLS mode its RPC is plaintext
             on 127.0.0.1 and is never enrolled with.
+        quiet: Log failures at DEBUG without a traceback, for pollers that
+            report state changes themselves. Default logging is unchanged.
 
     Returns:
         ``(response, error_code)`` mirroring :func:`async_action_dispatcher`.
     """
+    _err = LOGGER.debug if quiet else LOGGER.error
+    _warn = LOGGER.debug if quiet else LOGGER.warning
+
     # --- ZMQ RPC fast-path ----------------------------------------------
     # Merge HTTP-style query params + body dict into one kwargs map for the
     # remote handler.  FastAPI normally splits these apart; the RPC
@@ -485,7 +491,7 @@ async def async_private_dispatcher(
         return result, ErrorCodes.none
     except RPCHandlerError as e:
         # The handler ran and raised. Re-sending would run it twice.
-        LOGGER.error(f"RPC {server_key}/{private_action} handler failed: {e}")
+        _err(f"RPC {server_key}/{private_action} handler failed: {e}")
         return None, ErrorCodes.http
     except (RPCError, asyncio.TimeoutError, zmq.ZMQError, OSError) as e:
         LOGGER.debug(
@@ -521,7 +527,7 @@ async def async_private_dispatcher(
                 error_code = ErrorCodes.http
                 response = None
                 detail = resp.text[:500]
-                LOGGER.error(
+                _err(
                     f"{server_key}/{private_action} POST request returned "
                     f"status {resp.status_code}: '{detail}'"
                 )
@@ -540,16 +546,16 @@ async def async_private_dispatcher(
         except Exception:
             retry_count += 1
             retry_wait = retry_count * timeout / 2
-            LOGGER.warning(
+            _warn(
                 f"{server_key}/{private_action} POST request encountered an error, sleeping for {retry_wait} seconds before retrying...",
-                exc_info=True,
+                exc_info=not quiet,
             )
             await asyncio.sleep(retry_wait)
             response = None
     if not success:
-        LOGGER.error(
+        _err(
             f"{server_key}/{private_action} async_private_dispatcher could not decide response: '{response}')",
-            exc_info=True,
+            exc_info=not quiet,
         )
     await asyncio.sleep(0)
     return response, error_code

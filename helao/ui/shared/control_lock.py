@@ -6,14 +6,20 @@ import json
 import os
 import sys
 import tempfile
+import socket
+import threading
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from helao.core.error import ErrorCodes
+from helao.helpers import helao_logging as logging
 from helao.helpers.dispatcher import async_private_dispatcher
+
+LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
 _REFUSED = {errno.ECONNREFUSED, 10061}  # 10061 = Windows WSAECONNREFUSED
 
@@ -107,6 +113,7 @@ async def _probe_one(key: str, cfg: dict, timeout: float) -> ServerState:
             json_dict={},
             timeout=timeout,
             retries=1,
+            quiet=True,
         )
         if resp is None or err != ErrorCodes.none:
             return ServerState(key, "unknown", reason=getattr(err, "name", str(err)))
@@ -136,15 +143,29 @@ async def _guarded(key: str, cfg: dict, timeout: float) -> ServerState:
         return ServerState(key, "unknown", reason=type(e).__name__)
 
 
+_LAST_STATE: dict[str, str] = {}
+
+
+def _log_changes(states: list[ServerState]) -> None:
+    """One WARNING per server per reachability change, so a 5 s poll cannot flood."""
+    for s in states:
+        prev = _LAST_STATE.get(s.key)
+        _LAST_STATE[s.key] = s.reachable
+        if prev != s.reachable and (prev is not None or s.reachable != "ok"):
+            LOGGER.warning(f"control lock: {s.key} {prev or "start"} -> {s.reachable} {s.reason}".rstrip())
+
+
 async def probe_station(world_cfg: dict, timeout: float = 3.0) -> list[ServerState]:
     servers = {
         k: v
         for k, v in world_cfg["servers"].items()
         if v.get("group") in ("action", "orchestrator")
     }
-    return list(
+    states = list(
         await asyncio.gather(*(_guarded(k, v, timeout) for k, v in servers.items()))
     )
+    _log_changes(states)
+    return states
 
 
 @dataclass(frozen=True)
@@ -337,6 +358,41 @@ class SessionStore:
 
         self._locked(go)
 
+    def note_stop(self, server_key: str, writer: str = "") -> None:
+        """Bump the cross-process Stop counter for one server, tagged by writer.
+
+        Entries are ``{writer: [count, last_ts]}``. Beyond _MAX_WRITERS the
+        oldest fold into ``_pruned``, so the total never decreases.
+        """
+
+        def go():
+            d = self._read()
+            if d.get("_corrupt"):
+                raise OSError("session file unreadable")
+            w = d.setdefault("stops", {}).setdefault(server_key, {})
+            n = w.get(writer, [0, 0])[0] + 1
+            w[writer] = [n, self.now()]
+            named = sorted((k for k in w if k != _PRUNED), key=lambda k: w[k][1])
+            for k in named[: max(0, len(named) - _MAX_WRITERS)]:
+                w[_PRUNED] = [w.get(_PRUNED, [0, 0])[0] + w.pop(k)[0], 0]
+            self._write(d)
+
+        self._locked(go)
+
+    def stop_gen(self, server_key: str, exclude: str | None = None) -> int:
+        """Stops by every writer except ``exclude``. Lock-free: the file is replaced atomically.
+
+        Raises ValueError on an unreadable or malformed file; gate fails closed.
+        """
+        d = self._read()
+        if d.get("_corrupt"):
+            raise ValueError("session file unreadable")
+        try:
+            w = d.get("stops", {}).get(server_key, {})
+            return sum(int(v[0]) for k, v in w.items() if k != exclude)
+        except Exception:
+            raise ValueError("malformed stops") from None
+
     def notice(self, holder_id: str) -> str:
         def go():
             d = self._expire(self._read())
@@ -360,15 +416,55 @@ class ControlContext:
 
 
 _STOP_GEN: dict[str, int] = {}
+_STORE: SessionStore | None = None  # set by each stack's configure step
+_STOP_WRITE_FAILED = False
+_MAX_WRITERS = 8
+_PRUNED = "_pruned"
+_WRITER = ""
+
+
+def _new_writer() -> None:
+    """Tag this process's file stops; regenerated after fork so children differ."""
+    global _WRITER
+    _WRITER = f"{socket.gethostname()}-{uuid.uuid4().hex}"
+
+
+_new_writer()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_new_writer)
+
+
+def register_store(store: SessionStore | None) -> None:
+    global _STORE
+    _STORE = store
+
+
+def _write_stop(store: SessionStore, server_key: str) -> None:
+    global _STOP_WRITE_FAILED
+    try:
+        store.note_stop(server_key, _WRITER)
+        _STOP_WRITE_FAILED = False
+    except Exception as e:  # never raise into Stop; log once
+        if not _STOP_WRITE_FAILED:
+            _STOP_WRITE_FAILED = True
+            LOGGER.warning(f"could not record Stop in session file: {type(e).__name__}: {e}")
 
 
 def note_stop(server_key: str) -> None:
-    """Record a Stop press so commands still in their check are cancelled."""
+    """Record a Stop press so commands still in their check are cancelled.
+
+    The in-process counter is bumped synchronously. The shared-file counter is
+    written from a daemon thread so Stop never waits on the file lock.
+    """
     _STOP_GEN[server_key] = _STOP_GEN.get(server_key, 0) + 1
+    if _STORE is not None:
+        threading.Thread(target=_write_stop, args=(_STORE, server_key), daemon=True, name="stop-write").start()
 
 
-def stop_gen(server_key: str) -> int:
-    return _STOP_GEN.get(server_key, 0)
+def stop_gen(server_key: str, store: SessionStore | None = None) -> int:
+    """In-process count plus other processes' file count (a store given or registered)."""
+    store = store or _STORE
+    return _STOP_GEN.get(server_key, 0) + (store.stop_gen(server_key, _WRITER) if store else 0)
 
 
 async def check_command(ctx: ControlContext, server_key: str) -> None:
@@ -396,8 +492,22 @@ async def check_command(ctx: ControlContext, server_key: str) -> None:
 
 
 async def gate(ctx: ControlContext, server_key: str) -> None:
-    """check_command, then refuse if Stop was pressed while it ran."""
-    g = stop_gen(server_key)
-    await check_command(ctx, server_key)
-    if stop_gen(server_key) != g:
+    """check_command, then refuse if Stop was pressed (here or in another process) while it ran.
+
+    The in-process counter is read synchronously on the loop, so a Stop landing
+    while a thread read is pending is never missed. The file counter excludes
+    this process's own writes, which the in-process counter already covers.
+    """
+    try:
+        g, f = _STOP_GEN.get(server_key, 0), await asyncio.to_thread(ctx.store.stop_gen, server_key, _WRITER)
+        await check_command(ctx, server_key)
+        cancelled = (
+            _STOP_GEN.get(server_key, 0) != g
+            or await asyncio.to_thread(ctx.store.stop_gen, server_key, _WRITER) != f
+        )
+    except ControlLocked:
+        raise
+    except Exception:
+        raise ControlLocked("Locked: cannot read control session") from None
+    if cancelled:
         raise ControlLocked("Cancelled: Stop pressed")
