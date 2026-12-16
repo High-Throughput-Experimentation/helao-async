@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import inspect
 import logging
+import re
 import secrets
 import signal
 import ssl
@@ -67,11 +68,49 @@ def forward_headers(headers: dict, *, ui: bool, origin: str) -> dict:
     return out
 
 
-def strip_token(query: str) -> str:
-    """Remove the ``token`` parameter, leaving the other pairs byte-identical."""
-    return "&".join(
-        p for p in query.split("&") if unquote(p.partition("=")[0].replace("+", " ")) != "token"
-    )
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def strip_token(query: str, keep_uuid: bool = False) -> str:
+    """Remove the ``token`` parameter, leaving the other pairs byte-identical.
+
+    ``keep_uuid`` (UI routes) keeps a UUID-shaped value: that is Reflex's own client token
+    (``/_event?token=<uuid>``), which the station needs to link the session. A hub API token
+    is 32 hex characters without dashes, so it never matches and is always removed.
+    """
+
+    def keep(p: str) -> bool:
+        name, _, value = p.partition("=")
+        if unquote(name.replace("+", " ")) != "token":
+            return True
+        return keep_uuid and bool(_UUID.fullmatch(unquote(value)))
+
+    return "&".join(p for p in query.split("&") if keep(p))
+
+
+# socket.io packet inside an engine.io message frame: 4, packet type 0-6, optional
+# binary-attachment count "N-", then an explicit namespace terminated by ",".
+_SIO_NSP = re.compile(r"(4[0-6])(\d+-)?(/[^,]*),")
+
+
+def nsp_to_station(msg: str, mount: str) -> str:
+    """Strip the proxy mount from a client socket.io namespace (``<mount>/_event`` -> ``/_event``).
+
+    The prefixed Reflex bundle derives its namespace from the URL path, the station serves
+    the bare one. Packets without an explicit namespace under the mount are left alone.
+    """
+    m = _SIO_NSP.match(msg)
+    if not m or not m.group(3).startswith(mount + "/"):
+        return msg
+    return f"{m.group(1)}{m.group(2) or ''}{m.group(3)[len(mount):]},{msg[m.end():]}"
+
+
+def nsp_to_client(msg: str, mount: str) -> str:
+    """Put the proxy mount back on a station socket.io namespace (``/_event`` -> ``<mount>/_event``)."""
+    m = _SIO_NSP.match(msg)
+    if not m:
+        return msg
+    return f"{m.group(1)}{m.group(2) or ''}{mount}{m.group(3)},{msg[m.end():]}"
 
 
 def upstream_ssl_context(ca: str, cert: str, key: str) -> ssl.SSLContext:
@@ -158,7 +197,7 @@ class _Route:
             return self.finish("not found")
         self._upstream = (
             f"{self.target.host}:{self.target.port}",
-            self.rest + ("?" + q if (q := strip_token(self.request.query)) else ""),
+            self.rest + ("?" + q if (q := strip_token(self.request.query, keep_uuid=self.server == "UI")) else ""),
         )
         self._headers_out = forward_headers(
             self._flat_headers(),
@@ -332,7 +371,10 @@ class _Ws(_Route, websocket.WebSocketHandler):
         self.up = None
         self._pump = None
         self._offered = []
+        self._mount = ""
         await super().prepare()
+        if self.server == "UI":  # the prefixed Reflex bundle puts this mount into socket.io namespaces
+            self._mount = f"{self.settings['prefix']}/{self.dep}/{self.server}"
 
     def select_subprotocol(self, subprotocols):
         # Browsers fail a websocket whose handshake does not echo a requested subprotocol, and
@@ -366,6 +408,8 @@ class _Ws(_Route, websocket.WebSocketHandler):
     async def _relay(self):
         try:
             while (msg := await self.up.read_message()) is not None:
+                if self._mount and isinstance(msg, str):
+                    msg = nsp_to_client(msg, self._mount)
                 await self.write_message(msg, binary=isinstance(msg, bytes))
         except websocket.WebSocketClosedError:
             pass
@@ -375,6 +419,8 @@ class _Ws(_Route, websocket.WebSocketHandler):
     async def on_message(self, message):
         if self.up is None:
             return
+        if self._mount and isinstance(message, str):
+            message = nsp_to_station(message, self._mount)
         try:
             await self.up.write_message(message, binary=isinstance(message, bytes))
         except websocket.WebSocketClosedError:

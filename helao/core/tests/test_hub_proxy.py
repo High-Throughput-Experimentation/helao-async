@@ -168,6 +168,14 @@ class ProtoWS(websocket.WebSocketHandler):
         self.write_message(self.selected_subprotocol or "")
 
 
+class RecWS(websocket.WebSocketHandler):
+    """Reports what the station received, then sends a namespaced socket.io packet."""
+
+    def on_message(self, message):
+        self.write_message("got:" + message)
+        self.write_message('44/_event,"Unable to connect"')
+
+
 class SlowWS(websocket.WebSocketHandler):
     events: list = []
 
@@ -236,7 +244,7 @@ def env(tmp_path_factory):
 
     up_app = web.Application(
         [
-            (r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/wshdr", WsHeaders), (r"/wsproto", ProtoWS),
+            (r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/wshdr", WsHeaders), (r"/wsproto", ProtoWS), (r"/wsrec", RecWS),
             (r"/slowws", SlowWS), (r"/leak", Leaky), (r"/redir/(.*)", Redir), (r"/.*", Echo),
         ]
     )
@@ -778,3 +786,49 @@ def test_ws_subprotocol_is_negotiated_end_to_end(env):
         plain.close()
 
     asyncio.run(run())
+
+
+UUID = "c447e378-e9e0-4d25-b5ea-8b614a69ea0f"
+
+
+def test_strip_token_keeps_reflex_uuid_token_only_when_asked():
+    from helao.hub.proxy import strip_token
+    assert strip_token(f"token={UUID}&EIO=4", keep_uuid=True) == f"token={UUID}&EIO=4"
+    assert strip_token(f"token={UUID}&EIO=4") == "EIO=4"
+    hub = "0123456789abcdef0123456789abcdef"  # hub API token shape: never forwarded
+    assert strip_token(f"token={hub}&EIO=4", keep_uuid=True) == "EIO=4"
+    assert strip_token(f"token={UUID}x&a=1", keep_uuid=True) == "a=1"
+
+
+def test_socketio_namespace_rewrite():
+    from helao.hub.proxy import nsp_to_client, nsp_to_station
+    m = "/services/helao/x/UI"
+    assert nsp_to_station(f'40{m}/_event,{{"a":1}}', m) == '40/_event,{"a":1}'
+    assert nsp_to_station(f'451-{m}/_event,["e"]', m) == '451-/_event,["e"]'
+    assert nsp_to_station(f'42{m}/xy,["sub",1]', m) == '42/xy,["sub",1]'
+    for untouched in ['0{"sid":"a"}', "2", "3", '42["no-nsp"]', '40/other,{}', f"40{m},{{}}", f"40{m}x/_event,{{}}"]:
+        assert nsp_to_station(untouched, m) == untouched
+    assert nsp_to_client('44/_event,"Unable to connect"', m) == f'44{m}/_event,"Unable to connect"'
+    assert nsp_to_client('452-/_event,["e"]', m) == f'452-{m}/_event,["e"]'
+    for untouched in ['0{"sid":"a"}', "3", '42["no-nsp"]']:
+        assert nsp_to_client(untouched, m) == untouched
+
+
+def test_ui_ws_rewrites_socketio_namespace_and_keeps_reflex_token(env):
+    async def run():
+        c = await _ws(env, f"/x/UI/wsrec?token={UUID}&EIO=4")
+        await c.write_message(f'40{PREFIX}/x/UI/_event,{{"a":1}}')
+        assert await c.read_message() == 'got:40/_event,{"a":1}'  # station saw its own namespace
+        assert await c.read_message() == f'44{PREFIX}/x/UI/_event,"Unable to connect"'  # re-prefixed
+        c.close()
+        o = await _ws(env, "/x/ORCH/wsrec")  # non-UI routes are relayed verbatim
+        await o.write_message(f'40{PREFIX}/x/UI/_event,{{}}')
+        assert await o.read_message() == f'got:40{PREFIX}/x/UI/_event,{{}}'
+        assert await o.read_message() == '44/_event,"Unable to connect"'
+        o.close()
+
+    asyncio.run(run())
+    st, body = call(env, f"/x/UI/q?token={UUID}&a=1")
+    assert st == 200 and json.loads(body)["query"] == f"token={UUID}&a=1"
+    st, body = call(env, f"/x/ORCH/q?token={UUID}&a=1")
+    assert json.loads(body)["query"] == "a=1"
