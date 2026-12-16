@@ -24,8 +24,10 @@ __all__ = [
     "app",
 ]
 
+import base64
 import contextlib
 import os
+import pathlib
 from dataclasses import dataclass
 
 import reflex as rx
@@ -35,6 +37,17 @@ from helao.helpers import config_loader
 from helao.helpers import helao_logging as logging
 from helao.helpers.launcher_bootstrap import load_alert_config
 from helao.helpers.tls import http_url
+
+FAVICON_SVG = pathlib.Path(__file__).resolve().parents[3] / "docs" / "assets" / "helao_icon_dark.svg"
+
+
+def favicon_href() -> str:
+    """The dark HELAO icon as a data URI for the tab/bookmark icon.
+
+    Inline, so the same exported bundle shows it at the station root and behind
+    the hub proxy's path prefix, with no asset path to rewrite.
+    """
+    return "data:image/svg+xml;base64," + base64.b64encode(FAVICON_SVG.read_bytes()).decode("ascii")
 
 
 def _load_backend_config() -> None:
@@ -792,6 +805,7 @@ def build_app(world_cfg: dict, server_key: str):
     application = rx.App(
         api_transformer=backend,
         head_components=[
+            rx.el.link(rel="icon", type="image/svg+xml", href=favicon_href()),
             rx.el.style(reflex_font_css()),
             rx.el.style(f":root {{ {_root_vars}; }}"),
             rx.el.style(reflex_gridjs_header_css()),
