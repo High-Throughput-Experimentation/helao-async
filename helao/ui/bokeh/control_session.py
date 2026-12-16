@@ -120,6 +120,7 @@ class ControlSession:
             active=False,
             button_type="primary",
             width=150,
+            align="center",
             stylesheets=[semantic_button_stylesheet()],
         )
         self.toggle.on_change("active", self._on_toggle)
@@ -127,6 +128,7 @@ class ControlSession:
             text=html.escape("Locked: reading station state"),
             sizing_mode="stretch_width",
             height=15,
+            align="center",  # midpoint level with the toggle's
             styles={"color": BODY_TEXT},
         )
         doc.add_root(row(self.toggle, self.div, sizing_mode="stretch_width"))
@@ -163,6 +165,8 @@ class ControlSession:
         self._quiet = True
         try:
             self.toggle.active = self.holding
+            self.toggle.label = "Release control" if self.holding else "Take control"
+            self.toggle.button_type = "warning" if self.holding else "primary"
         finally:
             self._quiet = False
         parts = dict.fromkeys(

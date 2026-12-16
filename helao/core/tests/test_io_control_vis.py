@@ -375,6 +375,20 @@ def test_io_buttons_disabled_until_control_taken(transport):
     print("test_io_buttons_disabled_until_control_taken PASS")
 
 
+def test_toggle_reads_release_control_while_holding(transport):
+    panel = _build(_Panel, "IO")
+    t = panel.control.toggle
+    assert (t.label, t.button_type) == ("Take control", "primary")
+    assert t.align == "center" and panel.control.div.align == "center"
+    _take(panel)
+    assert (t.label, t.button_type) == ("Release control", "warning")
+    ctx = panel.control.ctx
+    ctx.store.release(ctx.holder.id)
+    _refresh(panel)
+    assert (t.label, t.button_type) == ("Take control", "primary")
+    print("test_toggle_reads_release_control_while_holding PASS")
+
+
 def test_two_panels_share_one_toggle_and_holder(transport):
     from bokeh.models import Toggle
 
