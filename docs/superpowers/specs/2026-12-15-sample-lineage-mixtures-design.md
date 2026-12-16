@@ -1,7 +1,8 @@
 # Sample lineage and mixtures: design
 
 Date: 2026-12-15
-Status: approved in brainstorming, pending written-spec review
+Status: approved; plan decisions D1-D17 and the Alicat gas rulings folded in
+(2026-12-15). Plan: `docs/superpowers/plans/2026-12-15-sample-lineage-mixtures.md`.
 
 ## Goal
 
@@ -73,8 +74,23 @@ parent L1), A2 (parts S and L3, parent A1)]. L1 and A1 get status `split`.
     `sample_type`.
   - `None` means the chemical is present with unknown concentration (for
     example a solvent). It mixes by presence only.
-  - Existing string entries still validate. `mix()` parses numeric strings and
-    treats any other string as `None`.
+  - Existing string entries still validate. They are parsed on read only;
+    stored strings are never rewritten. Parse table (`n` is a number; a decimal
+    comma counts as a point, so `3,83M` is 3.83):
+
+    | stored | liquid | gas |
+    |---|---|---|
+    | `nM`, `n M` | n mol/L | None, warning |
+    | `nmM` | n/1000 mol/L | None, warning |
+    | `n%` | None | n/100 |
+    | bare `n` (number or string) | n mol/L | n (fraction; see percent rule below) |
+    | `pure` | None | 1.0 |
+    | `unknown`, `''`, `partial_molarity<n>`, ranges (`1mM to 5mM`), anything else | None | None |
+
+  - A gas sample whose numeric entries sum to more than 1 was registered in
+    percent; readers divide by 100 and warn.
+  - Legacy rows with no parent and `dilution_factor` other than 1 hold stock
+    concentrations; readers divide by the factor (factor <= 0 gives None).
 - `dilution_factor` is derived and informational: total volume divided by the
   parent's volume. Nothing reads it to decide behaviour. The -1 sentinel is
   removed. A new sample with no parent has 1.0.
@@ -95,9 +111,13 @@ parent L1), A2 (parts S and L3, parent A1)]. L1 and A1 get status `split`.
 
 ### SQLite (`helao/helpers/sample_api.py`)
 
-- Add a `parent_sample_label TEXT` column to the liquid, gas and assembly DDL.
-- When a database is opened and the column is missing, run `ALTER TABLE ... ADD
-  COLUMN`. Old rows get NULL.
+- Add `parent_sample_label TEXT` and `etc TEXT` (JSON) columns to the liquid,
+  gas and assembly DDL. Without `etc` the stream fields (rule 8) and a cylinder's
+  `alicat_gas` would be dropped on write.
+- When a database is opened and a column is missing, run `ALTER TABLE ... ADD
+  COLUMN`. Old rows get NULL (`etc` reads as `{}`).
+- `parent_assembly_label` moves from `AssemblySample` to `SampleModel`, because
+  liquid, gas and solid parts carry it.
 - Solid samples stay read-only from the legacy plate DB and get no column.
 
 ### Compatibility
@@ -125,7 +145,12 @@ Pure functions over sample models: no I/O, no database.
 
 ### Operations
 
-1. `draw(src, vol) -> (aliquot, OpResult)`
+Aliquots and remainders get `dilution_factor` 1.0 (composition unchanged); only
+`mix()` sets total / parent volume.
+
+1. `draw(src, vol, kind=None) -> (aliquot, OpResult)`; `kind` picks the part type
+   when an assembly holds both liquid and gas. Two parts of one type in a legacy
+   assembly are mixed first and drawn as one volume.
    - Free liquid or gas (rule 6): `src.volume_ml -= vol` in place; `src` goes in
      `updated`. The aliquot copies the composition and has
      `parent_sample_label = src`. If the remaining volume is <= 0, `src` is
@@ -165,7 +190,7 @@ Pure functions over sample models: no I/O, no database.
 
 `ValueError` on a draw volume <= 0, a draw larger than the source volume, or a draw
 from a solid. The driver turns it into an action error. Nothing is clamped
-silently.
+silently. A volume within 1e-9 mL of the source volume is a full draw.
 
 ## Section 3: Integration
 
@@ -189,9 +214,21 @@ wrappers until their last caller is migrated, then are removed.
   or `combine`, call `commit`, update the position.
 - Remove `custom_dilution_allowed`, `CustomPosition.dilution_allowed()` and the
   "reservoirs are never diluted" branch; rule 6 covers them.
-- `tray_update_position` and `custom_update_position` lose the `dilute` param.
+- `tray_update_position` and `custom_update_position` lose the `dilute` param
+  (driver and private routes).
 - The combine branch that passed `parts=` to `LiquidSample` / `GasSample` is
   deleted, which removes that bug.
+- New custom position type `gas` (`helao/helpers/sample_positions.py`), beside
+  cell, reservoir, injector and waste. It holds only a GasSample; liquid, solid
+  and assembly loads and additions are refused. Optional config key
+  `headspace_ml` (position given as `{type: gas, headspace_ml: <mL>}`) is the
+  volume of a static atmosphere.
+  - `archive_custom_add_gas` into an empty gas position loads the drawn gas as
+    the static atmosphere (`volume_ml` = `headspace_ml`).
+  - Into a static atmosphere (`etc.total_flow_sccm` absent or 0): `mix()` under
+    rule 1; the child's parent is the old atmosphere.
+  - Into a flowing stream (`etc.total_flow_sccm > 0`): refused with "use
+    archive_flow". A gas added to a flow is a new flow source.
 
 ### PAL (`pal_reconciliation.py`, `pal/models.py`, `sample_shim.py`)
 
@@ -202,11 +239,23 @@ wrappers until their last caller is migrated, then are removed.
   sends them.
 - Remove the `PAL_dilute` / `PAL_autodilute` endpoints (stubs that return
   errors) and the commented-out driver methods.
+- Route removals (`PAL_dilute`, `PAL_autodilute`, the private `dilute` params,
+  `/new_ref_samples`) happen only after a consumer search. `/new_ref_samples`
+  has a known consumer (PAL `plan()` builds reference samples through it), so
+  only its combine params go until that is ruled. The search covers
+  every repo, including private deployments, configs, sequences, runners,
+  notebooks and tests. Any consumer stops the removal for that route. The frozen route
+  checklist is then updated as an intended change, as earlier retirements were.
+- A PAL transfer refused after the physical move aborts the rest of the PAL job.
 
 ### Sample server actions (`sample_server.py`)
 
-- `archive_custom_add_liquid` / `archive_custom_add_gas` take `source` (a label
-  string or a sample dict) and `volume_ml`.
+- `archive_custom_add_liquid` / `archive_custom_add_gas` keep their route
+  params (`source_liquid_in` / `source_gas_in`, `volume_ml`); the frozen route
+  gate forbids changing a body param. `add_to_cell` turns a label or sample_no
+  into that stub.
+- `archive_custom_query_sample` gains `also_custom` (a second position whose
+  sample is appended to `samples_in`).
 - `dilute_liquids`, `dilute_gases`, `combine_liquids`, `combine_gases` stay
   accepted and are ignored, with a one-time deprecation warning per server
   process. The shim stays because experiments restored from `queues.pck` can
@@ -215,12 +264,18 @@ wrappers until their last caller is migrated, then are removed.
 
 ### Experiment-side registration (`helao/deploy/hte/experiments/samples_exp.py`)
 
-- `register_stock(kind, chemicals, volume_ml, supplier=None, lot=None)` where
-  `chemicals` is a dict of name to concentration (or `None`). Emits one
-  `db_new_samples` action. Used for reservoirs and cylinders.
-- `add_to_cell(kind, source, volume_ml, custom)` where `source` is a label. Emits
-  one `archive_custom_add_*` action. Experiments no longer build
-  `LiquidSample(...).model_dump()` dicts.
+- `register_stock(apm, kind, chemicals, volume_ml, supplier=None, lot=None,
+  alicat_gas=None)` where `chemicals` is a dict of name to concentration (or
+  `None`). Emits one `db_new_samples` action. Used for reservoirs and cylinders.
+  `alicat_gas` (an Alicat gas short name, or a `{gas: percent}` blend) is stored
+  in `etc.alicat_gas` for cylinders whose MFC gas table is not one chemical.
+- `add_to_cell(apm, kind, source, volume_ml, custom)` where `source` is a label,
+  a sample_no on this host, or a sample dict. Emits one `archive_custom_add_*`
+  action. Experiments no longer build `LiquidSample(...).model_dump()` dicts.
+- Helpers take the caller's `apm`, because `ActionPlanMaker` captures the
+  calling experiment's frame.
+- Old flag params (`combine_liquids`, `combine_True_False`, ...) stay in
+  experiment signatures, ignored, so restored queues still bind.
 - `create_liquid_sample`, `create_gas_sample`, `create_assembly_sample` become
   aliases of `register_stock` / `assemble`.
 - Migrate every hte experiment call site and every private-deployment call site to
@@ -310,8 +365,8 @@ parts walk become one flat loop over `parts`.
 
 ### Domain
 
-`sample_ops.stream(sources: dict[GasSample, float], prev: GasSample | None) ->
-OpResult`, where the float is sccm:
+`sample_ops.stream(sources: list[tuple[GasSample, float]], prev: GasSample | None)
+-> OpResult`, where the float is sccm (pairs, because models are unhashable):
 
 - composition from `mix()` arithmetic with flow as the weight;
 - `etc.flow_sccm` and `etc.total_flow_sccm` as above; `volume_ml = 0`;
@@ -320,53 +375,139 @@ OpResult`, where the float is sccm:
 - sources at 0 sccm are dropped; if every source is 0, no stream is produced and
   `prev` becomes `destroyed` (gas off).
 
+`sample_ops.ambient(air, prev, volume_ml)` makes a static atmosphere from a
+registered air stock: a GasSample with air's composition, `source = [air]`,
+`etc.total_flow_sccm = 0`, `parent_sample_label = prev` (merged).
+
+### Devices on the ECMS station (hte `ecms3`)
+
+The station has three MFCs. The calibration MFC is shared: the operator moves
+its inlet tubing between an O2 cylinder and the calibration mix. This lasts
+until dedicated hardware arrives.
+
+- The MFC device formerly named `Caligassecond` is renamed `Ar`, and its server
+  key `CALIBRATIONMFCSECOND` becomes `ARMFC`, in configs, `_ECMS_MFC`,
+  experiments, sequences and private deployments. Experiment and sequence param
+  `Califlowrate_two_sccm` becomes `Arflowrate_sccm`. Old param names stay
+  accepted and map to the new ones. Analysis of archived runs maps the old
+  device name and server key to the new ones.
+- `ecms3.yml`: `CO2` has `gas: CO2`, `Caligas` has `gas: O2`, `Ar` has
+  `gas: Ar`.
+- `ecms3_cal` (a `.py` config that loads `ecms3.yml` and patches it): identical
+  except `Caligas` has `gas: CalMix`. Same ports and root; the two are never run
+  together.
+
 ### Binding a cylinder to an MFC
 
-- MFC server config: each device gets `gas_position: mfc_<device>` and a fallback
-  `gas:` name (for example `CO2`, `O2`, `Ar`).
-- Sample server config: one reservoir custom position `mfc_<device>` per device.
-- Sequence param `cylinders: {device: label}`, loaded at sequence start with
-  `archive_custom_load`. It replaces `caligas_sample_no` and `_load_caligas`. The
-  old param stays accepted and maps to the `Caligas` device.
-- Unbound MFC: the stream records the config `gas:` name as a chemical with
-  `partial_molarity` None and supplier None, and a warning is logged. The run
-  proceeds; the metadata shows the gap.
+The running config is the source of truth for which cylinder feeds which MFC.
+
+- MFC server config: each device gets `gas_position: mfc_<device>`, a fallback
+  `gas:` name, and `cylinder: <global_label>`. `cylinder` is required for
+  `Caligas` (O2 in `ecms3`, the calibration mix in `ecms3_cal`) and optional for
+  CO2 and Ar.
+- Sample server config: one reservoir custom position `mfc_<device>` per device,
+  and `cell1_gas` as a `gas` position.
+- Experiments read these values through `ActionPlanMaker.server_params(server_key)`.
+  It reads `config_loader.CONFIG` at call time (experiments run in the
+  orchestrator, whose launcher installs it), accepts a test override
+  (`ActionPlanMaker.helao_cfg`), and raises when CONFIG is not installed.
+- Every ECMS sequence starts with `ECMS_sub_load_cylinders`. It loads each
+  configured cylinder into `mfc_<device>`, selects its Alicat gas, reads the
+  gas back and checks it.
+  - Calibration sequences (`Califlowrate_sccm`) require the Caligas cylinder to
+    be a calibration mix (`alicat_gas` is a blend, or the composition has more
+    than one component).
+  - Non-calibration sequences that flow Caligas take `O2flowrate_sccm` (old name
+    `Califlowrate_sccm` accepted) and require the Caligas cylinder to be O2.
+  - A mismatch, or no Caligas cylinder, is an error before any flow starts (for
+    example, a calibration sequence queued under `ecms3`). There is no fallback.
+  - There is no `cylinders` sequence param. `caligas_sample_no` is accepted and
+    ignored with a deprecation warning.
+- Unbound MFC (only devices with no required binding, CO2 and Ar): the stream
+  records the config `gas:` name as a chemical with `partial_molarity` None and
+  supplier empty, and a warning is logged. The run proceeds; the metadata shows
+  the gap.
+- Gas `partial_molarity` is a mole fraction; a cylinder registered in percent is
+  converted with a warning.
+
+### Alicat gas tables
+
+The Alicat MFCs carry a gas table; the driver reads the selected gas in every
+status frame. ECMS sets, records and checks it.
+
+- **Set.** In `ECMS_sub_load_cylinders`, each bound MFC's gas is selected to
+  match its cylinder. SAMPLE action `archive_alicat_gas(custom)` derives the gas from
+  the cylinder: `etc.alicat_gas` if set, else the single chemical's short name
+  (a multi-chemical cylinder without `alicat_gas` is an error). It publishes the
+  value as a global param. MFC action `select_gas(device_name, gas)` takes a
+  string (single gas, `set_gas`) or a `{gas: percent}` dict (`set_gas_mixture`).
+- **Record.** MFC action `get_gas(device_name)` reads the selected gas and
+  publishes `_mfc_gas`. `archive_flow` receives it as `gas_readback` through the
+  global-param mechanism and stores `etc.device_gas = {device: gas}`, merged
+  across calls like `device_sccm`.
+- **Check.** Before recording, `archive_flow` compares the readback with the
+  expected gas: the bound cylinder's `alicat_gas`, else its chemical (case
+  insensitive, with an alias map). A selected custom mix reads back as its slot
+  name, so a blend is checked by that name. A mismatch on a bound device raises
+  and nothing is recorded. An unbound device is compared with the config `gas:`
+  and only warns. `_ecms_mfc` orders `get_gas`, `archive_flow`, then
+  `set_flowrate`, so a mismatch stops the experiment before the flow changes.
 
 ### Action
 
-Sample server action `archive_flow(position="cell1_gas", flows={device: sccm})`:
+Sample server action `archive_flow(position="cell1_gas", flows={device: sccm},
+reset=False, ambient=None, gas_readback=None)`:
 
+- `flows` updates the previous stream's per-device rates (`etc.device_sccm`);
+  `reset` starts from all devices at 0;
 - reads the cylinders at the `mfc_*` positions;
+- checks the gas readback (above);
 - calls `stream()`, then `Archive.commit`;
-- loads the new stream into `cell1_gas`;
+- loads the new stream into `cell1_gas`; gas off empties it;
+- `ambient=<air label>` instead loads a static atmosphere (`sample_ops.ambient`);
+- without `position` configured it does nothing and warns;
 - `samples_in` = cylinders and the previous stream; `samples_out` = the new
   stream.
 
+An empty `cell1_gas` means no recorded gas; analysis treats the atmosphere as
+unknown. Static ambient air: register an `air` stock once (N2 0.78, O2 0.21,
+Ar 0.01 mole fractions) and call `archive_flow(ambient=<air label>)`.
+
 ECMS changes (`helao/deploy/hte/experiments/ECMS_exp.py`):
 
-- `_ecms_mfc`, run at every setpoint change, emits one `archive_flow` with the
-  full flow set after its `set_flowrate` actions. A stepped CO2 profile gets one
+- `_ecms_mfc`, run at every setpoint change, emits `get_gas` and one
+  `archive_flow` before its `set_flowrate`. A stepped CO2 profile gets one
   stream per step.
-- `ECMS_sub_alloff` and `ECMS_sub_normal_state` emit `archive_flow` with all
-  flows at 0.
+- `ECMS_sub_cali_second` and `ECMS_MS_calibration_second` (calibration gas
+  through the second MFC, now Ar) are retired pending a ruling: they raise and
+  point to `ECMS_MS_calibration` under `ecms3_cal`.
+- `ECMS_sub_alloff` zeroes CO2, Caligas and Ar in hardware (Ar was missing);
+  it and `ECMS_sub_normal_state` record `archive_flow(reset=True)`.
+- `ECMS_sub_unload_cell` unloads only `cell1_we`, then records
+  `archive_flow(reset=True)`; the stream is destroyed and `cell1_gas` emptied,
+  while the `mfc_*` cylinder bindings stay.
 - Delete `ECMS_sub_load_gas` (unused, and it passes `volume_ml` to
   `archive_custom_load`, which does not accept it).
-- CA and MS actions take `cell1_gas` into `samples_in` through the existing
-  query-sample pattern.
+- CA and MS actions take `cell1_gas` into `samples_in` through
+  `archive_custom_query_sample(also_custom="cell1_gas")`.
 
 ### Analysis (private deployments)
 
 - FE and calibration analysis read composition and `total_flow_sccm` from the
-  stream in `samples_in`.
+  stream in `samples_in`; mole fractions are multiplied by 100 where percent is
+  expected.
 - Archived runs fall back to the current paths (`set_flowrate` params,
-  `caligas_sample_no`).
+  `caligas_sample_no`), with `Caligassecond`/`CALIBRATIONMFCSECOND` read as
+  `Ar`/`ARMFC`.
 - Private deployments that reuse the ECMS pattern migrate the same way.
 
 ### Testing
 
 - `stream()`: hand-computed flow-weighted mole fractions for CO2 plus an O2
   cylinder; zero-flow sources dropped; the all-off case.
-- `archive_flow` round trip on a scratch database.
+- `archive_flow` round trip on a scratch database; gas readback match, mismatch
+  (raises), blend match, unbound (warns).
+- Gas position: empty, static and flowing cases, and refusal of non-gas samples.
 - The ECMS station golden diff (see Rollout) covers flows.
 
 ### Out of scope
