@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="189 159 1554 1614" width="1554" height="1614">
-<defs><linearGradient id="card" gradientUnits="userSpaceOnUse" x1="0" y1="159" x2="0" y2="1773"><stop offset="0" stop-color="#1f2d50"/><stop offset="1" stop-color="#0e152d"/></linearGradient>
-<linearGradient id="cardline" gradientUnits="userSpaceOnUse" x1="0" y1="159" x2="0" y2="1773"><stop offset="0" stop-color="#5b70a0"/><stop offset="1" stop-color="#34466e"/></linearGradient>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="189 189 1554 1554" width="1554" height="1554">
+<defs><linearGradient id="card" gradientUnits="userSpaceOnUse" x1="0" y1="189" x2="0" y2="1743"><stop offset="0" stop-color="#1f2d50"/><stop offset="1" stop-color="#0e152d"/></linearGradient>
+<linearGradient id="cardline" gradientUnits="userSpaceOnUse" x1="0" y1="189" x2="0" y2="1743"><stop offset="0" stop-color="#5b70a0"/><stop offset="1" stop-color="#34466e"/></linearGradient>
 <linearGradient id="lp" gradientUnits="userSpaceOnUse" x1="0" y1="426" x2="0" y2="1510"><stop offset="0" stop-color="#f8862a"/><stop offset="1" stop-color="#e8560c"/></linearGradient>
 <linearGradient id="rp" gradientUnits="userSpaceOnUse" x1="0" y1="426" x2="0" y2="1510"><stop offset="0" stop-color="#f37a22"/><stop offset="1" stop-color="#e95a10"/></linearGradient>
 <linearGradient id="rpr" gradientUnits="userSpaceOnUse" x1="0" y1="426" x2="0" y2="1510"><stop offset="0" stop-color="#fca040"/><stop offset="1" stop-color="#f26c18"/></linearGradient>
@@ -14,7 +14,7 @@
 <clipPath id="rpc"><path d="M1123,596.5 A170.5,170.5 0 0 1 1464,596.5 V1339.5 A170.5,170.5 0 0 1 1123,1339.5 Z"/></clipPath>
 <filter id="glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="40"/></filter>
 <filter id="soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="7"/></filter></defs>
-<rect x="195.0" y="165.0" width="1542" height="1602" rx="300" fill="url(#card)" stroke="url(#cardline)" stroke-width="12"/>
+<rect x="195.0" y="195.0" width="1542" height="1542" rx="300" fill="url(#card)" stroke="url(#cardline)" stroke-width="12"/>
 <g>
 <g filter="url(#glow)" opacity="0.38" fill="#b2521c" stroke="#b2521c"><path d="M468,596.0 A170.0,170.0 0 0 1 808,596.0 V1340.0 A170.0,170.0 0 0 1 468,1340.0 Z"/><path d="M1123,596.5 A170.5,170.5 0 0 1 1464,596.5 V1339.5 A170.5,170.5 0 0 1 1123,1339.5 Z"/><path d="M704,967 C770,967 784,866 872,866 H935" fill="none" stroke-width="80"/><path d="M1175,965 A110,110 0 0 1 1065,1073 H880" fill="none" stroke-width="80"/></g>
 <path d="M468,596.0 A170.0,170.0 0 0 1 808,596.0 V1340.0 A170.0,170.0 0 0 1 468,1340.0 Z" fill="url(#lp)"/>
