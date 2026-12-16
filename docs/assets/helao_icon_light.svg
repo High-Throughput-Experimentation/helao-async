@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="155 110 1622 1712" width="1622" height="1712">
+<defs><linearGradient id="card" gradientUnits="userSpaceOnUse" x1="0" y1="110" x2="0" y2="1822"><stop offset="0" stop-color="#fdfdfe"/><stop offset="1" stop-color="#e8ecf2"/></linearGradient>
+<linearGradient id="cardline" gradientUnits="userSpaceOnUse" x1="0" y1="110" x2="0" y2="1822"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f4f6f9"/></linearGradient>
+<linearGradient id="lp" gradientUnits="userSpaceOnUse" x1="0" y1="426" x2="0" y2="1510"><stop offset="0" stop-color="#d65e1e"/><stop offset="0.22" stop-color="#8e3e26"/><stop offset="0.48" stop-color="#2b2540"/><stop offset="0.62" stop-color="#1a2343"/><stop offset="1" stop-color="#0e1430"/></linearGradient>
+<linearGradient id="rp" gradientUnits="userSpaceOnUse" x1="0" y1="426" x2="0" y2="1510"><stop offset="0" stop-color="#d65e1e"/><stop offset="0.22" stop-color="#8e3e26"/><stop offset="0.48" stop-color="#2b2540"/><stop offset="0.62" stop-color="#1a2343"/><stop offset="1" stop-color="#0e1430"/></linearGradient>
+<linearGradient id="rpr" gradientUnits="userSpaceOnUse" x1="0" y1="426" x2="0" y2="1510"><stop offset="0" stop-color="#fca03a"/><stop offset="1" stop-color="#ef6616"/></linearGradient>
+<linearGradient id="top" gradientUnits="userSpaceOnUse" x1="704" y1="0" x2="935" y2="0"><stop offset="0" stop-color="#4e2832"/><stop offset="0.5" stop-color="#a4441f"/><stop offset="1" stop-color="#ec6c1c"/></linearGradient>
+<linearGradient id="arrow" gradientUnits="userSpaceOnUse" x1="0" y1="792" x2="0" y2="940"><stop offset="0" stop-color="#fb9438"/><stop offset="1" stop-color="#e2601a"/></linearGradient>
+<linearGradient id="bot" gradientUnits="userSpaceOnUse" x1="880" y1="0" x2="1175" y2="0"><stop offset="0" stop-color="#f07a24"/><stop offset="0.3" stop-color="#3a2a44"/><stop offset="0.65" stop-color="#4e2a30"/><stop offset="1" stop-color="#8e3e22"/></linearGradient>
+<radialGradient id="linked" cx="0.5" cy="0.5" r="0.5" fx="0.38" fy="0.32"><stop offset="0" stop-color="#fffcf6"/><stop offset="0.55" stop-color="#fde6c8"/><stop offset="1" stop-color="#f0b47e"/></radialGradient>
+<radialGradient id="loose" cx="0.5" cy="0.5" r="0.5" fx="0.38" fy="0.32"><stop offset="0" stop-color="#ffb070"/><stop offset="0.5" stop-color="#f47a22"/><stop offset="1" stop-color="#d4500c"/></radialGradient>
+<radialGradient id="ball" cx="0.5" cy="0.5" r="0.5" fx="0.38" fy="0.32"><stop offset="0" stop-color="#4a5a84"/><stop offset="0.5" stop-color="#1e2848"/><stop offset="1" stop-color="#111830"/></radialGradient>
+<radialGradient id="sheen" cx="0.3" cy="0.12" r="0.75"><stop offset="0" stop-color="#fff" stop-opacity="0.12"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<clipPath id="rpc"><path d="M1123,596.5 A170.5,170.5 0 0 1 1464,596.5 V1339.5 A170.5,170.5 0 0 1 1123,1339.5 Z"/></clipPath>
+<filter id="glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="40"/></filter>
+<filter id="soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="7"/></filter></defs>
+<rect x="162.0" y="117.0" width="1608" height="1698" rx="320" fill="url(#card)" stroke="url(#cardline)" stroke-width="14"/>
+<g transform="translate(965,965) scale(1.055) translate(-966,-968)">
+<g filter="url(#glow)" opacity="0.12" fill="#1b2342" stroke="#1b2342"><path d="M468,596.0 A170.0,170.0 0 0 1 808,596.0 V1340.0 A170.0,170.0 0 0 1 468,1340.0 Z"/><path d="M1123,596.5 A170.5,170.5 0 0 1 1464,596.5 V1339.5 A170.5,170.5 0 0 1 1123,1339.5 Z"/><path d="M704,967 C770,967 784,866 872,866 H935" fill="none" stroke-width="80"/><path d="M1175,965 A110,110 0 0 1 1065,1073 H880" fill="none" stroke-width="80"/></g>
+<path d="M468,596.0 A170.0,170.0 0 0 1 808,596.0 V1340.0 A170.0,170.0 0 0 1 468,1340.0 Z" fill="url(#lp)"/>
+<g clip-path="url(#rpc)"><path d="M1123,596.5 A170.5,170.5 0 0 1 1464,596.5 V1339.5 A170.5,170.5 0 0 1 1123,1339.5 Z" fill="url(#rp)"/><path d="M1293,380 L1293.0,509.0 Q1293,545 1275.5,567.5 L1275.5,567.5 Q1258,590 1290.7,605.2 L1365.3,639.8 Q1398,655 1364.4,667.8 L1208.6,727.2 Q1175,740 1209.0,751.7 L1368.0,806.3 Q1402,818 1368.0,829.8 L1209.0,885.2 Q1175,897 1206.6,914.2 L1255.4,940.8 Q1287,958 1287.0,994.0 L1287.0,1024.0 Q1287,1060 1272.5,1083.0 L1272.5,1083.0 Q1258,1106 1289.8,1122.8 L1366.2,1163.2 Q1398,1180 1364.4,1193.0 L1208.6,1253.0 Q1175,1266 1206.8,1282.9 L1273.2,1318.1 Q1305,1335 1302.5,1360.0 L1302.5,1360.0 Q1300,1385 1300.0,1421.0 L1300,1560 L1520,1560 L1520,380 Z" fill="url(#rpr)"/></g>
+<path d="M468,596.0 A170.0,170.0 0 0 1 808,596.0 V1340.0 A170.0,170.0 0 0 1 468,1340.0 Z" fill="url(#sheen)"/>
+<path d="M1123,596.5 A170.5,170.5 0 0 1 1464,596.5 V1339.5 A170.5,170.5 0 0 1 1123,1339.5 Z" fill="url(#sheen)"/>
+<g fill="none" stroke="url(#card)" stroke-width="102" stroke-linecap="round"><path d="M704,967 C770,967 784,866 872,866 H935"/><path d="M1175,965 A110,110 0 0 1 1065,1073 H880"/></g>
+<circle cx="704" cy="967" r="64" fill="url(#card)"/>
+<path d="M1175,900 V963 A110,110 0 0 1 1065,1073 H880" fill="none" stroke="url(#bot)" stroke-width="58" stroke-linecap="round"/>
+<g clip-path="url(#rpc)" fill="none" stroke-linejoin="round"><path d="M1293,380 L1293.0,509.0 Q1293,545 1275.5,567.5 L1275.5,567.5 Q1258,590 1290.7,605.2 L1365.3,639.8 Q1398,655 1364.4,667.8 L1208.6,727.2 Q1175,740 1209.0,751.7 L1368.0,806.3 Q1402,818 1368.0,829.8 L1209.0,885.2 Q1175,897 1206.6,914.2 L1255.4,940.8 Q1287,958 1287.0,994.0 L1287.0,1024.0 Q1287,1060 1272.5,1083.0 L1272.5,1083.0 Q1258,1106 1289.8,1122.8 L1366.2,1163.2 Q1398,1180 1364.4,1193.0 L1208.6,1253.0 Q1175,1266 1206.8,1282.9 L1273.2,1318.1 Q1305,1335 1302.5,1360.0 L1302.5,1360.0 Q1300,1385 1300.0,1421.0 L1300,1560" stroke="#1a1426" stroke-width="58" opacity="0.55" transform="translate(-10,4)" filter="url(#soft)"/><path d="M1293,380 L1293.0,509.0 Q1293,545 1275.5,567.5 L1275.5,567.5 Q1258,590 1290.7,605.2 L1365.3,639.8 Q1398,655 1364.4,667.8 L1208.6,727.2 Q1175,740 1209.0,751.7 L1368.0,806.3 Q1402,818 1368.0,829.8 L1209.0,885.2 Q1175,897 1206.6,914.2 L1255.4,940.8 Q1287,958 1287.0,994.0 L1287.0,1024.0 Q1287,1060 1272.5,1083.0 L1272.5,1083.0 Q1258,1106 1289.8,1122.8 L1366.2,1163.2 Q1398,1180 1364.4,1193.0 L1208.6,1253.0 Q1175,1266 1206.8,1282.9 L1273.2,1318.1 Q1305,1335 1302.5,1360.0 L1302.5,1360.0 Q1300,1385 1300.0,1421.0 L1300,1560" stroke="#f8d2a8" stroke-width="44"/><path d="M1293,380 L1293.0,509.0 Q1293,545 1275.5,567.5 L1275.5,567.5 Q1258,590 1290.7,605.2 L1365.3,639.8 Q1398,655 1364.4,667.8 L1208.6,727.2 Q1175,740 1209.0,751.7 L1368.0,806.3 Q1402,818 1368.0,829.8 L1209.0,885.2 Q1175,897 1206.6,914.2 L1255.4,940.8 Q1287,958 1287.0,994.0 L1287.0,1024.0 Q1287,1060 1272.5,1083.0 L1272.5,1083.0 Q1258,1106 1289.8,1122.8 L1366.2,1163.2 Q1398,1180 1364.4,1193.0 L1208.6,1253.0 Q1175,1266 1206.8,1282.9 L1273.2,1318.1 Q1305,1335 1302.5,1360.0 L1302.5,1360.0 Q1300,1385 1300.0,1421.0 L1300,1560" stroke="#fff8f0" stroke-width="22"/></g>
+<path d="M704,967 C770,967 784,866 872,866 H935" fill="none" stroke="url(#top)" stroke-width="58" stroke-linecap="round"/>
+<path d="M922,792 L1040,866 L922,940 Z" fill="url(#arrow)" stroke="url(#arrow)" stroke-width="10" stroke-linejoin="round"/>
+<circle cx="962" cy="1073" r="50" fill="url(#ball)"/>
+<polyline points="570,572 704,703 570,835" fill="none" stroke="#f8d7b2" stroke-width="11" stroke-linejoin="round"/>
+<polyline points="570,1098 704,1229 570,1360" fill="none" stroke="#f8d7b2" stroke-width="11" stroke-linejoin="round"/>
+<circle cx="570" cy="572" r="42" fill="url(#linked)"/>
+<circle cx="570" cy="703" r="42" fill="url(#linked)"/>
+<circle cx="704" cy="703" r="42" fill="url(#linked)"/>
+<circle cx="570" cy="835" r="42" fill="url(#linked)"/>
+<circle cx="704" cy="967" r="42" fill="url(#linked)"/>
+<circle cx="570" cy="1098" r="42" fill="url(#linked)"/>
+<circle cx="570" cy="1229" r="42" fill="url(#linked)"/>
+<circle cx="704" cy="1229" r="42" fill="url(#linked)"/>
+<circle cx="570" cy="1360" r="42" fill="url(#linked)"/>
+<circle cx="704" cy="572" r="42" fill="url(#loose)"/>
+<circle cx="704" cy="835" r="42" fill="url(#loose)"/>
+<circle cx="570" cy="967" r="42" fill="url(#loose)"/>
+<circle cx="704" cy="1098" r="42" fill="url(#loose)"/>
+<circle cx="704" cy="1360" r="42" fill="url(#loose)"/>
+</g>
+</svg>
