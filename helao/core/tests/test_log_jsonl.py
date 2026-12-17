@@ -547,3 +547,15 @@ def test_console_time_is_local_with_its_offset():
     shown = datetime.fromisoformat(text)
     assert shown.utcoffset() is not None, text
     assert shown.timestamp() == pytest.approx(rec.created, abs=0.001)
+
+
+def test_read_logs_min_mtime_skips_old_files(tmp_path):
+    old = tmp_path / "helao_sim_20200101T000000.jsonl"
+    old.write_text(
+        '{"ts": "2020-01-01T00:00:00+00:00", "level": "INFO", "server": "S", '
+        '"logger": "x", "pid": 1, "seq": 1, "msg": "old"}\n',
+        encoding="utf-8",
+    )
+    os.utime(old, (1, 1))
+    assert len(log_jsonl.read_logs(tmp_path)) == 1
+    assert len(log_jsonl.read_logs(tmp_path, min_mtime=time.time() - 60)) == 0

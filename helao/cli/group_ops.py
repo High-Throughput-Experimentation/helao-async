@@ -328,7 +328,8 @@ def format_record(r, color):
 
 def find_pager():
     if os.environ.get("PAGER"):
-        return shlex.split(os.environ["PAGER"], posix=os.name != "nt")
+        toks = shlex.split(os.environ["PAGER"], posix=os.name != "nt")
+        return [t[1:-1] if len(t) > 1 and t[0] == t[-1] == '"' else t for t in toks]
     less = shutil.which("less")
     if not less and os.name == "nt":  # Git for Windows ships less.exe
         try:
@@ -359,7 +360,8 @@ def tail_new(log_dir, offsets, start_at_end=False):
     for p in _live_files(log_dir):
         try:
             st = p.stat()
-            key = (st.st_dev, st.st_ino)
+            # st_ino is 0 on some network filesystems: fall back to the path
+            key = (st.st_dev, st.st_ino) if st.st_ino else p
             if key not in offsets:
                 offsets[key] = st.st_size if start_at_end else 0
             if st.st_size < offsets[key]:  # truncated

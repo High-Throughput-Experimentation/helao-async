@@ -1,4 +1,6 @@
 import argparse
+import os
+from pathlib import Path
 import json
 import pickle
 
@@ -477,7 +479,7 @@ def test_logs_bad_arguments_rc2(tmp_path, monkeypatch, capsys):
     assert "Traceback" not in capsys.readouterr().err
 
 
-def test_logs_since_skips_old_files_and_dedupes_follow(tmp_path, monkeypatch, capsys):
+def test_logs_since_passes_min_mtime(tmp_path, monkeypatch, capsys):
     import os
     import time
 
@@ -504,7 +506,7 @@ def test_logs_since_skips_old_files_and_dedupes_follow(tmp_path, monkeypatch, ca
     assert seen.get("min_mtime", 0) > time.time() - 7200
 
 
-def test_logs_pager_oserror_and_quit(tmp_path, monkeypatch, capsys):
+def test_logs_pager_missing_falls_back_to_pydoc(tmp_path, monkeypatch, capsys):
     from helao.helpers import group_scan
 
     logdir = tmp_path / "LOGS"
@@ -524,3 +526,108 @@ def test_logs_pager_oserror_and_quit(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pydoc, "pager", lambda text: shown.append(text))
     assert group_ops.logs(_ns(no_pager=False)) == 0
     assert "hi" in shown[0]
+
+
+_ONE = (
+    '{"ts": "2026-12-17T12:00:00+00:00", "level": "INFO", "server": "S", '
+    '"logger": "x", "pid": 1, "seq": %d, "msg": "%s"}\n'
+)
+
+
+def _tty_setup(tmp_path, monkeypatch):
+    from helao.helpers import group_scan
+
+    logdir = tmp_path / "LOGS"
+    logdir.mkdir(exist_ok=True)
+    (logdir / "helao_sim.jsonl").write_text(_ONE % (1, "first"), encoding="utf-8")
+    monkeypatch.setattr(group_scan, "scan", lambda: {})
+    monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": str(tmp_path)})
+    return logdir
+
+
+def test_follow_prints_record_written_during_history_load_once(
+    tmp_path, monkeypatch, capsys
+):
+    from helao.helpers import log_jsonl
+
+    logdir = _tty_setup(tmp_path, monkeypatch)
+    real = log_jsonl.read_logs
+
+    def spy(d, *a, **k):  # a record lands after the offset snapshot, before the read
+        with open(logdir / "helao_sim.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(_ONE % (2, "during-load"))
+        return real(d, *a, **k)
+
+    def stop(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(log_jsonl, "read_logs", spy)
+    monkeypatch.setattr(group_ops.time, "sleep", stop)
+    assert group_ops.logs(_ns(follow=True)) == 0
+    out = capsys.readouterr().out
+    assert out.count("during-load") == 1 and out.count("first") == 1
+
+
+def test_logs_pager_pipe_oserror_is_a_clean_quit(tmp_path, monkeypatch):
+    _tty_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(group_ops.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(group_ops, "find_pager", lambda: ["fakepager"])
+
+    class Pipe:
+        def write(self, text):
+            raise OSError(22, "EINVAL")
+
+        def flush(self):
+            pass
+
+        def close(self):
+            raise OSError(22, "EINVAL")
+
+    class Proc:
+        stdin = Pipe()
+
+        def poll(self):
+            return None
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(group_ops.subprocess, "Popen", lambda *a, **k: Proc())
+    assert group_ops.logs(_ns(no_pager=False)) == 0
+
+
+def test_find_pager_strips_windows_quotes(monkeypatch):
+    monkeypatch.setenv("PAGER", '"C:\\Program Files\\less.exe" -S')
+    monkeypatch.setattr(group_ops.os, "name", "nt")
+    assert group_ops.find_pager() == ["C:\\Program Files\\less.exe", "-S"]
+
+
+def test_tail_new_falls_back_to_path_when_inode_is_zero(tmp_path, monkeypatch):
+    f = tmp_path / "helao_sim.jsonl"
+    f.write_text(_jl(0), encoding="utf-8")
+    real = Path.stat
+
+    def zero_ino(self, *a, **k):
+        st = real(self, *a, **k)
+        return os.stat_result(
+            (
+                st.st_mode,
+                0,
+                st.st_dev,
+                st.st_nlink,
+                st.st_uid,
+                st.st_gid,
+                st.st_size,
+                int(st.st_atime),
+                int(st.st_mtime),
+                int(st.st_ctime),
+            )
+        )
+
+    monkeypatch.setattr(Path, "stat", zero_ino)
+    offsets = {}
+    group_ops.tail_new(tmp_path, offsets, start_at_end=True)
+    assert list(offsets) == [f]
+    with open(f, "a", encoding="utf-8") as fh:
+        fh.write(_jl(1))
+    assert [r["msg"] for r in group_ops.tail_new(tmp_path, offsets)] == ["m1"]
