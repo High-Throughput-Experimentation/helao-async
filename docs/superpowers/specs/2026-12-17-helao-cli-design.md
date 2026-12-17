@@ -333,7 +333,7 @@ Where an earlier section of this document says otherwise, this section wins.
 9. `stop` goes through the launcher (the monitor) first on Linux. On Windows it
    runs the pid-file shutdown sweep (`launch.shutdown_live_members`, unchanged
    for each `pids_<prefix>_*.pck`) first, then signals by PID whatever the scan
-   still finds. It waits up to 180 s. `shutdown_live_members` is not
+   still finds. On Linux it waits on the launcher for up to `STOP_WAIT_SECONDS` = 180 s; on Windows the wait is `shutdown_live_members`' own timeouts. `shutdown_live_members` is not
    refactored.
 10. `logs -f` keys its read offsets by file identity, not by path, so it follows
     a file across rotation.

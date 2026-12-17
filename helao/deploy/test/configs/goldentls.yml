@@ -8,7 +8,7 @@
 #   python -m helao.helpers.helao_ca init /tmp/helao-goldentls/pki
 #   python -m helao.helpers.helao_ca server /tmp/helao-goldentls/pki station --san "$(hostname)"
 #   python -m helao.helpers.helao_ca client /tmp/helao-goldentls/pki operator
-#   bash ./helao.sh goldentls
+#   bash ./helao.sh launch goldentls
 #
 # test_goldentls_e2e.py and tls_latency_gate.py launch a copy written to a
 # temp dir (absolute tls: paths, their own host and root). A config outside

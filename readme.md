@@ -101,7 +101,7 @@ See the launch section of [CLAUDE.md](CLAUDE.md) for the flags, and for what hap
 
 Rollback: move the `hte` clone aside first (for example to `STATES/`), then pull the revert: the revert re-tracks `hte` and overwrites the clone. Rolling forward again empties the clone; `helao env update` restores it.
 
-Switching branches or commits: `helao switch` passes through `main`, which still tracks `hte` until the next release. Checking out a commit that tracks `hte` empties the `hte` clone (its tracked files are deleted). Run `helao env update` afterwards: it restores the deleted tracked files and leaves modified and untracked files alone.
+Switching to a commit that still tracks `hte` (for example an old `main`) empties the `hte` clone (its tracked files are deleted). Run `helao env update` afterwards: it restores the deleted tracked files and leaves modified and untracked files alone.
 
 ## Development notes
 

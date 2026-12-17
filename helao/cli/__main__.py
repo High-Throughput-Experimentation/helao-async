@@ -34,7 +34,7 @@ COMMANDS = [
     (
         "update",
         "update [--force]",
-        "reset and pull the parent and nested deploy repos",
+        "fetch and fast-forward the parent and nested deploy repos; --force resets to origin",
         "update.sh, update.bat",
         "helao.cli.git_ops:update",
     ),

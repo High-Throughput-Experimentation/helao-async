@@ -463,7 +463,7 @@ host = socket.gethostname()
 pki = g.make_station_pki(tmp / "pki", [host])
 print(g.write_config(tmp, root=tmp, host=host, pki=pki))
 EOF
-bash ./helao.sh <printed path, .../goldentls.yml>   # another terminal; CTRL-x stops it
+bash ./helao.sh launch <printed path, .../goldentls.yml>   # another terminal; CTRL-x stops it
 
 python3 -m venv /tmp/pw-venv && /tmp/pw-venv/bin/pip install playwright==1.62.0
 /tmp/pw-venv/bin/python -m playwright install chromium

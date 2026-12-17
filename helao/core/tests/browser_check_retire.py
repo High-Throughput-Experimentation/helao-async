@@ -15,7 +15,7 @@ before Retire. Of the progress bar only "reaches 100" is enforced.
 Steps (from the repo root, in the ``helao`` env)::
 
     python helao/core/tests/browser_check_retire.py prepare <workdir>
-    bash ./helao.sh <workdir>/retirecheck.yml   # noexec mount: via bash
+    bash ./helao.sh launch <workdir>/retirecheck.yml   # noexec mount: via bash
     python helao/core/tests/browser_check_retire.py check \\
         http://127.0.0.1:5010 <uuid> <label>
     # then CTRL-x in the launcher
@@ -71,7 +71,7 @@ def prepare(workdir: str) -> int:
         yaml.safe_dump(cfg, f, sort_keys=False)
     print(f"uuid:  {seq_uuid}")
     print(f"label: {label}")
-    print(f"launch: bash ./helao.sh {cfg_path}")
+    print(f"launch: bash ./helao.sh launch {cfg_path}")
     print(
         f"check:  python helao/core/tests/browser_check_retire.py check "
         f"http://127.0.0.1:5010 {seq_uuid} {label}"

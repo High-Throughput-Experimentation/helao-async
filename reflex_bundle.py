@@ -948,7 +948,7 @@ def build_bundle(
     if not (shutil.which("bun") or shutil.which("node")):
         raise SystemExit(
             "no JavaScript runtime on PATH. The frontend build needs `bun` or "
-            "`node`; the base env pins nodejs, so run update_env (or put bun or "
+            "`node`; the base env pins nodejs, so run helao env update (or put bun or "
             "node on PATH) and try again."
         )
     config_prefix = config_prefix or os.path.splitext(os.path.basename(config_arg))[0]
@@ -1016,9 +1016,7 @@ def build_bundle(
             archive.extractall(staged)
         if variant == "hub":
             # The export nests everything under the frontend path.
-            staged = os.path.join(
-                staged, env["HELAO_REFLEX_FRONTEND_PATH"].strip("/")
-            )
+            staged = os.path.join(staged, env["HELAO_REFLEX_FRONTEND_PATH"].strip("/"))
         if not os.path.isfile(os.path.join(staged, INDEX_NAME)):
             raise SystemExit(
                 f"the export contains no {INDEX_NAME}; the previous bundle has "

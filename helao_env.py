@@ -3,7 +3,7 @@
     python helao_env.py setup  --backend {conda,pixi} <prefix|deployment/prefix|path> ...
     python helao_env.py update --backend {conda,pixi} [<prefix> ...]
 
-Called by setup_env/update_env inside the base env, which names the backend.
+Called by setup_env (also run by `helao env update`) inside the base env, which names the backend.
 conda (the default env `helao`): one merged `conda env update` from the
 server folders' environment*.yml, then `uv pip install` per folder
 requirements.txt. pixi (opt-in, `setup_env --pixi`): the host workspace
