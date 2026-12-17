@@ -27,7 +27,7 @@ runner from the `/runners` page or the command line:
 ./helao.sh demo0
 python -m helao.core.runners.launch demo0 helao.deploy.test.runners.oersim_runner
 
-./helao.sh test
+helao launch sim
 python -m helao.core.runners.launch test helao.deploy.test.runners.simulatews_runner
 python -m helao.core.runners.launch test helao.deploy.test.runners.test_runner
 ```

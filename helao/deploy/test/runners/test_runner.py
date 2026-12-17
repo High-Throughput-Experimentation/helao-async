@@ -38,7 +38,7 @@ Prerequisites
 - ``ORCH`` must be running and share the launcher config's ``root``. Launch the
   ``test`` group (SIM/visualizers are unused here)::
 
-      ./helao.sh test           # ORCH:8001
+      helao launch sim           # ORCH:8001
 
 Scenarios (``scenario`` parameter): ``noblocking``, ``conditional`` or ``both``.
 

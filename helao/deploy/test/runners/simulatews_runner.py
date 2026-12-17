@@ -15,7 +15,7 @@ Prerequisites
 - ``ORCH`` and ``SIM`` must be running and share the launcher config's ``root``.
   Launch the ``test`` group (its Bokeh/operator pages are unused)::
 
-      ./helao.sh test           # ORCH:8001 + SIM:8002 + LIVE vis
+      helao launch sim           # ORCH:8001 + SIM:8002 + LIVE vis
 
 Run::
 

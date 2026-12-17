@@ -47,7 +47,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent
 
 #: Test roots owned by this repo. Deployment roots are discovered, not listed.
-CORE_TEST_DIRS = ("helao/hexagon/tests", "harness/tests", "helao/core/tests")
+CORE_TEST_DIRS = (
+    "helao/hexagon/tests",
+    "harness/tests",
+    "helao/core/tests",
+    "helao/cli/tests",
+)
 
 #: Never traverse these, wherever they appear.
 SKIP_PARTS = {"notes", "__pycache__", ".git", ".claude", "node_modules"}
