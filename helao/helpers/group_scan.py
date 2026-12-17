@@ -25,6 +25,8 @@ def config_prefix(token):
 
 
 def parse_server_cmdline(cmdline):
+    if not cmdline or not _PYTHON.fullmatch(_name(cmdline[0])):
+        return None  # an editor or pager with a launcher script as an argument
     for i, arg in enumerate(cmdline):
         if _name(arg) in LAUNCHER_SCRIPTS and len(cmdline) > i + 2:
             return config_prefix(cmdline[i + 1]), cmdline[i + 2], cmdline[i + 1]

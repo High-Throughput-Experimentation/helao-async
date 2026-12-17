@@ -6,4 +6,4 @@ if [ "$1" = --repo ]; then
     [ -n "$2" ] || { echo "helao: --repo needs a path" >&2; exit 2; }
     repo=$2; shift 2
 fi
-exec "$repo/helao.sh" "$@"
+exec bash "$repo/helao.sh" "$@"

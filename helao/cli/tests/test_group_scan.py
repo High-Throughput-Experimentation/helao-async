@@ -70,3 +70,29 @@ def test_parse_monitor_cmdline_needs_python_argv0():
     assert gs.parse_monitor_cmdline(["less", "-m", "helao.cli", "sim"]) is None
     for exe in ("python3.14", r"C:\envs\helao\pythonw.exe", "/usr/bin/python3"):
         assert gs.parse_monitor_cmdline([exe, "launch.py", "sim"]) == "sim"
+
+
+def test_parse_server_cmdline_needs_python_argv0():
+    assert (
+        gs.parse_server_cmdline(["vim", "fast_launcher.py", "sim", "launch.py"]) is None
+    )
+    for exe in ("python3.14", r"C:\envs\helao\python.exe", "/usr/bin/python3"):
+        assert gs.parse_server_cmdline([exe, "-u", "fast_launcher.py", "sim", "K"])[
+            :2
+        ] == (
+            "sim",
+            "K",
+        )
+
+
+def test_parse_monitor_cmdline_python_dash_p_and_windows_exe():
+    assert (
+        gs.parse_monitor_cmdline(["python", "-P", "-m", "helao.cli", "launch", "sim"])
+        == "sim"
+    )
+    assert (
+        gs.parse_monitor_cmdline(
+            [r"C:\envs\helao\python.exe", "-P", "-m", "helao.cli", "launch", "sim"]
+        )
+        == "sim"
+    )

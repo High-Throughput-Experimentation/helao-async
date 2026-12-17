@@ -21,9 +21,10 @@ ENV_FILE_PATTERNS = (
 )
 
 
-def git(repo, *args):
+def git(repo, *args, input=None):
     return subprocess.run(
         ["git", "-C", str(repo), *args],
+        input=input,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -172,7 +173,15 @@ def switch_repo(repo, branch, force, fallback, root):
     if has_ref(repo, remote):
         if has_ref(repo, local):
             pushed = list(dict.fromkeys(seen + origin_hashes()))
-            r = git(repo, "rev-list", local, "--not", *pushed)
+            # hashes go on stdin (^-negated): many reflog entries overflow the
+            # 32k Windows command line
+            r = git(
+                repo,
+                "rev-list",
+                local,
+                "--stdin",
+                input="".join(f"^{h}\n" for h in pushed),
+            )
             if r.returncode:
                 print(
                     f"{name}: cannot tell which commits are unpushed:\n"

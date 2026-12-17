@@ -725,3 +725,44 @@ def test_setup_env_bat_path_script_is_guarded_and_warnings_quoted():
     assert '-c "try { $b = $env:LBIN;' in t and '} catch { exit 1 }"' in t
     assert 'echo WARNING: could not add "%LBIN%" to the user PATH' in t
     assert 'echo WARNING: could not write "%LBIN%\\helao.cmd"' in t
+
+
+def test_path_launcher_runs_helao_sh_through_bash(tmp_path):
+    # a checkout on a noexec mount cannot exec helao.sh directly (exit 126)
+    assert 'exec bash "$repo/helao.sh"' in (
+        REPO / "helao/cli/launchers/helao.in"
+    ).read_text(encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "helao.sh").write_text(  # no exec bit
+        f'echo "$@" > "{tmp_path}/other.txt"\n', encoding="utf-8"
+    )
+    launcher = tmp_path / "helao"
+    launcher.write_text(
+        (REPO / "helao/cli/launchers/helao.in")
+        .read_text(encoding="utf-8")
+        .replace("@HELAO_REPO@", str(other)),
+        encoding="utf-8",
+    )
+    r = _run([str(launcher), "status", "x"], _env(tmp_path, []), tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "other.txt").read_text().strip() == "status x"
+
+
+def test_helao_sh_leaves_no_trailing_colon_when_pythonpath_unset(repo, tmp_path):
+    _workspace(repo)
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, tmp_path / "pixi.log")
+    (repo / "helao/cli/__main__.py").write_text(
+        "import os\nopen(os.environ['OUT'], 'w').write(os.environ['PYTHONPATH'])\n",
+        encoding="utf-8",
+    )
+    r = _run([str(repo / "helao.sh"), "x"], _env(tmp_path, [bindir]), repo)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "out.txt").read_text() == str(repo)
+
+
+def test_helao_bat_appends_pythonpath_only_when_defined():
+    t = (REPO / "helao.bat").read_bytes().decode()
+    assert 'set "PYTHONPATH=%HA_DIR%;%PYTHONPATH%"' not in t
+    assert 'if defined HA_PP set "PYTHONPATH=%HA_DIR%;%HA_PP%"' in t

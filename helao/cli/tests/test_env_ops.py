@@ -25,3 +25,13 @@ def test_live_group_refuses_unless_force(monkeypatch, capsys):
 
 def test_pixi_flag_is_refused():
     assert env_ops.update(ns(pixi=True)) == 1
+
+
+def test_missing_psutil_refuses_without_traceback(monkeypatch, capsys):
+    def boom():
+        raise ImportError("psutil")
+
+    monkeypatch.setattr(group_scan, "scan", boom)
+    assert env_ops.update(ns()) == 1
+    assert "psutil unavailable" in capsys.readouterr().err
+    assert env_ops.update(ns(force=True)) == 100

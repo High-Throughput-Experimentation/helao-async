@@ -48,6 +48,7 @@ def test_every_argparse_command_has_a_parser():
 def test_unknown_first_word_is_a_deprecated_launch(monkeypatch, capsys):
     seen = []
     monkeypatch.setattr(cli, "_call", lambda target, *a: seen.append((target, a)) or 0)
+    monkeypatch.setattr(cli, "_is_config", lambda token: token == "demo1")
     assert cli.main(["demo1", "--restore"]) == 0
     assert seen == [("helao.cli.run_ops:launch", (["demo1", "--restore"],))]
     assert "deprecated" in capsys.readouterr().err
@@ -113,3 +114,34 @@ def test_env_update_rejects_abbreviated_flags():
     with pytest.raises(SystemExit) as e:
         cli.main(["env", "update", "--for"])
     assert e.value.code == 2
+
+
+def test_unknown_word_is_not_launched(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(cli, "_call", lambda target, *a: seen.append(target) or 0)
+    assert cli.main(["stauts"]) == 2
+    err = capsys.readouterr().err
+    assert "unknown command 'stauts'" in err and "usage: helao" in err
+    assert seen == []
+
+
+def test_is_config_accepts_stems_and_existing_files(monkeypatch, tmp_path):
+    from helao.cli import group_ops
+
+    monkeypatch.setattr(
+        group_ops, "all_configs", lambda: [tmp_path / "x" / "configs" / "sim.yml"]
+    )
+    assert cli._is_config("sim") and cli._is_config("a/b/sim.yml")
+    assert not cli._is_config("stauts")
+    f = tmp_path / "mine.yml"
+    f.write_text("", encoding="utf-8")
+    assert cli._is_config(str(f))
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_launch_help_prints_usage_without_running_launch(monkeypatch, capsys, flag):
+    seen = []
+    monkeypatch.setattr(cli, "_call", lambda target, *a: seen.append(target) or 0)
+    assert cli.main(["launch", flag]) == 0
+    assert capsys.readouterr().out.startswith("usage: helao launch")
+    assert seen == []

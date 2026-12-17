@@ -37,17 +37,20 @@ def launch(args, root=REPO_ROOT):
         recorded_prefixes = None
     if recorded_prefixes is not None:
         prefix = Path(positional[0].replace("\\", "/")).stem
-        if prefix not in recorded_prefixes():
-            print(
-                f"helao: {prefix} is not among this env's station configs "
-                "(helao list); launching anyway",
-                file=sys.stderr,
-            )
+        try:
+            if prefix not in recorded_prefixes():
+                print(
+                    f"helao: {prefix} is not among this env's station configs "
+                    "(helao list); launching anyway",
+                    file=sys.stderr,
+                )
+        except Exception as exc:
+            print(f"helao: could not read recorded prefixes: {exc}", file=sys.stderr)
     leftover = (
         root / "helao" / "core" / "servers"
     )  # deleted from git; drop the untracked copy
     if leftover.is_dir():
-        shutil.rmtree(leftover)
+        shutil.rmtree(leftover, ignore_errors=True)
     return run_script(root / "launch.py", args)
 
 

@@ -112,6 +112,21 @@ def help_text(command=None):
     return "\n".join(lines) + "\n"
 
 
+def _is_config(token):
+    """Whether a bare first word names a config (the deprecated `helao <prefix>`)."""
+    from pathlib import Path
+
+    if Path(token).is_file():
+        return True
+    stem = Path(token.replace("\\", "/")).stem
+    try:
+        from helao.cli.group_ops import all_configs
+
+        return stem in {p.stem for p in all_configs()}
+    except Exception:
+        return False
+
+
 def _call(target, *args):
     module, func = target.split(":")
     return int(getattr(importlib.import_module(module), func)(*args) or 0)
@@ -162,10 +177,16 @@ def main(argv=None):
         if argv[0].startswith("-"):
             sys.stderr.write(help_text())
             return 2
+        if not _is_config(argv[0]):
+            sys.stderr.write(f"helao: unknown command {argv[0]!r}\n\n" + help_text())
+            return 2
         sys.stderr.write(
             f"helao: 'helao {argv[0]}' is deprecated; use 'helao launch {argv[0]}'\n"
         )
         argv = ["launch", *argv]
+    if argv[0] == "launch" and {"-h", "--help"} & set(argv[1:]):
+        sys.stdout.write(help_text("launch"))
+        return 0
     if argv[0] in PASSTHROUGH:
         return _call(_BY_NAME[argv[0]][4], argv[1:])
     if argv[:2] == ["env", "repin"]:

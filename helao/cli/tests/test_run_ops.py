@@ -66,3 +66,38 @@ def test_repin_passes_args(tmp_path):
         tmp_path / "repin_envs.py", "import sys\nraise SystemExit(len(sys.argv) - 1)\n"
     )
     assert env_ops.repin(["--a", "--b"], root=tmp_path) == 2
+
+
+def test_launch_survives_unreadable_recorded_prefixes(tmp_path, monkeypatch, capsys):
+    from helao.cli import group_ops
+
+    def boom():
+        raise RuntimeError("bad states file")
+
+    monkeypatch.setattr(group_ops, "recorded_prefixes", boom)
+    script(tmp_path / "launch.py", "pass\n")
+    assert run_ops.launch(["sim"], root=tmp_path) == 0
+    assert (
+        "could not read recorded prefixes: bad states file" in capsys.readouterr().err
+    )
+
+
+def test_list_and_logs_report_unreadable_recorded_prefixes(monkeypatch, capsys):
+    import argparse
+
+    from helao.cli import group_ops
+
+    def boom(*a):
+        raise RuntimeError("bad states file")
+
+    monkeypatch.setattr(group_ops, "recorded_configs", boom)
+    monkeypatch.setattr(group_ops, "recorded_prefixes", boom)
+    assert group_ops.list_configs(argparse.Namespace(all=False)) == 1
+    from helao.helpers import group_scan
+
+    monkeypatch.setattr(group_scan, "scan", lambda: {})
+    ns = argparse.Namespace(
+        prefix=None, server=None, level=None, since=None, grep=None, follow=False
+    )
+    assert group_ops.logs(ns) == 1
+    assert "bad states file" in capsys.readouterr().err

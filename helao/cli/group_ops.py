@@ -68,7 +68,11 @@ def config_dir(conf, name, root=REPO_ROOT):
 
 
 def list_configs(ns, root=REPO_ROOT):
-    recorded = recorded_configs()
+    try:
+        recorded = recorded_configs()
+    except Exception as exc:
+        print(f"helao list: cannot read recorded prefixes: {exc}", file=sys.stderr)
+        return 1
     configs = all_configs(root) if ns.all else list(recorded)
     if not configs:
         print(
@@ -429,7 +433,11 @@ def logs(ns):
     if not parsed:
         return 2
     keep, since = parsed
-    prefix = _pick_prefix(ns.prefix)
+    try:
+        prefix = _pick_prefix(ns.prefix)
+    except Exception as exc:
+        print(f"helao logs: cannot read recorded prefixes: {exc}", file=sys.stderr)
+        return 1
     if not prefix:
         return 2
     g = group_scan.scan().get(prefix)

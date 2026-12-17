@@ -6,7 +6,9 @@ setlocal
 set "HA_DIR=%~dp0"
 if "%HA_DIR:~-1%"=="\" set "HA_DIR=%HA_DIR:~0,-1%"
 call "%HA_DIR%\activate_helao.bat" || exit /b 1
-set "PYTHONPATH=%HA_DIR%;%PYTHONPATH%"
+set "HA_PP=%PYTHONPATH%"
+set "PYTHONPATH=%HA_DIR%"
+if defined HA_PP set "PYTHONPATH=%HA_DIR%;%HA_PP%"
 set "HELAO_ENVUPD="
 set "HELAO_FWD="
 if /i not "%~1"=="env" goto :run

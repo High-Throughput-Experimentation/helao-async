@@ -26,7 +26,15 @@ def update(ns):
     if not ns.force:
         from helao.helpers import group_scan
 
-        live = sorted(group_scan.scan())
+        try:
+            live = sorted(group_scan.scan())
+        except ImportError:
+            print(
+                "cannot check for running groups (psutil unavailable); "
+                "rerun with --force if none are running",
+                file=sys.stderr,
+            )
+            return 1
         if live:
             print(
                 f"live group(s): {', '.join(live)}; stop them (helao stop <prefix>) "
