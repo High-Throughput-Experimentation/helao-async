@@ -2,24 +2,61 @@
 
 FastAPI servers answer POST /versions; Bokeh and Reflex servers left a
 STATES/versions_<key>.json at startup. Spec:
-docs/superpowers/specs/2026-12-17-versions-page-design.md.
+docs/superpowers/specs/2026-12-17-versions-page-design.md and
+docs/superpowers/specs/2026-12-17-repo-origin-check-design.md.
 """
 
 import asyncio
 import json
 import os
+import socket
+import time
 from datetime import datetime
 from typing import Optional
 
 import psutil
 
 from helao.core.error import ErrorCodes
-from helao.helpers.version_info import launch_record_path, versions_snapshot_path
+from helao.helpers.version_info import (
+    launch_record_path,
+    upstream_states,
+    upstream_text,
+    upstream_warn,
+    versions_snapshot_path,
+)
 
 CODE_KEYS = ("fast", "bokeh", "reflex")
 GROUP_ORDER = ("orchestrator", "action", "visualizer", "operator")
 PID_TOLERANCE_S = 2.0
 ASK_TIMEOUT_S = 15.0  # connect=5 s only; the read wait is unbounded
+DEFAULT_FETCH_MINUTES = 10.0
+STALE_FACTOR = 3  # "as of" warns past 3 missed fetch intervals
+
+
+def fetch_minutes(world_cfg: dict) -> float:
+    raw = (world_cfg.get("version_check") or {}).get(
+        "fetch_minutes", DEFAULT_FETCH_MINUTES
+    )
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_FETCH_MINUTES
+
+
+def is_local_host(host: str) -> bool:
+    # ponytail: name/address match, no DNS; a host alias only DNS knows reads
+    # as remote. Add a resolver if a config ever names one.
+    h = (host or "").strip().lower()
+    me = socket.gethostname().lower()
+    if h in {"", "localhost", "127.0.0.1", "::1", "0.0.0.0", me}:
+        return True
+    if h.split(".")[0] == me.split(".")[0]:
+        return True
+    try:
+        addrs = {a.address.lower() for n in psutil.net_if_addrs().values() for a in n}
+    except Exception:
+        return False
+    return h in addrs
 
 
 def config_prefix(world_cfg: dict) -> str:
@@ -72,7 +109,7 @@ async def _ask(dispatch, key: str, cfg: dict) -> tuple[str, dict]:
     return "unreachable", {}
 
 
-async def collect(world_cfg: dict, dispatch=None) -> dict:
+async def collect(world_cfg: dict, dispatch=None, upstream=None) -> dict:
     """Gather the launch record and one entry per configured server."""
     if dispatch is None:
         from helao.helpers.dispatcher import async_private_dispatcher as dispatch
@@ -115,7 +152,16 @@ async def collect(world_cfg: dict, dispatch=None) -> dict:
                 "payload": payload or {},
             }
         )
-    return {"launch": launch, "servers": out}
+    try:
+        local = await asyncio.to_thread(upstream or upstream_states)
+    except Exception:
+        local = {}
+    return {
+        "launch": launch,
+        "servers": out,
+        "local_repos": local,
+        "fetch_minutes": fetch_minutes(world_cfg),
+    }
 
 
 def _order(s: dict) -> tuple:
@@ -184,9 +230,61 @@ def code_rows(view: dict) -> list[list[str]]:
     return rows
 
 
-def repo_rows(view: dict) -> list[list[str]]:
-    repos = (view["launch"] or {}).get("repos") or {}
+def _stale(fetched_at, minutes: float) -> bool:
+    if not fetched_at or minutes <= 0:
+        return False
+    try:
+        t = datetime.fromisoformat(fetched_at).timestamp()
+    except ValueError:
+        return False
+    return time.time() - t > STALE_FACTOR * minutes * 60
+
+
+def _upstream_cells(u, minutes: float) -> list[str]:
+    """branch, upstream, status, as of, warn flag, stale flag."""
+    if not u or "fetched_at" not in u:  # older server: no upstream fields
+        return ["n/a", "n/a", "n/a", "", "", ""]
     return [
-        [name, _na(r.get("head")), _s(r.get("date")), "dirty" if r.get("dirty") else ""]
-        for name, r in repos.items()
+        _na(u.get("branch")),
+        _na(u.get("upstream")),
+        upstream_text(u),
+        _s(u.get("fetched_at")),
+        "warn" if upstream_warn(u) else "",
+        "stale" if _stale(u.get("fetched_at"), minutes) else "",
     ]
+
+
+def repo_rows(view: dict) -> list[list[str]]:
+    """Launch-host repos: launched HEAD from the record, upstream state live."""
+    launched = (view["launch"] or {}).get("repos") or {}
+    local = view.get("local_repos") or {}
+    minutes = view.get("fetch_minutes", DEFAULT_FETCH_MINUTES)
+    rows = []
+    for name in [*launched, *(n for n in local if n not in launched)]:
+        r = launched.get(name) or {}
+        rows.append(
+            [
+                name,
+                _na(r.get("head")),
+                _s(r.get("date")),
+                "dirty" if r.get("dirty") else "",
+                *_upstream_cells(local.get(name), minutes),
+            ]
+        )
+    return rows
+
+
+def remote_rows(view: dict) -> list[list[str]]:
+    """Repos of hosts other than this one, from the first online server on each."""
+    minutes = view.get("fetch_minutes", DEFAULT_FETCH_MINUTES)
+    rows, seen = [], set()
+    for s in view["servers"]:
+        host = s["host"]
+        if s["status"] != "online" or s["external"] or host in seen:
+            continue
+        repos = s["payload"].get("repos") or {}
+        if not repos or is_local_host(host):
+            continue
+        seen.add(host)
+        rows += [[host, n, *_upstream_cells(u, minutes)] for n, u in repos.items()]
+    return rows

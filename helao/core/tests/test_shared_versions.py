@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from datetime import datetime, timedelta
 
 import psutil
 import pytest
@@ -94,7 +95,9 @@ def _live_snapshot(tmp_path, key="VIS"):
 
 
 def _run(world, answers):
-    return asyncio.run(V.collect(world, dispatch=_fake_dispatch(answers)))
+    return asyncio.run(
+        V.collect(world, dispatch=_fake_dispatch(answers), upstream=lambda: {})
+    )
 
 
 def _by_key(view):
@@ -254,7 +257,9 @@ def test_rows(tmp_path):
         "2026-10-01T00:00:00+00:00",
         "",
     ] in code
-    assert V.repo_rows(view) == [["helao-async", "abc1234", "d", ""]]
+    assert V.repo_rows(view) == [
+        ["helao-async", "abc1234", "d", "", "n/a", "n/a", "n/a", "", "", ""]
+    ]
     assert all(isinstance(c, str) for r in srows + code for c in r)
 
 
@@ -273,7 +278,9 @@ def test_hung_server_unreachable(tmp_path, monkeypatch):
         return answers[server_key]
 
     async def go():
-        return await asyncio.wait_for(V.collect(w, dispatch=dispatch), 10)
+        return await asyncio.wait_for(
+            V.collect(w, dispatch=dispatch, upstream=lambda: {}), 10
+        )
 
     s = _by_key(asyncio.run(go()))
     assert s["ORCH"]["status"] == "unreachable"
@@ -286,7 +293,7 @@ def test_raising_dispatch_unreachable(tmp_path):
     async def dispatch(*a, **kw):
         raise RuntimeError("boom")
 
-    s = _by_key(asyncio.run(V.collect(w, dispatch=dispatch)))
+    s = _by_key(asyncio.run(V.collect(w, dispatch=dispatch, upstream=lambda: {})))
     assert s["ORCH"]["status"] == "unreachable"
 
 
@@ -323,4 +330,107 @@ def test_rows_na_and_older_code():
     assert srows["OLD"][4] == "n/a" and srows["OLD"][6] == ""
     code = V.code_rows(view)
     assert code == [["NEW", "server", "n/a", "n/a", "n/a", "", ""]]
-    assert V.repo_rows(view) == [["r", "n/a", "", ""]]
+    assert V.repo_rows(view) == [["r", "n/a", "", "", "n/a", "n/a", "n/a", "", "", ""]]
+
+
+def _ups(**kw):
+    base = {
+        "branch": "main",
+        "upstream": "origin/main",
+        "ahead": 0,
+        "behind": 0,
+        "rewritten": 0,
+        "fetched_at": datetime.now().astimezone().isoformat(),
+        "error": None,
+    }
+    return {**base, **kw}
+
+
+def test_collect_attaches_local_upstream(tmp_path):
+    w = {**_world(tmp_path), "version_check": {"fetch_minutes": 5}}
+    view = asyncio.run(
+        V.collect(w, dispatch=_fake_dispatch({}), upstream=lambda: {"x": _ups()})
+    )
+    assert view["local_repos"]["x"]["branch"] == "main"
+    assert view["fetch_minutes"] == 5.0
+
+
+def test_collect_survives_upstream_failure(tmp_path):
+    def boom():
+        raise RuntimeError("x")
+
+    view = asyncio.run(
+        V.collect(_world(tmp_path), dispatch=_fake_dispatch({}), upstream=boom)
+    )
+    assert view["local_repos"] == {}
+
+
+def test_repo_rows_merge_local_upstream():
+    old = (datetime.now().astimezone() - timedelta(hours=1)).isoformat()
+    view = {
+        "launch": {"repos": {"a": {"head": "h1", "date": "d", "dirty": True}}},
+        "servers": [],
+        "local_repos": {"a": _ups(behind=2), "b": _ups(ahead=1, fetched_at=old)},
+        "fetch_minutes": 10.0,
+    }
+    rows = V.repo_rows(view)
+    assert rows[0][:8] == [
+        "a",
+        "h1",
+        "d",
+        "dirty",
+        "main",
+        "origin/main",
+        "2 behind",
+        view["local_repos"]["a"]["fetched_at"],
+    ]
+    assert rows[0][8:] == ["warn", ""]
+    assert rows[1][0:2] == ["b", "n/a"] and rows[1][6] == "1 ahead"
+    assert rows[1][8:] == ["", "stale"]
+    view["fetch_minutes"] = 0.0
+    assert V.repo_rows(view)[1][9] == ""
+
+
+def _srv(key, host, status="online", payload=None, external=False):
+    return {
+        "key": key,
+        "host": host,
+        "port": 1,
+        "group": "action",
+        "status": status,
+        "external": external,
+        "drift": False,
+        "payload": payload or {},
+    }
+
+
+def test_remote_rows():
+    repos = {"helao-async": _ups(behind=1)}
+    view = {
+        "launch": None,
+        "servers": [
+            _srv("L", "localhost", payload={"repos": repos}),
+            _srv("R1", "192.0.2.10", payload={"repos": repos}),
+            _srv("R2", "192.0.2.10", payload={"repos": repos}),
+            _srv(
+                "OLD", "192.0.2.11", payload={"repos": {"helao-async": {"head": "x"}}}
+            ),
+            _srv("OFF", "192.0.2.12", status="offline"),
+        ],
+        "fetch_minutes": 10.0,
+    }
+    rows = V.remote_rows(view)
+    assert [r[:2] for r in rows] == [
+        ["192.0.2.10", "helao-async"],
+        ["192.0.2.11", "helao-async"],
+    ]
+    assert rows[0][4] == "1 behind" and rows[0][6] == "warn"
+    assert rows[1][2:] == ["n/a", "n/a", "n/a", "", "", ""]
+
+
+def test_is_local_host():
+    import socket
+
+    for h in ("localhost", "127.0.0.1", "::1", socket.gethostname()):
+        assert V.is_local_host(h)
+    assert not V.is_local_host("192.0.2.55")
