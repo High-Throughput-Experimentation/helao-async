@@ -19,7 +19,11 @@ from urllib.parse import unquote, urlsplit
 import tornado
 from tornado import httputil, queues, routing, web, websocket
 from tornado.httpclient import HTTPRequest
-from tornado.simple_httpclient import HTTPStreamClosedError, SimpleAsyncHTTPClient, _HTTPConnection
+from tornado.simple_httpclient import (
+    HTTPStreamClosedError,
+    SimpleAsyncHTTPClient,
+    _HTTPConnection,
+)
 
 from helao.hub.registry import load_registry
 
@@ -31,7 +35,10 @@ _HOP = {
 }  # fmt: skip
 # upstream response headers that must not reach the browser on the hub origin
 _DROP_RESP = {"set-cookie", "service-worker-allowed", "clear-site-data"}
-_SET_RESP = {"content-security-policy", "x-content-type-options"}  # replaced on non-UI routes
+_SET_RESP = {
+    "content-security-policy",
+    "x-content-type-options",
+}  # replaced on orch and bokeh routes
 # shortcut: one-week cap stands in for "no timeout" (tornado treats None as its 20 s default).
 _NO_TIMEOUT = 7 * 24 * 3600
 
@@ -48,8 +55,15 @@ def split_route(path: str) -> tuple[str, str, str]:
     return dep, server, rest
 
 
-def forward_headers(headers: dict, *, ui: bool, origin: str) -> dict:
-    """Drop every cookie, credentials, hop-by-hop and spoofable headers; on UI routes add the proxy marker and Origin."""
+def forward_headers(headers: dict, *, kind: str, origin: str) -> dict:
+    """Drop every cookie, credentials, hop-by-hop and spoofable headers.
+
+    ``ui`` and ``bokeh`` routes get ``Origin`` rewritten to the station (both check
+    their websocket Origin against their own host:port); ``ui`` adds the proxy marker
+    that selects the prefixed Reflex bundle; ``bokeh`` asks for an uncompressed body,
+    because its HTML pages are rewritten.
+    """
+    own_origin = kind in ("ui", "bokeh")
     out = {}
     for k, v in headers.items():
         low = k.lower()
@@ -58,17 +72,23 @@ def forward_headers(headers: dict, *, ui: bool, origin: str) -> dict:
             # cookie: HubOAuth's session cookie embeds the user's hub token; helao uses no cookies
             or low in ("cookie", "authorization", "host", "x-helao-proxy")
             or low.startswith("sec-websocket-")
-            or (ui and low == "origin")
+            or (own_origin and low == "origin")
+            or (kind == "bokeh" and low == "accept-encoding")
         ):
             continue
         out[k] = v
-    if ui:
+    if kind == "ui":
         out["X-Helao-Proxy"] = "1"
+    if own_origin:
         out["Origin"] = origin
+    if kind == "bokeh":
+        out["Accept-Encoding"] = "identity"
     return out
 
 
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+_UUID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I
+)
 
 
 def strip_token(query: str, keep_uuid: bool = False) -> str:
@@ -138,7 +158,9 @@ class _Conn(_HTTPConnection):
         holder = getattr(request, "conn_holder", None)
         if holder is not None:
             holder["conn"] = self
-        self._dead = bool(holder and holder.get("closed"))  # client left while we were queued
+        self._dead = bool(
+            holder and holder.get("closed")
+        )  # client left while we were queued
         super().__init__(client, request, *args)
         if self._dead:
             # deferred: a synchronous abort frees the slot and starts the next queued request,
@@ -166,7 +188,9 @@ def _station_client(clients, target, max_clients):
     """One client per (host, port): a hung station cannot starve the others.
     force_instance: AsyncHTTPClient would otherwise share one instance per IOLoop."""
     if target not in clients:
-        clients[target] = _Client(force_instance=True, max_clients=max_clients, max_body_size=1 << 40)
+        clients[target] = _Client(
+            force_instance=True, max_clients=max_clients, max_body_size=1 << 40
+        )
     return clients[target]
 
 
@@ -175,7 +199,13 @@ class _Route:
 
     async def prepare(self):
         self._t0 = time.monotonic()
-        self.user, self.dep, self.server, self.rest, self.target = "-", "-", "-", "-", None
+        self.user, self.dep, self.server, self.rest, self.target = (
+            "-",
+            "-",
+            "-",
+            "-",
+            None,
+        )
         s = self.settings
         canon = s["canonical_host"]
         if canon and self.request.host != canon:
@@ -190,18 +220,26 @@ class _Route:
             return self.finish("forbidden")
         self.user = user
         try:
-            self.dep, self.server, self.rest = split_route(self.request.path[len(s["prefix"]):])
+            self.dep, self.server, self.rest = split_route(
+                self.request.path[len(s["prefix"]) :]
+            )
             self.target = s["registry"][self.dep][self.server]
         except (ValueError, KeyError):
             self.set_status(404)
             return self.finish("not found")
+        kind = self.target.kind
         self._upstream = (
             f"{self.target.host}:{self.target.port}",
-            self.rest + ("?" + q if (q := strip_token(self.request.query, keep_uuid=self.server == "UI")) else ""),
+            self.rest
+            + (
+                "?" + q
+                if (q := strip_token(self.request.query, keep_uuid=kind == "ui"))
+                else ""
+            ),
         )
         self._headers_out = forward_headers(
             self._flat_headers(),
-            ui=self.server == "UI",
+            kind=kind,
             origin=f"https://{self.target.host}:{self.target.port}",
         )
 
@@ -223,7 +261,9 @@ class _Route:
         return super().check_xsrf_cookie()
 
     def _flat_headers(self):
-        return dict(self.request.headers)  # repeated headers are comma-joined (Cookie is dropped anyway)
+        return dict(
+            self.request.headers
+        )  # repeated headers are comma-joined (Cookie is dropped anyway)
 
     def _request_summary(self):
         # tornado uses request.uri, whose query can carry ``?token=``
@@ -233,7 +273,9 @@ class _Route:
         # tornado's default also logs ``%r`` of the request (uri included) for uncaught exceptions
         if isinstance(value, web.HTTPError):
             return super().log_exception(typ, value, tb)  # uses _request_summary only
-        log.error("Uncaught exception %s", self._request_summary(), exc_info=(typ, value, tb))
+        log.error(
+            "Uncaught exception %s", self._request_summary(), exc_info=(typ, value, tb)
+        )
 
     def _access_log(self, status):
         log.info(
@@ -262,7 +304,9 @@ class _Http(_Route, web.RequestHandler):
         return None
 
     def _client(self):
-        return _station_client(self.settings["_clients"], self.target, self.settings["max_clients"])
+        return _station_client(
+            self.settings["_clients"], self.target, self.settings["max_clients"]
+        )
 
     def _has_body(self):
         h = self.request.headers
@@ -286,7 +330,9 @@ class _Http(_Route, web.RequestHandler):
 
     def on_connection_close(self):
         self._closed = True
-        self._conn_holder["closed"] = True  # a still-queued request aborts when it gets its slot
+        self._conn_holder["closed"] = (
+            True  # a still-queued request aborts when it gets its slot
+        )
         conn = self._conn_holder.get("conn")
         if conn is not None:
             conn.abort()
@@ -301,21 +347,34 @@ class _Http(_Route, web.RequestHandler):
                 self.clear_header(h)
             self.set_status(int(code), reason[0].strip() if reason else None)
             self._got_headers = True
-            if self.server != "UI":  # station-served content shares the hub origin: neuter it
-                self.set_header("Content-Security-Policy", "sandbox")
+            kind = self.target.kind
+            if kind != "ui":  # station-served content shares the hub origin
+                if (
+                    kind == "orch"
+                ):  # no script runs there: neuter it (bokeh pages need script)
+                    self.set_header("Content-Security-Policy", "sandbox")
                 self.set_header("X-Content-Type-Options", "nosniff")
         elif ":" in line:
             k, _, v = line.partition(":")
             k, v = k.strip(), v.strip()
             low = k.lower()
-            if low in _HOP or low in _DROP_RESP or (self.server != "UI" and low in _SET_RESP):
+            if (
+                low in _HOP
+                or low in _DROP_RESP
+                or (self.target.kind != "ui" and low in _SET_RESP)
+            ):
                 return
             self.add_header(k, self._rewrite_location(v) if low == "location" else v)
 
     def _rewrite_location(self, loc):
         """Keep a station redirect on the proxy: path-absolute ``{prefix}/{dep}/{server}/...``."""
         base = f"https://{self.target.host}:{self.target.port}"
-        if loc.startswith(base) and loc[len(base) : len(base) + 1] in ("", "/", "?", "#"):
+        if loc.startswith(base) and loc[len(base) : len(base) + 1] in (
+            "",
+            "/",
+            "?",
+            "#",
+        ):
             loc = loc[len(base) :]
         elif not loc.startswith("/") or loc.startswith("//"):
             return loc  # another host (or protocol-relative): not ours to rewrite
@@ -361,7 +420,9 @@ class _Http(_Route, web.RequestHandler):
             return self.request.connection.close()
         self.clear()
         self.set_status(502)
-        self.finish(f"upstream unavailable: deployment {self.dep!r} server {self.server!r}")
+        self.finish(
+            f"upstream unavailable: deployment {self.dep!r} server {self.server!r}"
+        )
 
 
 class _Ws(_Route, websocket.WebSocketHandler):
@@ -373,7 +434,9 @@ class _Ws(_Route, websocket.WebSocketHandler):
         self._offered = []
         self._mount = ""
         await super().prepare()
-        if self.server == "UI":  # the prefixed Reflex bundle puts this mount into socket.io namespaces
+        if (
+            self.target is not None and self.target.kind == "ui"
+        ):  # the prefixed Reflex bundle puts this mount into socket.io namespaces
             self._mount = f"{self.settings['prefix']}/{self.dep}/{self.server}"
 
     def select_subprotocol(self, subprotocols):
@@ -400,7 +463,9 @@ class _Ws(_Route, websocket.WebSocketHandler):
             log.warning("upstream ws %s/%s failed: %r", self.dep, self.server, e)
             self.close(1011, "upstream unavailable")
             return
-        if self.ws_connection is None:  # client left while the upstream connect was in flight
+        if (
+            self.ws_connection is None
+        ):  # client left while the upstream connect was in flight
             self.up.close()
             return
         self._pump = asyncio.ensure_future(self._relay())
@@ -439,10 +504,9 @@ class _Upgrade(routing.Matcher):
         self.prefix = prefix + "/"
 
     def match(self, request):
-        if (
-            request.headers.get("Upgrade", "").lower() == "websocket"
-            and request.path.startswith(self.prefix)
-        ):
+        if request.headers.get(
+            "Upgrade", ""
+        ).lower() == "websocket" and request.path.startswith(self.prefix):
             return {}
 
 
@@ -459,7 +523,9 @@ async def hub_get_user(handler):
     model = await auth.get_user(handler, sync=False)
     if model:
         # token and cookie alike must carry the service's access scope; fail closed if unset
-        need = auth.access_scopes or {f"access:services!service={os.getenv('JUPYTERHUB_SERVICE_NAME', 'helao')}"}
+        need = auth.access_scopes or {
+            f"access:services!service={os.getenv('JUPYTERHUB_SERVICE_NAME', 'helao')}"
+        }
         name = model.get("name")
         if isinstance(name, str) and name and auth.check_scopes(need, model):
             return name
@@ -486,7 +552,13 @@ def _log_request(handler):
 
 
 def make_app(
-    registry, ssl_ctx, *, prefix="/services/helao", get_user=None, canonical_host=None, max_clients=100,
+    registry,
+    ssl_ctx,
+    *,
+    prefix="/services/helao",
+    get_user=None,
+    canonical_host=None,
+    max_clients=100,
     extra_rules=(),
 ):
     """``get_user(handler) -> str | None`` (sync or async); anything but a non-empty str
@@ -506,7 +578,9 @@ def make_app(
         max_clients=max_clients,
         _clients={},
         log_function=_log_request,
-        cookie_secret=secrets.token_bytes(32),  # HubOAuth keeps its token and state in secure cookies
+        cookie_secret=secrets.token_bytes(
+            32
+        ),  # HubOAuth keeps its token and state in secure cookies
     )
     app.close_clients = lambda: [c.close() for c in app.settings["_clients"].values()]
     return app
@@ -547,7 +621,11 @@ def main(argv=None) -> int:
         stop = asyncio.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-        log.info("helao hub proxy on 127.0.0.1:%d, canonical host %s", a.port, a.canonical_host)
+        log.info(
+            "helao hub proxy on 127.0.0.1:%d, canonical host %s",
+            a.port,
+            a.canonical_host,
+        )
         await stop.wait()
         srv.stop()
         app.close_clients()

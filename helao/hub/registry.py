@@ -14,9 +14,8 @@ _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 class Target(NamedTuple):
     host: str
     port: int
-    kind: str = (
-        "orch"  # "ui" | "orch" | "bokeh": what the proxy rewrites (default: most restrictive)
-    )
+    # "ui" | "orch" | "bokeh": what the proxy rewrites (default: most restrictive)
+    kind: str = "orch"
 
 
 def _kind(key: str, srv: dict) -> str | None:

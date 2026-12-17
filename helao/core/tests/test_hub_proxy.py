@@ -35,7 +35,8 @@ def test_split_route():
 
 
 @pytest.mark.parametrize(
-    "path", ["/eche10/UI/%2e%2e/x", "/eche10/UI/a/../../b", "//UI/x", "/eche10//x", "/eche10"]
+    "path",
+    ["/eche10/UI/%2e%2e/x", "/eche10/UI/a/../../b", "//UI/x", "/eche10//x", "/eche10"],
 )
 def test_split_route_rejects(path):
     with pytest.raises(ValueError):
@@ -53,7 +54,7 @@ def test_forward_headers_strips_credentials():
             "X-Helao-Proxy": "spoofed",
             "Accept": "x",
         },
-        ui=False,
+        kind="orch",
         origin="https://h:1",
     )
     low = {k.lower(): v for k, v in out.items()}
@@ -61,7 +62,9 @@ def test_forward_headers_strips_credentials():
 
 
 def test_forward_headers_ui():
-    out = forward_headers({"origin": "https://evil", "Accept": "x"}, ui=True, origin="https://h:1")
+    out = forward_headers(
+        {"origin": "https://evil", "Accept": "x"}, kind="ui", origin="https://h:1"
+    )
     assert out["X-Helao-Proxy"] == "1" and out["Origin"] == "https://h:1"
     assert [k for k in out if k.lower() == "origin"] == ["Origin"]
 
@@ -110,7 +113,9 @@ async def _co(value):
 def auth_stub(h):
     """Mode from X-Mode: sync or async user lookups, valid and invalid results."""
     mode = h.request.headers.get("X-Mode", "")
-    value = {"none": None, "empty": "", "dict": {"n": "a"}, "alice": "alice"}[mode.split("-")[1]]
+    value = {"none": None, "empty": "", "dict": {"n": "a"}, "alice": "alice"}[
+        mode.split("-")[1]
+    ]
     return value if mode.startswith("sync") else _co(value)
 
 
@@ -166,6 +171,17 @@ class ProtoWS(websocket.WebSocketHandler):
 
     def open(self):
         self.write_message(self.selected_subprotocol or "")
+
+
+class ProtoListWS(websocket.WebSocketHandler):
+    """Like Bokeh's server: echo 'bokeh', report every offered subprotocol (the token rides there)."""
+
+    def select_subprotocol(self, subprotocols):
+        self.offered = list(subprotocols)
+        return subprotocols[0] if subprotocols else None
+
+    def open(self):
+        self.write_message(json.dumps(self.offered))
 
 
 class RecWS(websocket.WebSocketHandler):
@@ -244,8 +260,17 @@ def env(tmp_path_factory):
 
     up_app = web.Application(
         [
-            (r"/slow", Slow), (r"/hang", Hang), (r"/ws", EchoWS), (r"/wshdr", WsHeaders), (r"/wsproto", ProtoWS), (r"/wsrec", RecWS),
-            (r"/slowws", SlowWS), (r"/leak", Leaky), (r"/redir/(.*)", Redir), (r"/.*", Echo),
+            (r"/slow", Slow),
+            (r"/hang", Hang),
+            (r"/ws", EchoWS),
+            (r"/wshdr", WsHeaders),
+            (r"/wsproto", ProtoWS),
+            (r"/wsrec", RecWS),
+            (r"/slowws", SlowWS),
+            (r"/wsprotolist", ProtoListWS),
+            (r"/leak", Leaky),
+            (r"/redir/(.*)", Redir),
+            (r"/.*", Echo),
         ]
     )
     e.up_port = serve(up_app, up_ctx)
@@ -256,7 +281,11 @@ def env(tmp_path_factory):
     rc, rk = helao_ca.issue_server(rd, "rogue", ["127.0.0.1"])
     # issue_server always adds 127.0.0.1 to the SANs, so use the private signer for a wrong-SAN leaf
     bc, bk, _, _ = helao_ca._issue(
-        d, "badsan", days=30, ekus=[helao_ca.ExtendedKeyUsageOID.SERVER_AUTH], sans=["10.9.9.9"]
+        d,
+        "badsan",
+        days=30,
+        ekus=[helao_ca.ExtendedKeyUsageOID.SERVER_AUTH],
+        sans=["10.9.9.9"],
     )
     hit_app = web.Application([(r"/.*", Hit)])
     plain = {}
@@ -266,7 +295,8 @@ def env(tmp_path_factory):
         plain[name] = serve(hit_app, ctx)
     registry = {
         "x": {
-            "UI": Target("127.0.0.1", e.up_port),
+            "UI": Target("127.0.0.1", e.up_port, "ui"),
+            "BK": Target("127.0.0.1", e.up_port, "bokeh"),
             "ORCH": Target("127.0.0.1", e.up_port),
             "DOWN": Target("127.0.0.1", e.down_port),
             "ROGUE": Target("127.0.0.1", plain["rogue"]),
@@ -281,12 +311,19 @@ def env(tmp_path_factory):
         get_user=lambda h: h.request.headers.get("X-User"),
     )
     e.proxy_port = serve(proxy_app)
-    e.auth_port = serve(make_app(registry, e.ssl_ctx, prefix=PREFIX, get_user=auth_stub))
+    e.auth_port = serve(
+        make_app(registry, e.ssl_ctx, prefix=PREFIX, get_user=auth_stub)
+    )
     e.serve = serve
     e.apps = []
     e.canon_port = serve(
-        make_app(registry, e.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u",
-                 canonical_host="hub.example")
+        make_app(
+            registry,
+            e.ssl_ctx,
+            prefix=PREFIX,
+            get_user=lambda h: "u",
+            canonical_host="hub.example",
+        )
     )
     yield e
     for a in e.apps:
@@ -294,12 +331,25 @@ def env(tmp_path_factory):
     e.loop.call_soon_threadsafe(e.loop.stop)
 
 
-def call(env, path, *, method="GET", headers=None, data=None, user="alice", timeout=60, port=None):
+def call(
+    env,
+    path,
+    *,
+    method="GET",
+    headers=None,
+    data=None,
+    user="alice",
+    timeout=60,
+    port=None,
+):
     h = dict(headers or {})
     if user:
         h["X-User"] = user
     r = urllib.request.Request(
-        f"http://127.0.0.1:{port or env.proxy_port}{PREFIX}{path}", method=method, headers=h, data=data
+        f"http://127.0.0.1:{port or env.proxy_port}{PREFIX}{path}",
+        method=method,
+        headers=h,
+        data=data,
     )
     try:
         with urllib.request.urlopen(r, timeout=timeout) as resp:
@@ -332,7 +382,10 @@ def test_credentials_stripped_end_to_end(env):
     got = echo(
         env,
         "/x/ORCH/a",
-        headers={"Cookie": "jupyterhub-hub-login=s; keep=1", "Authorization": "token t"},
+        headers={
+            "Cookie": "jupyterhub-hub-login=s; keep=1",
+            "Authorization": "token t",
+        },
     )
     assert "cookie" not in got["headers"]
     assert "authorization" not in got["headers"]
@@ -356,7 +409,9 @@ def test_unauthenticated_403(env):
 
 
 def test_canonical_host_redirect(env):
-    r = urllib.request.Request(f"http://127.0.0.1:{env.canon_port}{PREFIX}/x/ORCH/a?b=1")
+    r = urllib.request.Request(
+        f"http://127.0.0.1:{env.canon_port}{PREFIX}/x/ORCH/a?b=1"
+    )
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *a, **k):
@@ -371,7 +426,9 @@ def test_canonical_host_redirect(env):
 def test_client_cert_presented(env):
     bare = ssl.create_default_context(cafile=env.ca)
     with pytest.raises(OSError):
-        with urllib.request.urlopen(f"https://127.0.0.1:{env.up_port}/x", context=bare, timeout=10) as r:
+        with urllib.request.urlopen(
+            f"https://127.0.0.1:{env.up_port}/x", context=bare, timeout=10
+        ) as r:
             r.read()
     assert echo(env, "/x/ORCH/x")["path"] == "/x"
 
@@ -460,13 +517,26 @@ def test_multiple_cookie_lines_do_not_leak_hub_cookie(env):
     assert "cookie" not in got["headers"]
 
 
-@pytest.mark.parametrize("mode", ["async-none", "sync-empty", "async-empty", "sync-dict", "sync-none"])
+@pytest.mark.parametrize(
+    "mode", ["async-none", "sync-empty", "async-empty", "sync-dict", "sync-none"]
+)
 def test_auth_gate_rejects_non_str_users(env, mode):
-    assert call(env, "/x/ORCH/a", user=None, port=env.auth_port, headers={"X-Mode": mode})[0] == 403
+    assert (
+        call(env, "/x/ORCH/a", user=None, port=env.auth_port, headers={"X-Mode": mode})[
+            0
+        ]
+        == 403
+    )
 
 
 def test_async_get_user_forwarded(env):
-    got = echo(env, "/x/ORCH/a", user=None, port=env.auth_port, headers={"X-Mode": "async-alice"})
+    got = echo(
+        env,
+        "/x/ORCH/a",
+        user=None,
+        port=env.auth_port,
+        headers={"X-Mode": "async-alice"},
+    )
     assert got["path"] == "/a"
 
 
@@ -475,7 +545,8 @@ def test_ws_refused_when_async_user_is_none(env):
         with pytest.raises(HTTPClientError) as ei:
             await websocket.websocket_connect(
                 HTTPRequest(
-                    f"ws://127.0.0.1:{env.auth_port}{PREFIX}/x/ORCH/ws", headers={"X-Mode": "async-none"}
+                    f"ws://127.0.0.1:{env.auth_port}{PREFIX}/x/ORCH/ws",
+                    headers={"X-Mode": "async-none"},
                 )
             )
         assert ei.value.code == 403
@@ -490,11 +561,23 @@ def _raiser(exc):
     return get_user
 
 
-@pytest.mark.parametrize("exc", [web.HTTPError(500, "x"), web.HTTPError(502, "Failed to connect"), RuntimeError("boom")])
+@pytest.mark.parametrize(
+    "exc",
+    [
+        web.HTTPError(500, "x"),
+        web.HTTPError(502, "Failed to connect"),
+        RuntimeError("boom"),
+    ],
+)
 @pytest.mark.parametrize("ws", [False, True])
 def test_no_token_in_error_logs(env, caplog, exc, ws):
     """tornado's log_exception logs method+uri(+query) and %r of the request: ?token= must not reach any log."""
-    app = make_app({"x": {"ORCH": Target("127.0.0.1", env.up_port)}}, env.ssl_ctx, prefix=PREFIX, get_user=_raiser(exc))
+    app = make_app(
+        {"x": {"ORCH": Target("127.0.0.1", env.up_port)}},
+        env.ssl_ctx,
+        prefix=PREFIX,
+        get_user=_raiser(exc),
+    )
     env.apps.append(app)
     port = env.serve(app)
     url = f"{PREFIX}/x/ORCH/ws?token=SECRET&a=1"
@@ -513,17 +596,22 @@ def test_no_token_in_error_logs(env, caplog, exc, ws):
             c.close()
         time.sleep(0.3)
     if not isinstance(exc, RuntimeError):
-        assert any(r.name.startswith("tornado") for r in caplog.records)  # the error path did log
+        assert any(
+            r.name.startswith("tornado") for r in caplog.records
+        )  # the error path did log
     for r in caplog.records:
         assert "SECRET" not in r.getMessage()
-        assert "SECRET" not in (caplog.handler.formatter or logging.Formatter()).format(r)
+        assert "SECRET" not in (caplog.handler.formatter or logging.Formatter()).format(
+            r
+        )
     if isinstance(exc, RuntimeError):
         assert any(r.exc_info for r in caplog.records)  # traceback kept
 
 
 def small_app(env):
     """Fresh app (fresh per-station clients), one slot per station.
-    Stations: x/ORCH = A (127.0.0.1), y/ORCH = B (localhost, same upstream), x/HOLE = black hole."""
+    Stations: x/ORCH = A (127.0.0.1), y/ORCH = B (localhost, same upstream), x/HOLE = black hole.
+    """
     reg = {
         "x": {
             "ORCH": Target("127.0.0.1", env.up_port),
@@ -531,7 +619,9 @@ def small_app(env):
         },
         "y": {"ORCH": Target("localhost", env.up_port)},
     }
-    app = make_app(reg, env.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u", max_clients=1)
+    app = make_app(
+        reg, env.ssl_ctx, prefix=PREFIX, get_user=lambda h: "u", max_clients=1
+    )
     env.apps.append(app)
     return app, env.serve(app)
 
@@ -593,10 +683,14 @@ def test_abandoned_queued_request_never_holds_slot(env):
 
 def test_disconnect_during_connect_frees_slot(env):
     app, port = small_app(env)
-    _raw_get(port, "/x/HOLE/a").close()  # TLS handshake to the black hole never completes
+    _raw_get(
+        port, "/x/HOLE/a"
+    ).close()  # TLS handshake to the black hole never completes
     time.sleep(0.5)
     (client,) = app.settings["_clients"].values()
-    assert not client.active  # without abort the slot is held until connect_timeout (10 s)
+    assert (
+        not client.active
+    )  # without abort the slot is held until connect_timeout (10 s)
 
 
 def test_tornado_internals_guard():
@@ -616,9 +710,14 @@ def test_tornado_internals_guard():
             c.close()
 
     asyncio.run(run())
-    assert "self._connection_class()(" in inspect.getsource(SimpleAsyncHTTPClient._handle_request)
+    assert "self._connection_class()(" in inspect.getsource(
+        SimpleAsyncHTTPClient._handle_request
+    )
     assert "_handle_exception" in inspect.getsource(proxy._Conn.abort)
-    assert tornado.version_info[:2] == (6, 6), "re-verify abort-on-disconnect on this tornado"
+    assert tornado.version_info[:2] == (
+        6,
+        6,
+    ), "re-verify abort-on-disconnect on this tornado"
 
 
 def test_tornado_version_warning(monkeypatch, caplog):
@@ -637,10 +736,13 @@ def test_many_abandoned_queued_requests_do_not_recurse_or_leak(env):
 
     async def run():
         c = _Client(force_instance=True, max_clients=1)
+
         def req(port, holder, path="/x"):
             r = HTTPRequest(
-                f"https://127.0.0.1:{port}{path}", ssl_options=env.ssl_ctx,
-                connect_timeout=10, request_timeout=120,
+                f"https://127.0.0.1:{port}{path}",
+                ssl_options=env.ssl_ctx,
+                connect_timeout=10,
+                request_timeout=120,
             )
             r.conn_holder = holder
             return c.fetch(r, raise_error=False)
@@ -648,10 +750,15 @@ def test_many_abandoned_queued_requests_do_not_recurse_or_leak(env):
         try:
             first = {}
             f0 = asyncio.ensure_future(req(env.hole_port, first))  # holds the only slot
-            queued = [asyncio.ensure_future(req(env.hole_port, {"closed": True})) for _ in range(400)]
+            queued = [
+                asyncio.ensure_future(req(env.hole_port, {"closed": True}))
+                for _ in range(400)
+            ]
             await asyncio.sleep(0.5)
             first["conn"].abort()  # release: the abandoned chain now drains
-            done = await asyncio.wait_for(asyncio.gather(f0, *queued, return_exceptions=True), 20)
+            done = await asyncio.wait_for(
+                asyncio.gather(f0, *queued, return_exceptions=True), 20
+            )
             # every fetch resolved (none lost): non-HTTP errors surface as exceptions
             assert len(done) == 401 and all(isinstance(r, Exception) for r in done)
             assert not c.active and not c.queue
@@ -682,7 +789,9 @@ def test_hub_session_cookies_never_reach_upstream_ws(env):
         return got
 
     got = asyncio.run(run())
-    assert "x-user" in got and "cookie" not in got  # x-user proves headers were relayed at all
+    assert (
+        "x-user" in got and "cookie" not in got
+    )  # x-user proves headers were relayed at all
 
 
 # ---- final-review fixes ----
@@ -696,7 +805,7 @@ def raw(env, path, headers=None):
     return r, body
 
 
-@pytest.mark.parametrize("server", ["UI", "ORCH"])
+@pytest.mark.parametrize("server", ["UI", "ORCH", "BK"])
 def test_upstream_cookie_and_sw_headers_dropped(env, server):
     r, _ = raw(env, f"/x/{server}/leak")
     assert r.status == 200
@@ -774,13 +883,18 @@ def test_ws_subprotocol_is_negotiated_end_to_end(env):
 
     async def run():
         c = await websocket.websocket_connect(
-            HTTPRequest(f"ws://127.0.0.1:{env.proxy_port}{PREFIX}/x/ORCH/wsproto", headers={"X-User": "alice"}),
+            HTTPRequest(
+                f"ws://127.0.0.1:{env.proxy_port}{PREFIX}/x/ORCH/wsproto",
+                headers={"X-User": "alice"},
+            ),
             subprotocols=["0.11.0", "other"],
         )
         assert c.selected_subprotocol == "0.11.0"  # proxy echoed it to the client
         assert await c.read_message() == "0.11.0"  # and the station was offered it
         c.close()
-        plain = await _ws(env, "/x/ORCH/wsproto")  # no subprotocol offered: none selected
+        plain = await _ws(
+            env, "/x/ORCH/wsproto"
+        )  # no subprotocol offered: none selected
         assert plain.selected_subprotocol is None
         assert await plain.read_message() == ""
         plain.close()
@@ -793,6 +907,7 @@ UUID = "c447e378-e9e0-4d25-b5ea-8b614a69ea0f"
 
 def test_strip_token_keeps_reflex_uuid_token_only_when_asked():
     from helao.hub.proxy import strip_token
+
     assert strip_token(f"token={UUID}&EIO=4", keep_uuid=True) == f"token={UUID}&EIO=4"
     assert strip_token(f"token={UUID}&EIO=4") == "EIO=4"
     hub = "0123456789abcdef0123456789abcdef"  # hub API token shape: never forwarded
@@ -802,13 +917,25 @@ def test_strip_token_keeps_reflex_uuid_token_only_when_asked():
 
 def test_socketio_namespace_rewrite():
     from helao.hub.proxy import nsp_to_client, nsp_to_station
+
     m = "/services/helao/x/UI"
     assert nsp_to_station(f'40{m}/_event,{{"a":1}}', m) == '40/_event,{"a":1}'
     assert nsp_to_station(f'451-{m}/_event,["e"]', m) == '451-/_event,["e"]'
     assert nsp_to_station(f'42{m}/xy,["sub",1]', m) == '42/xy,["sub",1]'
-    for untouched in ['0{"sid":"a"}', "2", "3", '42["no-nsp"]', '40/other,{}', f"40{m},{{}}", f"40{m}x/_event,{{}}"]:
+    for untouched in [
+        '0{"sid":"a"}',
+        "2",
+        "3",
+        '42["no-nsp"]',
+        "40/other,{}",
+        f"40{m},{{}}",
+        f"40{m}x/_event,{{}}",
+    ]:
         assert nsp_to_station(untouched, m) == untouched
-    assert nsp_to_client('44/_event,"Unable to connect"', m) == f'44{m}/_event,"Unable to connect"'
+    assert (
+        nsp_to_client('44/_event,"Unable to connect"', m)
+        == f'44{m}/_event,"Unable to connect"'
+    )
     assert nsp_to_client('452-/_event,["e"]', m) == f'452-{m}/_event,["e"]'
     for untouched in ['0{"sid":"a"}', "3", '42["no-nsp"]']:
         assert nsp_to_client(untouched, m) == untouched
@@ -818,12 +945,16 @@ def test_ui_ws_rewrites_socketio_namespace_and_keeps_reflex_token(env):
     async def run():
         c = await _ws(env, f"/x/UI/wsrec?token={UUID}&EIO=4")
         await c.write_message(f'40{PREFIX}/x/UI/_event,{{"a":1}}')
-        assert await c.read_message() == 'got:40/_event,{"a":1}'  # station saw its own namespace
-        assert await c.read_message() == f'44{PREFIX}/x/UI/_event,"Unable to connect"'  # re-prefixed
+        assert (
+            await c.read_message() == 'got:40/_event,{"a":1}'
+        )  # station saw its own namespace
+        assert (
+            await c.read_message() == f'44{PREFIX}/x/UI/_event,"Unable to connect"'
+        )  # re-prefixed
         c.close()
         o = await _ws(env, "/x/ORCH/wsrec")  # non-UI routes are relayed verbatim
-        await o.write_message(f'40{PREFIX}/x/UI/_event,{{}}')
-        assert await o.read_message() == f'got:40{PREFIX}/x/UI/_event,{{}}'
+        await o.write_message(f"40{PREFIX}/x/UI/_event,{{}}")
+        assert await o.read_message() == f"got:40{PREFIX}/x/UI/_event,{{}}"
         assert await o.read_message() == '44/_event,"Unable to connect"'
         o.close()
 
@@ -832,3 +963,69 @@ def test_ui_ws_rewrites_socketio_namespace_and_keeps_reflex_token(env):
     assert st == 200 and json.loads(body)["query"] == f"token={UUID}&a=1"
     st, body = call(env, f"/x/ORCH/q?token={UUID}&a=1")
     assert json.loads(body)["query"] == "a=1"
+
+
+# ---- Bokeh servers (kind "bokeh") ----
+
+
+def test_forward_headers_bokeh():
+    out = forward_headers(
+        {
+            "Origin": "https://hub",
+            "X-Helao-Proxy": "1",
+            "Accept-Encoding": "gzip, br",
+            "Accept": "x",
+        },
+        kind="bokeh",
+        origin="https://h:1",
+    )
+    low = {k.lower(): v for k, v in out.items()}
+    assert low["origin"] == "https://h:1"
+    assert low["accept-encoding"] == "identity"
+    assert "x-helao-proxy" not in low
+    assert low["accept"] == "x"
+
+
+def test_bokeh_route_rewrites_origin_without_marker(env):
+    got = echo(
+        env,
+        "/x/BK/live_visualizer",
+        headers={
+            "Origin": "https://evil.example",
+            "X-Helao-Proxy": "spoof",
+            "Accept-Encoding": "gzip",
+        },
+    )
+    assert got["headers"]["origin"] == f"https://127.0.0.1:{env.up_port}"
+    assert "x-helao-proxy" not in got["headers"]
+    assert got["headers"]["accept-encoding"] == "identity"
+
+
+def test_bokeh_route_drops_uuid_token(env):
+    uuid = "123e4567-e89b-12d3-a456-426614174000"
+    assert echo(env, f"/x/BK/a?token={uuid}&b=1")["query"] == "b=1"
+
+
+def test_bokeh_routes_get_nosniff_but_no_sandbox(env):
+    r, _ = raw(env, "/x/BK/leak")
+    assert r.getheader("Content-Security-Policy") is None
+    assert r.getheader("X-Content-Type-Options") == "nosniff"
+
+
+def test_ws_bokeh_subprotocol_list_reaches_station(env):
+    async def run():
+        c = await websocket.websocket_connect(
+            HTTPRequest(
+                f"ws://127.0.0.1:{env.proxy_port}{PREFIX}/x/BK/wsprotolist",
+                headers={"X-User": "alice"},
+            ),
+            subprotocols=["bokeh", "tok-123"],
+        )
+        got = json.loads(await c.read_message())
+        sel = c.selected_subprotocol
+        c.close()
+        return got, sel
+
+    got, sel = asyncio.run(run())
+    assert got == ["bokeh", "tok-123"]
+    assert sel == "bokeh"
