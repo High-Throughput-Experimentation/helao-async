@@ -151,3 +151,99 @@ def test_stale(tmp_path, monkeypatch, capsys):
     assert "A pid 111" in out and "B pid 222" not in out
     assert "unreadable  pids_demo0_bad.pck" in out
     assert bad.read_bytes() == b"garbage"
+
+
+def test_stop_unknown_prefix(monkeypatch, capsys):
+    from helao.helpers import group_scan
+
+    monkeypatch.setattr(group_scan, "scan", lambda: {})
+    assert group_ops.stop(argparse.Namespace(prefix="sim")) == 1
+    assert "no running group for sim" in capsys.readouterr().err
+
+
+def test_stop_uses_pid_files_then_signals_leftovers(tmp_path, monkeypatch):
+    from helao.helpers import group_scan
+
+    scans = iter(
+        [
+            {"sim": Group("sim", "sim", {"A": 1, "B": 2}, [])},  # before
+            {"sim": Group("sim", "sim", {"B": 2}, [])},  # after pid-file teardown
+            {},  # after terminate
+        ]
+    )
+    monkeypatch.setattr(group_scan, "scan", lambda: next(scans))
+    states = tmp_path / "STATES"
+    states.mkdir()
+    (states / "pids_sim_.pck").write_bytes(b"")
+    monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": str(tmp_path)})
+    calls = []
+
+    class FakeLaunch:
+        class Pidd:
+            def __init__(self, pidFile, pidPath, configPrefix):
+                calls.append(("pidd", pidFile, configPrefix))
+
+        @staticmethod
+        def shutdown_live_members(pidd, conf):
+            calls.append(("shutdown",))
+            return True
+
+    monkeypatch.setattr(group_ops, "import_launch", lambda: FakeLaunch)
+    monkeypatch.setattr(
+        group_ops, "terminate", lambda pids: calls.append(("kill", pids))
+    )
+    assert group_ops.stop(argparse.Namespace(prefix="sim")) == 0
+    assert calls == [("pidd", "pids_sim_.pck", "sim"), ("shutdown",), ("kill", [2])]
+
+
+def test_stop_through_monitor(monkeypatch):
+    from helao.helpers import group_scan
+
+    scans = iter([{"sim": Group("sim", "sim", {"A": 1}, [9])}, {}])
+    monkeypatch.setattr(group_scan, "scan", lambda: next(scans))
+    calls = []
+    monkeypatch.setattr(
+        group_ops, "_signal_term", lambda pid: calls.append(("term", pid))
+    )
+    monkeypatch.setattr(group_ops, "_alive", lambda pid: False)
+    monkeypatch.setattr(
+        group_ops, "import_launch", lambda: pytest.fail("teardown used")
+    )
+    monkeypatch.setattr(
+        group_ops, "terminate", lambda pids: pytest.fail("terminate used")
+    )
+    monkeypatch.setattr(group_ops.time, "sleep", lambda s: None)
+    assert group_ops.stop(argparse.Namespace(prefix="sim")) == 0
+    assert calls == [("term", 9)]
+
+
+def test_stop_monitor_does_not_finish(tmp_path, monkeypatch):
+    from helao.helpers import group_scan
+
+    g = Group("sim", "sim", {"A": 1}, [9])
+    state = {"n": 0, "killed": False}
+
+    def scan():
+        state["n"] += 1
+        return {} if state["killed"] else {"sim": g}
+
+    monkeypatch.setattr(group_scan, "scan", scan)
+    (tmp_path / "STATES").mkdir()
+    monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": str(tmp_path)})
+    monkeypatch.setattr(group_ops, "STOP_WAIT_SECONDS", 3)
+    monkeypatch.setattr(group_ops.time, "sleep", lambda s: None)
+    calls = []
+    monkeypatch.setattr(
+        group_ops, "_signal_term", lambda pid: calls.append(("term", pid))
+    )
+    monkeypatch.setattr(group_ops, "_alive", lambda pid: True)
+    monkeypatch.setattr(group_ops, "import_launch", lambda: type("L", (), {}))
+
+    def term(pids):
+        calls.append(("kill", pids))
+        if pids == [1]:
+            state["killed"] = True
+
+    monkeypatch.setattr(group_ops, "terminate", term)
+    assert group_ops.stop(argparse.Namespace(prefix="sim")) == 0
+    assert calls == [("term", 9), ("kill", [1]), ("kill", [9])]

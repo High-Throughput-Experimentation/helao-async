@@ -5,6 +5,7 @@ import io
 import os
 import pickle
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -147,3 +148,83 @@ def status(ns):
             return 2
         _stale(ns.prefix)
     return 0 if groups else 1
+
+
+def terminate(pids):
+    import psutil
+
+    procs = []
+    for pid in pids:
+        try:
+            p = psutil.Process(pid)
+            p.terminate()
+            procs.append(p)
+        except psutil.NoSuchProcess:
+            pass
+    _, alive = psutil.wait_procs(procs, timeout=7.0)  # Pidd.GRACEFUL_WAIT
+    for p in alive:
+        p.kill()
+    psutil.wait_procs(alive, timeout=3.0)  # Pidd.FORCE_WAIT
+
+
+STOP_WAIT_SECONDS = 60
+
+
+def _signal_term(pid):
+    import psutil
+
+    try:
+        psutil.Process(pid).terminate()
+    except psutil.NoSuchProcess:
+        pass
+
+
+def _alive(pid):
+    import psutil
+
+    return psutil.pid_exists(pid)
+
+
+def stop(ns):
+    from helao.helpers import group_scan
+
+    prefix = Path(ns.prefix.replace("\\", "/")).stem
+    g = group_scan.scan().get(prefix)
+    if not g:
+        print(f"no running group for {prefix} (helao status)", file=sys.stderr)
+        return 1
+    monitors = list(g.monitors)
+    left = g
+    if monitors:
+        # SIGTERM to the launcher runs its own ordered shutdown, like CTRL-x
+        print(f"stopping {prefix} through its launcher (pid {monitors})")
+        for pid in monitors:
+            _signal_term(pid)
+        for _ in range(int(STOP_WAIT_SECONDS)):
+            left = group_scan.scan().get(prefix)
+            if not left:
+                break
+            time.sleep(1)
+    if left and left.servers:
+        conf = _conf(g.config)
+        states = config_dir(conf, "STATES")
+        launch = import_launch()
+        # Pidd(configPrefix=prefix) only acts on members whose cmdline names this
+        # prefix, so the glob also matching pids_<prefix>_x_*.pck is harmless.
+        for pck in sorted(states.glob(f"pids_{prefix}_*.pck")):
+            pidd = launch.Pidd(
+                pidFile=pck.name, pidPath=str(states), configPrefix=prefix
+            )
+            launch.shutdown_live_members(pidd, conf)
+        left = group_scan.scan().get(prefix)
+        if left:  # pid file lost or stale: signal what the scan still finds
+            terminate(list(left.servers.values()))
+            left = group_scan.scan().get(prefix)
+    survivors = [pid for pid in monitors if _alive(pid)]
+    if survivors:
+        terminate(survivors)
+    if left and left.servers:
+        print(f"could not stop {sorted(left.servers)}", file=sys.stderr)
+        return 1
+    print(f"stopped {prefix}")
+    return 0
