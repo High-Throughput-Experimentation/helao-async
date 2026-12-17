@@ -611,6 +611,21 @@ def test_server_links_lists_bokeh_apps_and_swagger_docs(no_tls):
     assert swagger == [("ORCH", "http://st1.lab:8001/docs")]
 
 
+def test_server_links_in_hub_bundle_use_proxy_paths(monkeypatch, no_tls):
+    from helao.ui.reflex.app import server_links
+
+    monkeypatch.setenv("HELAO_REFLEX_FRONTEND_PATH", "/services/helao/golden/UI")
+    cfg = {
+        "servers": {
+            **_LINK_CFG["servers"],
+            "LOOPVIS": {"host": "127.0.0.1", "port": 5009, "bokeh": "live_visualizer"},
+        }
+    }
+    bokeh, swagger = server_links(cfg)
+    assert bokeh == [("VIS", "/services/helao/golden/VIS/live_visualizer")]
+    assert swagger == []
+
+
 def test_server_links_are_https_under_tls(tmp_path, monkeypatch, no_tls):
     from helao.core.tests.tls_fixtures import make_pki, tls_env
     from helao.helpers import tls

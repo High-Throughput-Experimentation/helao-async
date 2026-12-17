@@ -370,22 +370,29 @@ def route_map(world_cfg: dict, pages, limit_vis=None) -> dict:
     return routes
 
 
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}  # same set as helao.hub.registry
+
+
 def server_links(world_cfg: dict) -> tuple[list, list]:
     """Links for the route index: the group's Bokeh apps and Swagger UIs.
 
     Each is a list of ``(server_key, url)`` in config order. A Bokeh server is
     served at ``/<bokeh module>``; a FastAPI server's Swagger UI at ``/docs``.
     URLs come from :func:`http_url`, so they are https under ``tls:``. An entry
-    without ``host``/``port`` is skipped. A hub bundle (served under a
-    frontend path) has no route to those ports, so it gets none.
+    without ``host``/``port`` is skipped. A hub bundle (served under a frontend
+    path) links each non-loopback Bokeh server by its hub proxy path and has no
+    Swagger links: the proxy never serves ``fast:`` servers.
     """
     bokeh, swagger = [], []
-    if os.environ.get("HELAO_REFLEX_FRONTEND_PATH"):
-        return bokeh, swagger
+    hub = os.environ.get("HELAO_REFLEX_FRONTEND_PATH")
     for key, cfg in (world_cfg.get("servers") or {}).items():
         if not isinstance(cfg, dict) or not cfg.get("host") or not cfg.get("port"):
             continue
         host, port = str(cfg["host"]), int(cfg["port"])
+        if hub:
+            if cfg.get("bokeh") and host not in _LOOPBACK_HOSTS:
+                bokeh.append((key, f"{hub.rsplit('/', 1)[0]}/{key}/{cfg['bokeh']}"))
+            continue
         if cfg.get("bokeh"):
             bokeh.append((key, http_url(host, port, f"/{cfg['bokeh']}")))
         if cfg.get("fast"):
@@ -570,7 +577,9 @@ def _tab_title(name: str = "") -> str:
 
 def _nav(title: str = ""):
     """Render the shared navigation bar, with the page *title* after the brand."""
-    brand = f"HELAO dashboard [{_CONFIG_PREFIX}]" if _CONFIG_PREFIX else "HELAO dashboard"
+    brand = (
+        f"HELAO dashboard [{_CONFIG_PREFIX}]" if _CONFIG_PREFIX else "HELAO dashboard"
+    )
     heading = f"{brand} - {title}" if title else brand
     return rx.hstack(
         rx.heading(heading, size="4"),
@@ -844,7 +853,9 @@ def build_app(world_cfg: dict, server_key: str):
     )
 
     links = server_links(world_cfg)
-    application.add_page(lambda: _index_page(routes, links), route="/", title=_tab_title())
+    application.add_page(
+        lambda: _index_page(routes, links), route="/", title=_tab_title()
+    )
     application.add_page(
         lambda: _panel_page(
             "Live visualizers",
