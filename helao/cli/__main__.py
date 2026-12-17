@@ -61,8 +61,8 @@ COMMANDS = [
     ),
     (
         "status",
-        "status [<prefix>] [--stale]",
-        "running groups and their servers",
+        "status [<prefix>] [--stale] [--fetch] [--no-repos]",
+        "running groups, their servers, and the checkout against origin",
         "",
         "helao.cli.group_ops:status",
     ),
@@ -156,6 +156,8 @@ def build_parser():
     s = add("status")
     s.add_argument("prefix", nargs="?")
     s.add_argument("--stale", action="store_true")
+    s.add_argument("--fetch", action="store_true", help="git fetch each repo first")
+    s.add_argument("--no-repos", action="store_true", help="omit the checkout block")
     add("stop").add_argument("prefix")
     s = add("logs")
     s.add_argument("prefix", nargs="?")

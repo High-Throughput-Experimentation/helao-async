@@ -143,6 +143,44 @@ def _stale(token):
                 print(f"  stale  {pck.name}: {key} pid {pid if pid else '?'}")
 
 
+def _ago(seconds: float) -> str:
+    m = int(seconds // 60)
+    if m < 60:
+        return f"{m} min ago"
+    if m < 48 * 60:
+        return f"{m // 60} h ago"
+    return f"{m // 1440} d ago"
+
+
+def checkout_block(root, fetch=False, now=None) -> str:
+    """This checkout's repos against origin, for ``helao status``."""
+    from helao.helpers import version_info as vi
+
+    repos = vi.discover_git_repos(str(root))
+    lines = []
+    if fetch:
+        for r in repos:
+            err = vi.fetch_repo(r)
+            if err:
+                lines.append(f"  {Path(r).name}: fetch failed: {err}")
+    states = {Path(r).name: vi.upstream_state(r) for r in repos}
+    times = [s["fetched_at"] for s in states.values()]
+    if not times or None in times:
+        when = "never fetched"
+    else:
+        oldest = min(datetime.fromisoformat(t) for t in times).astimezone()
+        now = now or datetime.now().astimezone()
+        fmt = "%H:%M" if oldest.date() == now.date() else "%Y-%m-%d %H:%M"
+        when = f"fetched {oldest:{fmt}}, {_ago((now - oldest).total_seconds())}"
+    width = max((len(n) for n in states), default=0)
+    rows = [
+        f"  {n:<{width}}  {s['branch'] or '-':<12} {s['upstream'] or '-':<20} "
+        f"{vi.upstream_text(s)}"
+        for n, s in states.items()
+    ]
+    return "\n".join([f"checkout {root}  ({when})", *lines, *rows])
+
+
 def status(ns):
     from helao.helpers import group_scan
 
@@ -153,6 +191,8 @@ def status(ns):
         print(format_group(g, _conf(g.config)))
     if not groups:
         print("no running helao groups" + (f" for {ns.prefix}" if ns.prefix else ""))
+    if not ns.no_repos:
+        print(checkout_block(REPO_ROOT, fetch=ns.fetch))
     if ns.stale:
         if not ns.prefix:
             print("helao: --stale needs a prefix", file=sys.stderr)

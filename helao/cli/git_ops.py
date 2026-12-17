@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 from helao.cli import REPO_ROOT
-from helao.helpers.version_info import git_env, ref_hashes, unpushed_commits
 
 TRACKED_DEPLOYS = {"base", "test", "__pycache__"}
 ENV_FILE_PATTERNS = (
@@ -23,6 +22,9 @@ ENV_FILE_PATTERNS = (
 
 
 def git(repo, *args, input=None):
+    # CLI modules import only stdlib at top; the first git() call loads this before any git process starts, so a pull cannot mix old and new helper code
+    from helao.helpers.version_info import git_env
+
     return subprocess.run(
         ["git", "-C", str(repo), *args],
         input=input,
@@ -152,6 +154,8 @@ def default_branch(repo):
 
 
 def switch_repo(repo, branch, force, fallback, root):
+    from helao.helpers.version_info import ref_hashes, unpushed_commits
+
     name = label(repo, root)
     remote = f"refs/remotes/origin/{branch}"
     local = f"refs/heads/{branch}"

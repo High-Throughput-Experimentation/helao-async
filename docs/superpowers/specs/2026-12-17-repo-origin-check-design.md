@@ -41,7 +41,7 @@ page and in `helao status`.
 | key | type | meaning |
 |---|---|---|
 | `branch` | str or None | current branch; `None` when HEAD is detached |
-| `upstream` | str or None | `@{u}` short name, e.g. `origin/unstable`; `None` when unset |
+| `upstream` | str or None | upstream short name, e.g. `origin/unstable`; `None` when unset |
 | `ahead` | int or None | `len(unpushed_commits(repo, "HEAD", upstream))` |
 | `behind` | int or None | `rev-list --count HEAD..@{u}` |
 | `rewritten` | int or None | commits in `HEAD` not on the current upstream, minus `ahead`: commits once on origin and since dropped by a force-push |
@@ -51,6 +51,9 @@ page and in `helao status`.
 - Counts compare the checkout's current HEAD, not the HEAD launched. A
   launched-versus-current mismatch stays the job of the existing `drift` flag.
 - Detached HEAD or no upstream: counts are `None`.
+- The upstream comes from a locale-free `git for-each-ref` with
+  `%(upstream:track)`. `[gone]` with the tracking ref really deleted means no
+  upstream; a broken tracking ref gives `error` = `broken upstream ref`.
 - Local git only (`rev-list`, `reflog`, `rev-parse`), never the index. Runs under
   `_git`'s 10 s timeout. Never raises.
 
@@ -69,10 +72,13 @@ import UI code):
 
 ### Non-interactive git
 
-`_git` and every `git fetch` in `helao/cli/git_ops.py` run with
-`GIT_TERMINAL_PROMPT=0` and `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` added to
-the inherited environment. A host without credentials fails fast instead of
-hanging on a prompt. One constant, `GIT_NONINTERACTIVE_ENV`, in `version_info`.
+Local git calls run with `GIT_TERMINAL_PROMPT=0` added to the inherited
+environment. Network calls (fetch, pull) use `git_env(repo)`, which also sets
+`GCM_INTERACTIVE=never` and `GIT_SSH_COMMAND` = the existing command (the env
+var, else the repo's `core.sshCommand`, else `ssh`) + ` -o BatchMode=yes`. It
+leaves `GIT_SSH_COMMAND` unset when only `GIT_SSH` is configured. A host without
+credentials fails fast instead of hanging on a prompt. There is no
+`GIT_NONINTERACTIVE_ENV` constant.
 
 ### Background fetch in the launcher
 
@@ -117,9 +123,11 @@ which the page reads live (section 2).
     3 x `fetch_minutes` (from the config; 10 when absent; no staleness warning
     when 0).
 - **Remote hosts table:** rendered only when an online server reports a host
-  other than the launch host. One row per (host, repo): host, repo, branch,
-  status, as of, from the first online server on that host. A payload without
-  the upstream fields (older code) shows `n/a`.
+  other than the launch host. External servers (config entries with no code
+  key) count too, and are the only ones that can run on another host. One row
+  per (host, repo): host, repo, branch, status, as of, from the first online
+  server on that host. A payload without the upstream fields (older code) shows
+  `n/a`.
 
 ### `helao status`
 
@@ -146,8 +154,8 @@ checkout /path/to/helao-async  (fetched 12:04, 7 min ago)
 ## 3. Errors and compatibility
 
 - `upstream_state` never raises; a git failure or timeout fills `error` and
-  leaves the other fields `None`. The page shows `n/a` with the reason as a
-  tooltip; the CLI prints `unknown (<reason>)`.
+  leaves the other fields `None`. The page and the CLI both show
+  `unknown (<reason>)`.
 - The fetch thread is a daemon and never blocks `CTRL-x` or launcher exit.
 - A server on older code answers `/versions` without upstream fields; the page
   shows `n/a` and never errors.

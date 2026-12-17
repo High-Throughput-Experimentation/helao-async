@@ -65,7 +65,7 @@ There is no project-wide build step for the Python side. Tests are a mix of pyte
 - `update` — pull the parent and nested deployment repos with `--ff-only`; refuses a dirty repo, and `--force` resets it first.
 - `switch [<deploy>] <branch>` — resets the branch to `origin/<branch>`; refuses to drop unpushed commits or dirty changes without `--force`, which discards them.
 - `env update`, `env repin` — refresh the env (hands off to `setup_env` after Python exits), regenerate the pins.
-- `list`, `status`, `stop`, `logs` — configs, running groups, stop a group, follow the JSONL logs.
+- `list`, `status`, `stop`, `logs` — configs, running groups (plus the checkout's repos against origin: `--fetch` to fetch first, `--no-repos` to omit), stop a group, follow the JSONL logs.
 
 `launch.bat` has no verb: for another env, run `python <repo>/launch.py <prefix>` in an env you activated yourself.
 
@@ -77,7 +77,7 @@ An optional second UI stack, opt-in per config via a `reflex:` server key alongs
 
 `/runners` lists and launches runner scripts from `helao/deploy/<deployment>/runners/`, where the deployment is the one holding the config; the contract, launcher and Stop semantics are in `helao/core/runners/runner.md`.
 
-`/versions` (Admin) shows which code each server loaded: the launch record `launch.py` writes to `STATES/launch_<prefix>.json` (launch time, parent `hlo_version`, each repo's HEAD), then per server its `hlo_version`, start time, and commit/date/modified for its module, drivers and (orchestrators) experiment/sequence library files. FastAPI servers answer `POST /versions`; Bokeh and Reflex servers write `STATES/versions_<key>.json`, read only while its PID is the process that wrote it. It fetches on mount and Refresh only. A server whose `hlo_version` differs from the launch record's is flagged `drift`. On a host without git, `hlo_version` falls back to `{hostname}_{YYMMDD}`, so a server restarted on a later day than the launch reads `drift`. Spec: `docs/superpowers/specs/2026-12-17-versions-page-design.md`.
+`/versions` (Admin) shows which code each server loaded: the launch record `launch.py` writes to `STATES/launch_<prefix>.json` (launch time, parent `hlo_version`, each repo's HEAD), then per server its `hlo_version`, start time, and commit/date/modified for its module, drivers and (orchestrators) experiment/sequence library files. FastAPI servers answer `POST /versions`; Bokeh and Reflex servers write `STATES/versions_<key>.json`, read only while its PID is the process that wrote it. It fetches on mount and Refresh only. A server whose `hlo_version` differs from the launch record's is flagged `drift`. The repos table also shows each launch-host repo's branch against its upstream (`ahead`/`behind`/`rewritten upstream`), as of the repo's last fetch; the launcher fetches (never pulls) every `version_check.fetch_minutes` (default 10, 0 = off), and a remote host's repos come from its servers' `/versions`. Spec: `docs/superpowers/specs/2026-12-17-repo-origin-check-design.md`. On a host without git, `hlo_version` falls back to `{hostname}_{YYMMDD}`, so a server restarted on a later day than the launch reads `drift`. Spec: `docs/superpowers/specs/2026-12-17-versions-page-design.md`.
 
 Read `helao/ui/reflex/CLAUDE.md` before editing anything under `helao/ui/reflex/`. The bundle stamp, the mixin rule for panel state, the lazy-`add_page` trap, the WebGL context cap, and the paged-queue index rules live there, and each one fails silently.
 

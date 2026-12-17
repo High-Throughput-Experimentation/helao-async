@@ -145,3 +145,12 @@ def test_launch_help_prints_usage_without_running_launch(monkeypatch, capsys, fl
     assert cli.main(["launch", flag]) == 0
     assert capsys.readouterr().out.startswith("usage: helao launch")
     assert seen == []
+
+
+def test_status_flags_parse():
+    from helao.cli.__main__ import build_parser
+
+    ns = build_parser().parse_args(["status", "--fetch", "--no-repos"])
+    assert ns.fetch and ns.no_repos
+    ns = build_parser().parse_args(["status"])
+    assert not ns.fetch and not ns.no_repos

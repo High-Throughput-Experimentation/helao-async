@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import json
 import pickle
+import subprocess
+from datetime import datetime, timedelta  # noqa: F401
 
 import pytest
 
@@ -89,13 +91,23 @@ def test_status_exit_codes(monkeypatch, capsys):
     from helao.helpers import group_scan
 
     monkeypatch.setattr(group_scan, "scan", lambda: {})
-    assert group_ops.status(argparse.Namespace(prefix=None, stale=False)) == 1
+    assert (
+        group_ops.status(
+            argparse.Namespace(prefix=None, stale=False, fetch=False, no_repos=True)
+        )
+        == 1
+    )
     assert "no running helao groups" in capsys.readouterr().out
     monkeypatch.setattr(
         group_scan, "scan", lambda: {"sim": Group("sim", "sim", {"A": 1}, [9])}
     )
     monkeypatch.setattr(group_ops, "_conf", lambda token: {})
-    assert group_ops.status(argparse.Namespace(prefix=None, stale=False)) == 0
+    assert (
+        group_ops.status(
+            argparse.Namespace(prefix=None, stale=False, fetch=False, no_repos=True)
+        )
+        == 0
+    )
     assert "monitor: attached" in capsys.readouterr().out
 
 
@@ -631,3 +643,70 @@ def test_tail_new_falls_back_to_path_when_inode_is_zero(tmp_path, monkeypatch):
     with open(f, "a", encoding="utf-8") as fh:
         fh.write(_jl(1))
     assert [r["msg"] for r in group_ops.tail_new(tmp_path, offsets)] == ["m1"]
+
+
+from helao.cli.tests.test_git_ops import (
+    git_identity,
+    make_origin,
+    sh,
+)  # noqa: F401,E402
+
+
+def test_status_prints_checkout_block(monkeypatch, capsys):
+    from helao.helpers import group_scan
+
+    monkeypatch.setattr(group_scan, "scan", lambda: {})
+    monkeypatch.setattr(
+        group_ops, "checkout_block", lambda root, fetch=False: f"CHECKOUT {fetch}"
+    )
+    ns = argparse.Namespace(prefix=None, stale=False, fetch=True, no_repos=False)
+    assert group_ops.status(ns) == 1  # exit code unchanged with no group
+    assert "CHECKOUT True" in capsys.readouterr().out
+    ns.no_repos = True
+    group_ops.status(ns)
+    assert "CHECKOUT" not in capsys.readouterr().out
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    bare, _ = make_origin(tmp_path, "parent", {"a.txt": "a\n"})
+    root = tmp_path / "root"
+    subprocess.run(["git", "clone", "-q", str(bare), str(root)], check=True)
+    nbare, _ = make_origin(tmp_path, "dep", {"b.txt": "b\n"})
+    nested = root / "helao" / "deploy" / "dep"
+    subprocess.run(["git", "clone", "-q", str(nbare), str(nested)], check=True)
+    return root, nested
+
+
+def test_checkout_block_never_fetched_then_fetched(checkout):
+    root, _ = checkout
+    out = group_ops.checkout_block(root)
+    assert out.splitlines()[0] == f"checkout {root}  (never fetched)"
+    out = group_ops.checkout_block(root, fetch=True)
+    head, *rows = out.splitlines()
+    assert head.startswith(f"checkout {root}  (fetched ") and "0 min ago" in head
+    assert [r.split()[0] for r in rows] == ["root", "dep"]
+    assert all(r.rstrip().endswith("up to date") for r in rows)
+    assert all("main" in r and "origin/main" in r for r in rows)
+
+
+def test_checkout_block_fetch_failure_one_line(checkout):
+    root, nested = checkout
+    sh(nested, "remote", "set-url", "origin", str(root.parent / "missing.git"))
+    lines = group_ops.checkout_block(root, fetch=True).splitlines()
+    assert sum("dep: fetch failed:" in ln for ln in lines) == 1
+
+
+def test_checkout_block_without_git(checkout, monkeypatch):
+    root, _ = checkout
+    monkeypatch.setenv("PATH", "")
+    lines = group_ops.checkout_block(root).splitlines()
+    assert lines[0].endswith("(never fetched)")
+    assert all("unknown (" in ln for ln in lines[1:]) and len(lines) == 3
+
+
+def test_ago():
+    assert group_ops._ago(30) == "0 min ago"
+    assert group_ops._ago(7 * 60) == "7 min ago"
+    assert group_ops._ago(3 * 3600) == "3 h ago"
+    assert group_ops._ago(3 * 86400) == "3 d ago"
