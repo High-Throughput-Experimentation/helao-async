@@ -85,12 +85,20 @@ def _flag(value, cls: str) -> rx.Component:
 
 
 def _repo_row(r: list[str]) -> rx.Component:
-    return rx.table.row(*(rx.table.cell(r[i]) for i in range(4)))
+    return rx.table.row(
+        rx.table.cell(r[0]),
+        rx.table.cell(r[1]),
+        rx.table.cell(_when(r[2])),
+        rx.table.cell(r[3]),
+    )
 
 
 def _server_row(r: list[str]) -> rx.Component:
     return rx.table.row(
-        *(rx.table.cell(r[i]) for i in range(5)),
+        *(rx.table.cell(r[i]) for i in range(4)),
+        rx.table.cell(
+            rx.cond(r[5] != "", rx.text(r[4], class_name=GROUP_ERROR_TEXT_CLASS), r[4])
+        ),
         rx.table.cell(_flag(r[5], GROUP_ERROR_TEXT_CLASS)),
         rx.table.cell(_when(r[6])),
     )

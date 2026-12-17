@@ -23,3 +23,14 @@ def test_versions_page_renders():
 
     configure_versions({"root": "/nonexistent", "servers": {}})
     versions_page().render()
+
+
+def test_versions_rows_render_with_data():
+    from helao.ui.reflex.versions import _repo_row, _server_row
+
+    import reflex as rx
+
+    rx.vstack(
+        _repo_row(["r", "abc", "2026-01-01T00:00:00+00:00", ""]),
+        _server_row(["k", "h:1", "action", "online", "abc", "drift", ""]),
+    ).render()
