@@ -101,3 +101,32 @@ def process_started_at(pid: Optional[int] = None) -> Optional[str]:
     except Exception:
         return None
     return datetime.fromtimestamp(ts).astimezone().isoformat()
+
+
+def launch_record_path(states_dir: str, config_prefix: str) -> str:
+    return os.path.join(states_dir, f"launch_{config_prefix}.json")
+
+
+def write_launch_record(
+    states_dir: str, config_prefix: str, repo_root: str = REPO_ROOT
+) -> Optional[str]:
+    """Record when this group was launched and from which commits.
+
+    Best-effort: returns the path, or None when it could not be written.
+    """
+    from helao.core.version import get_hlo_version
+
+    record = {
+        "config_prefix": config_prefix,
+        "launched_at": datetime.now().astimezone().isoformat(),
+        "hlo_version": get_hlo_version(repo_root),
+        "repos": repo_heads(repo_root),
+    }
+    try:
+        os.makedirs(states_dir, exist_ok=True)
+        path = launch_record_path(states_dir, config_prefix)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=2)
+        return path
+    except Exception:
+        return None

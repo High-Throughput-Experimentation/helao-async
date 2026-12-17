@@ -1641,7 +1641,7 @@ def launcher(
     )
     # Before anything is launched: refuse to start on top of a group that is
     # still serving, unless the operator said which way to resolve it.
-    resolve_existing_group(
+    members = resolve_existing_group(
         pidd=pidd,
         confDict=confDict,
         reconnect=reconnect,
@@ -1654,6 +1654,15 @@ def launcher(
         raise Exception(f"Configuration for '{confPrefix}' is invalid.")
     else:
         LAUNCH_LOGGER.info(f"Configuration for '{confPrefix}' is valid.")
+
+    # The launch record anchors the /versions page's drift check. A reconnect
+    # to live members is the same group run, and a visualizer-only launcher
+    # shares the config with the full one: neither may overwrite it.
+    if not (reconnect and members) and extraopt not in ("liveonly", "gpvis"):
+        from helao.helpers.version_info import write_launch_record
+
+        if write_launch_record(str(helaodirs.states_root), confPrefix) is None:
+            LAUNCH_LOGGER.warning("could not write the launch record")
 
     launch_server_groups(
         pidd=pidd,
