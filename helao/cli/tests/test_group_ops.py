@@ -382,7 +382,9 @@ def test_logs_skips_ledger_and_reads_gz(tmp_path, monkeypatch, capsys):
     logdir = tmp_path / "LOGS"
     logdir.mkdir()
     line = '{"ts": "2026-12-17T12:00:00+00:00", "level": "INFO", "server": "ORCH", "logger": "x", "pid": 1, "seq": %d, "msg": "%s"}\n'
-    with gzip.open(logdir / "helao_sim.1.jsonl.gz", "wt", encoding="utf-8") as f:
+    with gzip.open(
+        logdir / "helao_sim_20261217T115900.jsonl.gz", "wt", encoding="utf-8"
+    ) as f:
         f.write(line % (1, "from-gz"))
     (logdir / "artifacts_sim.jsonl").write_text(
         line % (2, "from-ledger"), encoding="utf-8"
@@ -419,3 +421,106 @@ def test_tail_new_reads_only_appended_complete_lines(tmp_path):
 def test_find_pager_prefers_env(monkeypatch):
     monkeypatch.setenv("PAGER", "most")
     assert group_ops.find_pager() == ["most"]
+
+
+def _jl(i):
+    return '{"ts": "2026-12-17T12:00:00+00:00", "msg": "m%d"}\n' % i
+
+
+def test_tail_new_follows_rotation_by_inode(tmp_path):
+    live = tmp_path / "helao_sim.jsonl"
+    live.write_text("".join(_jl(i) for i in range(1000)), encoding="utf-8")
+    offsets = {}
+    group_ops.tail_new(tmp_path, offsets, start_at_end=True)
+    with open(live, "a", encoding="utf-8") as fh:
+        fh.write(_jl(1000))
+    live.rename(tmp_path / "helao_sim_20261217T120000.jsonl")
+    live.write_text(_jl(1001), encoding="utf-8")
+    got = group_ops.tail_new(tmp_path, offsets)
+    assert sorted(r["msg"] for r in got) == ["m1000", "m1001"]
+
+
+def test_find_pager_splits_and_survives_missing_git(monkeypatch):
+    monkeypatch.setenv("PAGER", "less -S")
+    assert group_ops.find_pager() == ["less", "-S"]
+    monkeypatch.delenv("PAGER")
+    monkeypatch.setattr(group_ops.shutil, "which", lambda name: None)
+    monkeypatch.setattr(group_ops.os, "name", "nt")
+
+    def nogit(*a, **k):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(group_ops.subprocess, "run", nogit)
+    assert group_ops.find_pager() is None
+
+
+def _ns(**kw):
+    d = dict(
+        prefix="sim",
+        server=None,
+        level=None,
+        since=None,
+        grep=None,
+        follow=False,
+        no_pager=True,
+    )
+    d.update(kw)
+    return argparse.Namespace(**d)
+
+
+def test_logs_bad_arguments_rc2(tmp_path, monkeypatch, capsys):
+    from helao.helpers import group_scan
+
+    monkeypatch.setattr(group_scan, "scan", lambda: {})
+    for bad in ({"level": "foo"}, {"since": "yesterdayish"}, {"grep": "("}):
+        assert group_ops.logs(_ns(**bad)) == 2
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_logs_since_skips_old_files_and_dedupes_follow(tmp_path, monkeypatch, capsys):
+    import os
+    import time
+
+    from helao.helpers import group_scan
+
+    logdir = tmp_path / "LOGS"
+    logdir.mkdir()
+    old = logdir / "helao_sim_20200101T000000.jsonl"
+    old.write_text(_jl(1).replace("12:00:00", "12:00:00"), encoding="utf-8")
+    os.utime(old, (1, 1))
+    monkeypatch.setattr(group_scan, "scan", lambda: {})
+    monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": str(tmp_path)})
+    seen = {}
+    from helao.helpers import log_jsonl
+
+    real = log_jsonl.read_logs
+
+    def spy(d, *a, **k):
+        seen.update(k)
+        return real(d, *a, **k)
+
+    monkeypatch.setattr(log_jsonl, "read_logs", spy)
+    assert group_ops.logs(_ns(since="1h")) == 0
+    assert seen.get("min_mtime", 0) > time.time() - 7200
+
+
+def test_logs_pager_oserror_and_quit(tmp_path, monkeypatch, capsys):
+    from helao.helpers import group_scan
+
+    logdir = tmp_path / "LOGS"
+    logdir.mkdir()
+    (logdir / "helao_sim.jsonl").write_text(
+        '{"ts": "2026-12-17T12:00:00+00:00", "level": "INFO", "server": "S", '
+        '"logger": "x", "pid": 1, "seq": 1, "msg": "hi"}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(group_scan, "scan", lambda: {})
+    monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": str(tmp_path)})
+    monkeypatch.setattr(group_ops.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(group_ops, "find_pager", lambda: ["nonexistent-pager"])
+    shown = []
+    import pydoc
+
+    monkeypatch.setattr(pydoc, "pager", lambda text: shown.append(text))
+    assert group_ops.logs(_ns(no_pager=False)) == 0
+    assert "hi" in shown[0]

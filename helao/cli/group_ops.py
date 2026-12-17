@@ -6,7 +6,9 @@ import json
 import os
 import pickle
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -326,10 +328,13 @@ def format_record(r, color):
 
 def find_pager():
     if os.environ.get("PAGER"):
-        return [os.environ["PAGER"]]
+        return shlex.split(os.environ["PAGER"], posix=os.name != "nt")
     less = shutil.which("less")
     if not less and os.name == "nt":  # Git for Windows ships less.exe
-        r = subprocess.run(["git", "--exec-path"], capture_output=True, text=True)
+        try:
+            r = subprocess.run(["git", "--exec-path"], capture_output=True, text=True)
+        except OSError:  # git not on PATH
+            return None
         if r.returncode == 0:  # <git>/mingw64/libexec/git-core
             cand = Path(r.stdout.strip()).parents[2] / "usr" / "bin" / "less.exe"
             less = str(cand) if cand.is_file() else None
@@ -345,19 +350,27 @@ def _live_files(log_dir):
 
 
 def tail_new(log_dir, offsets, start_at_end=False):
-    """Complete records appended to the live .jsonl files since the last call."""
+    """Complete records appended to the live .jsonl files since the last call.
+
+    Offsets are keyed by (device, inode) so a rotated file, renamed in place,
+    keeps its offset and only its unread tail is returned.
+    """
     out = []
     for p in _live_files(log_dir):
-        size = p.stat().st_size
-        if p not in offsets:
-            offsets[p] = size if start_at_end else 0
-        if size < offsets[p]:  # rotated
-            offsets[p] = 0
-        with open(p, "rb") as f:
-            f.seek(offsets[p])
-            data = f.read()
+        try:
+            st = p.stat()
+            key = (st.st_dev, st.st_ino)
+            if key not in offsets:
+                offsets[key] = st.st_size if start_at_end else 0
+            if st.st_size < offsets[key]:  # truncated
+                offsets[key] = 0
+            with open(p, "rb") as f:
+                f.seek(offsets[key])
+                data = f.read()
+        except OSError:  # gzipped away or deleted meanwhile
+            continue
         complete = data[: data.rfind(b"\n") + 1]
-        offsets[p] += len(complete)
+        offsets[key] += len(complete)
         for ln in complete.splitlines():
             try:
                 out.append(json.loads(ln))
@@ -382,10 +395,38 @@ def _pick_prefix(prefix):
     return None
 
 
+def _rec_key(r):
+    return (
+        r.get("server"),
+        r.get("logger", ""),
+        r.get("pid"),
+        r.get("seq"),
+        _as_dt(r["ts"]).timestamp(),
+    )
+
+
+def _parse_args(ns):
+    """(keep filter, since) or None after a usage error on stderr."""
+    try:
+        if ns.level and ns.level.upper() not in LEVELS:
+            raise ValueError(
+                f"unknown level {ns.level}; use one of {', '.join(LEVELS)}"
+            )
+        since = parse_since(ns.since, datetime.now(timezone.utc)) if ns.since else None
+        return make_filter(ns.server, ns.level, since, ns.grep), since
+    except (ValueError, re.error) as exc:
+        print(f"helao logs: {exc}", file=sys.stderr)
+        return None
+
+
 def logs(ns):
     from helao.helpers import group_scan
     from helao.helpers.log_jsonl import read_logs
 
+    parsed = _parse_args(ns)
+    if not parsed:
+        return 2
+    keep, since = parsed
     prefix = _pick_prefix(ns.prefix)
     if not prefix:
         return 2
@@ -394,45 +435,60 @@ def logs(ns):
     if not log_dir.is_dir():
         print(f"helao logs: no log directory {log_dir}", file=sys.stderr)
         return 1
-    since = parse_since(ns.since, datetime.now(timezone.utc)) if ns.since else None
-    keep = make_filter(ns.server, ns.level, since, ns.grep)
-    tty = sys.stdout.isatty() and not ns.no_pager
-    df = read_logs(log_dir)
-    lines = [format_record(r, tty) for r in df.to_dict("records") if keep(r)]
+    color = sys.stdout.isatty()
     offsets = {}
-    if ns.follow:
+    if ns.follow:  # snapshot first: records written while history loads are tailed
         tail_new(log_dir, offsets, start_at_end=True)
-    pager = find_pager() if tty else None
+    df = read_logs(log_dir, min_mtime=since.timestamp() if since else None)
+    shown = {_rec_key(r) for r in df.tail(2000).to_dict("records")}
+    pager_ok = color and not ns.no_pager
+    lines = [format_record(r, color) for r in df.to_dict("records") if keep(r)]
+    pager = find_pager() if pager_ok else None
+    proc = None
     if pager:
         if ns.follow and Path(pager[0]).stem == "less":
             pager = [*pager, "+F"]
-        proc = subprocess.Popen(
-            pager, stdin=subprocess.PIPE, text=True, encoding="utf-8"
-        )
+        env = dict(os.environ)
+        env.setdefault("LESS", "R")
+        try:
+            proc = subprocess.Popen(
+                pager, stdin=subprocess.PIPE, text=True, encoding="utf-8", env=env
+            )
+        except OSError as exc:
+            print(f"helao logs: cannot run pager {pager[0]}: {exc}", file=sys.stderr)
+    if proc:
         out = proc.stdin
-    elif tty and not ns.follow:
+    elif pager_ok and not ns.follow:
         import pydoc
 
         pydoc.pager("\n".join(lines))
         return 0
     else:
-        proc, out = None, sys.stdout
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(errors="replace")
+        out = sys.stdout
+    old_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN) if proc else None
     try:
         out.write("\n".join(lines) + ("\n" if lines else ""))
         out.flush()
         while ns.follow and (proc is None or proc.poll() is None):
-            new = [format_record(r, tty) for r in tail_new(log_dir, offsets) if keep(r)]
+            new = [
+                format_record(r, color)
+                for r in tail_new(log_dir, offsets)
+                if _rec_key(r) not in shown and keep(r)
+            ]
             if new:
                 out.write("\n".join(new) + "\n")
                 out.flush()
             time.sleep(1.0)
-    except (BrokenPipeError, KeyboardInterrupt):
+    except (OSError, KeyboardInterrupt):  # OSError: the user quit the pager
         pass
     finally:
         if proc:
             try:
                 proc.stdin.close()
-            except BrokenPipeError:
+            except OSError:
                 pass
             proc.wait()
+            signal.signal(signal.SIGINT, old_sigint)
     return 0

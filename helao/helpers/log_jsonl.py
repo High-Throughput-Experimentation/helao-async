@@ -660,7 +660,9 @@ def _read_one(p: Path):
     return pd.DataFrame(good) if good else None
 
 
-def read_logs(log_dir, server=None, *, ledger: bool = False):
+def read_logs(
+    log_dir, server=None, *, ledger: bool = False, min_mtime: float | None = None
+):
     """All JSONL records under ``log_dir`` as one DataFrame sorted by ``ts``.
 
     Reads live and rotated (``.gz``) files; ``ledger=True`` reads only the
@@ -668,7 +670,8 @@ def read_logs(log_dir, server=None, *, ledger: bool = False):
     dropped on ``(server, logger, pid, seq, ts)``: loggers of one process count
     ``seq`` separately and share ``server``, and pid and seq alone repeat when a
     PID is reused by a later process. Records written before ``logger`` existed
-    have none; it reads as ``""`` for them.
+    have none; it reads as ``""`` for them. ``min_mtime`` skips files last
+    modified before that epoch time, unparsed.
     """
     import pandas as pd
 
@@ -679,7 +682,8 @@ def read_logs(log_dir, server=None, *, ledger: bool = False):
         if p.name.startswith("artifacts_") != ledger:
             continue
         try:
-            if not p.stat().st_size:
+            st = p.stat()
+            if not st.st_size or (min_mtime is not None and st.st_mtime < min_mtime):
                 continue
             df = _read_one(p)
         except (EOFError, zlib.error) as exc:
