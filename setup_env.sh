@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Create or update the helao environment, then install the packages of the
 # given station config prefixes. Conda (env `helao`) is the default; --pixi
-# selects a per-host pixi workspace in .helao-env/. update_env.sh runs this
+# selects a per-host pixi workspace in .helao-env/. `helao env update` runs this
 # with HELAO_ENV_MODE=update, which takes the backend from the host: pixi when
 # .helao-env/pixi.toml and pixi.lock exist (the rule activate_helao.sh uses),
 # else conda. Spec: docs/superpowers/specs/2026-12-07-conda-default-pixi-optional-design.md

@@ -1,7 +1,7 @@
 @echo off
 rem Create or update the helao environment, then install the packages of the
 rem given station config prefixes. Conda (env helao) is the default; --pixi
-rem selects a per-host pixi workspace in .helao-env\. update_env.bat runs this
+rem selects a per-host pixi workspace in .helao-env\. `helao env update` runs this
 rem with HELAO_ENV_MODE=update, which takes the backend from the host: pixi
 rem when .helao-env\pixi.toml and pixi.lock exist, else conda.
 setlocal

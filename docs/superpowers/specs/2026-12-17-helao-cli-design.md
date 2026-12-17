@@ -114,8 +114,8 @@ working through the deprecated-prefix path until they are updated to pass
 
 `setup_env.sh`/`.bat` write the launcher on every run (the last checkout set up
 wins) and add its directory to the user PATH once if it is missing: a line in
-`~/.profile` on Linux, `setx` on the user PATH on Windows (never the machine
-PATH). The launcher handles `--repo <path>` only as its first argument and
+`~/.profile` on Linux, the user PATH in the registry on Windows (never the
+machine PATH; see "Deviations and decisions made during execution"). The launcher handles `--repo <path>` only as its first argument and
 otherwise passes every argument through unchanged.
 
 ## Subcommands
@@ -124,7 +124,7 @@ otherwise passes every argument through unchanged.
 |---|---|
 | `help [<verb>]` | (new) |
 | `list [--all]` | (new) |
-| `launch <prefix> [extraopt] [flags]` | `helao.sh`/`.bat <prefix>`, `launch.bat` |
+| `launch <prefix> [extraopt] [flags]` | `helao.sh`/`.bat <prefix>` (`launch.bat` has no verb: `python <repo>/launch.py <prefix>` in an env you activated yourself) |
 | `ipython [args]` | `hipy.bat` |
 | `update [--force]` | `update.sh`/`.bat` |
 | `switch [<deploy>] <branch> [--force]` | `switch.sh`/`.bat`, `reset_unstable.bat` (`switch unstable`) |
@@ -302,6 +302,41 @@ group still running and `stop` both use it, so there is one matcher.
 - `--no-pager`, or stdout not a terminal, prints to stdout.
 - `-f` without `less` falls back to polling the JSONL file and printing new
   records.
+
+## Deviations and decisions made during execution
+
+Where an earlier section of this document says otherwise, this section wins.
+
+1. `launch.bat` is not replaced by `helao launch`. Its purpose is launching from
+   an already active other env, without activation. `helao help` lists it under
+   "removed without a command" with `python <repo>/launch.py <prefix>`.
+2. The Windows user PATH is edited through the registry, not `setx`: `setx`
+   truncates at 1024 characters and would copy the machine PATH into the user
+   PATH. `setup_env.bat` writes the value as `REG_EXPAND_SZ`, so existing
+   `%VAR%` entries stay unexpanded.
+3. `helao.sh`/`.bat` prepend their own repo to `PYTHONPATH`, so
+   `--repo <other checkout>` cannot import the CLI from whatever checkout the
+   env's `PYTHONPATH` names. They run `python -P -m helao.cli`: `-P` keeps the
+   current directory off `sys.path`.
+4. `helao.bat` gains `setlocal`: activation does not leak into the calling cmd.
+   `activate_helao.bat` is the way to get an activated cmd. Its python line ends
+   with `goto :eof`, so cmd never reads on past the line when git has rewritten
+   the file.
+5. `status` prints no deployment column (the scan knows the config token, not
+   its deployment).
+6. The verb/config guard lives once in `helao/cli/tests/` and globs every
+   `helao/deploy/*/configs`, so it covers every deployment present on the host
+   that runs the sweep.
+7. `update` resets (`reset --hard`) only with `--force`. Without it, `update`
+   refuses a dirty repo and pulls `--ff-only`.
+8. `switch --force` discards local changes and unpushed commits.
+9. `stop` goes through the launcher (the monitor) first on Linux. On Windows it
+   runs the pid-file shutdown sweep (`launch.shutdown_live_members`, unchanged
+   for each `pids_<prefix>_*.pck`) first, then signals by PID whatever the scan
+   still finds. It waits up to 180 s. `shutdown_live_members` is not
+   refactored.
+10. `logs -f` keys its read offsets by file identity, not by path, so it follows
+    a file across rotation.
 
 ## Other changes
 
