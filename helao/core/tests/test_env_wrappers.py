@@ -682,7 +682,7 @@ def test_helao_bat_python_line_closes_with_exit_outside_the_if():
     py = [ln for ln in lines if ln.startswith("python ")]
     assert len(py) == 1 and lines[-2:][0] == py[0]  # last statement of the file
     assert py[0].startswith("python -P -m helao.cli %* & (if ")
-    assert py[0].endswith(")) & exit /b")
+    assert py[0].endswith(")) & goto :eof")
 
 
 def test_batch_files_keep_crlf():
@@ -712,3 +712,16 @@ def test_path_launcher_repo_flag_needs_a_path(repo, tmp_path):
     _run([str(repo / "setup_env.sh"), "--pixi"], env, repo)
     r = _run([str(home / ".local/bin/helao"), "--repo"], env, tmp_path)
     assert r.returncode == 2 and "--repo needs a path" in r.stderr
+
+
+def test_helao_cmd_template_repo_flag_needs_a_path():
+    t = (REPO / "helao/cli/launchers/helao.cmd.in").read_bytes().decode()
+    assert 'if "%~2"=="" (echo helao: --repo needs a path 1>&2 & exit /b 2)' in t
+    assert 'if /i not "%~1"=="--repo" goto :eof' in t
+
+
+def test_setup_env_bat_path_script_is_guarded_and_warnings_quoted():
+    t = (REPO / "setup_env.bat").read_bytes().decode()
+    assert '-c "try { $b = $env:LBIN;' in t and '} catch { exit 1 }"' in t
+    assert 'echo WARNING: could not add "%LBIN%" to the user PATH' in t
+    assert 'echo WARNING: could not write "%LBIN%\\helao.cmd"' in t

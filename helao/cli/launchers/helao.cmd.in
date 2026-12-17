@@ -5,7 +5,8 @@ setlocal
 set "HELAO_R=@HELAO_REPO@"
 if defined HELAO_REPO set "HELAO_R=%HELAO_REPO%"
 if /i not "%~1"=="--repo" "%HELAO_R%\helao.bat" %*
-if /i not "%~1"=="--repo" exit /b
+if /i not "%~1"=="--repo" goto :eof
+if "%~2"=="" (echo helao: --repo needs a path 1>&2 & exit /b 2)
 set "HELAO_R=%~2"
 shift
 shift

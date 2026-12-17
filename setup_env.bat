@@ -114,8 +114,8 @@ exit /b %RC%
 set "LBIN=%USERPROFILE%\.local\bin"
 if not exist "%LBIN%" mkdir "%LBIN%"
 powershell -NoProfile -ExecutionPolicy ByPass -c "$t = [IO.File]::ReadAllText($env:HA_DIR + '\helao\cli\launchers\helao.cmd.in'); [IO.File]::WriteAllText($env:LBIN + '\helao.cmd', $t.Replace('@HELAO_REPO@', $env:HA_DIR.Replace('%%', '%%%%')))"
-if errorlevel 1 echo WARNING: could not write %LBIN%\helao.cmd 1>&2
-powershell -NoProfile -ExecutionPolicy ByPass -c "$b = $env:LBIN; $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); $p = $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); if (($p -split ';') -notcontains $b) { $k.SetValue('Path', (($p.TrimEnd(';'), $b) -join ';').TrimStart(';'), 'ExpandString'); [Environment]::SetEnvironmentVariable('HELAO_PATH_BCAST', $null, 'User'); Write-Output ('added ' + $b + ' to the user PATH; open a new terminal to use helao') }; $k.Close()"
-if errorlevel 1 echo WARNING: could not add %LBIN% to the user PATH 1>&2
+if errorlevel 1 echo WARNING: could not write "%LBIN%\helao.cmd" 1>&2
+powershell -NoProfile -ExecutionPolicy ByPass -c "try { $b = $env:LBIN; $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); $p = $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); if (($p -split ';') -notcontains $b) { $k.SetValue('Path', (($p.TrimEnd(';'), $b) -join ';').TrimStart(';'), 'ExpandString'); [Environment]::SetEnvironmentVariable('HELAO_PATH_BCAST', $null, 'User'); Write-Output ('added ' + $b + ' to the user PATH; open a new terminal to use helao') }; $k.Close() } catch { exit 1 }"
+if errorlevel 1 echo WARNING: could not add "%LBIN%" to the user PATH 1>&2
 echo.
 echo 'helao' environment %HELAO_ENV_MODE% is complete
