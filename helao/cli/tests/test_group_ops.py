@@ -4,7 +4,6 @@ from pathlib import Path
 import json
 import pickle
 import subprocess
-from datetime import datetime, timedelta  # noqa: F401
 
 import pytest
 

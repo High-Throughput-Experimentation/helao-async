@@ -8,8 +8,10 @@ docs/superpowers/specs/2026-12-17-repo-origin-check-design.md.
 """
 
 import json
+import math
 import os
 import subprocess
+import sys
 from datetime import datetime
 from functools import lru_cache
 from glob import glob
@@ -23,6 +25,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(helao.__file__)))
 _NONE = {"path": None, "hash": None, "date": None, "modified": None}
 
 FETCH_TIMEOUT_S = 60
+DEFAULT_FETCH_MINUTES = 10.0
 _UPSTREAM_KEYS = (
     "branch",
     "upstream",
@@ -49,6 +52,7 @@ def _run(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=10,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
@@ -311,6 +315,12 @@ def fetch_repo(repo: str, timeout: float = FETCH_TIMEOUT_S) -> Optional[str]:
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            # no console window: ssh/GCM children must not attach to the launcher's
+            creationflags=(
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                if sys.platform == "win32"
+                else 0
+            ),
         )
     except subprocess.TimeoutExpired:
         return f"timed out after {timeout:g} s"
@@ -321,6 +331,26 @@ def fetch_repo(repo: str, timeout: float = FETCH_TIMEOUT_S) -> Optional[str]:
     lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
     fatal = next((ln for ln in lines if ln.startswith("fatal:")), None)
     return fatal or (lines[0] if lines else f"exit {r.returncode}")
+
+
+def fetch_minutes(cfg: dict, log=None) -> float:
+    """``version_check.fetch_minutes`` from a world config; 10 when the block
+    or value is malformed (warned via ``log``)."""
+    vc = cfg.get("version_check")
+    if not isinstance(vc, dict):
+        if vc is not None and log:
+            log.warning(f"version_check={vc!r} is not a mapping; using defaults.")
+        vc = {}
+    raw = vc.get("fetch_minutes", DEFAULT_FETCH_MINUTES)
+    try:
+        minutes = float(raw)
+        if math.isfinite(minutes):
+            return minutes
+    except (TypeError, ValueError):
+        pass
+    if log:
+        log.warning(f"version_check.fetch_minutes={raw!r} is not a number; using 10.")
+    return DEFAULT_FETCH_MINUTES
 
 
 def fetch_loop(repos, interval_s: float, stop, log, fetch=None) -> None:
@@ -351,9 +381,13 @@ def _repos_with_upstream() -> dict:
 
 
 def base_payload(
-    server_key: str, group: str, server_module_file: Optional[str]
+    server_key: str,
+    group: str,
+    server_module_file: Optional[str],
+    upstream: bool = True,
 ) -> dict:
-    """Fields every server reports, over /versions or in its snapshot."""
+    """Fields every server reports, over /versions or in its snapshot.
+    ``upstream=False`` reports cached HEADs only (no upstream scan)."""
     from helao.core.version import hlo_version
 
     return {
@@ -362,7 +396,7 @@ def base_payload(
         "hlo_version": hlo_version,
         "started_at": process_started_at(),
         "pid": os.getpid(),
-        "repos": _repos_with_upstream(),
+        "repos": _repos_with_upstream() if upstream else _own_repo_heads(),
         "server_module": (
             {**file_commit(server_module_file)} if server_module_file else dict(_NONE)
         ),
@@ -383,7 +417,9 @@ def write_versions_snapshot(
         os.makedirs(states_dir, exist_ok=True)
         path = versions_snapshot_path(states_dir, server_key)
         with open(path, "w", encoding="utf-8") as f:
-            json.dump(base_payload(server_key, group, server_module_file), f)
+            json.dump(
+                base_payload(server_key, group, server_module_file, upstream=False), f
+            )
         return path
     except Exception:
         return None

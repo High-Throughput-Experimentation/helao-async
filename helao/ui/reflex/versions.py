@@ -53,17 +53,22 @@ class VersionsState(rx.State):
                 self.busy = False
             raise
         launch = view["launch"] or {}
-        async with self:
-            self.servers = V.server_rows(view)
-            self.code = V.code_rows(view)
-            self.repos = V.repo_rows(view)
-            self.remote = V.remote_rows(view)
-            self.prefix = V.config_prefix(world)
-            self.launched_at = launch.get("launched_at") or ""
-            self.launch_hlo = launch.get("hlo_version") or ""
-            self.note = "" if view["launch"] else NO_RECORD
-            self.fetched_at = datetime.now().astimezone().isoformat()
-            self.busy = False
+        try:
+            async with self:
+                self.servers = V.server_rows(view)
+                self.code = V.code_rows(view)
+                self.repos = V.repo_rows(view)
+                self.remote = V.remote_rows(view)
+                self.prefix = V.config_prefix(world)
+                self.launched_at = launch.get("launched_at") or ""
+                self.launch_hlo = launch.get("hlo_version") or ""
+                self.note = "" if view["launch"] else NO_RECORD
+                self.fetched_at = datetime.now().astimezone().isoformat()
+                self.busy = False
+        except BaseException:
+            async with self:
+                self.busy = False
+            raise
 
 
 def _when(value) -> rx.Component:

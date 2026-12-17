@@ -76,7 +76,11 @@ from helao.helpers.parent_death import (
 )
 from helao.helpers.reflex_urls import local_backend_url
 from helao.helpers.time_utils import get_ntp_time
-from helao.helpers.version_info import discover_git_repos, fetch_loop
+from helao.helpers.version_info import (
+    discover_git_repos,
+    fetch_loop,
+    fetch_minutes,
+)
 
 
 def cprint(text, color, attrs=()):
@@ -2160,12 +2164,7 @@ def start_repo_fetch(config, extraopt, helao_repo_root, log):
     so it cannot trigger a hot-reload restart. None when off (fetch_minutes 0,
     or a visualizer-only launcher, whose group's full launcher already fetches
     the same checkout)."""
-    raw = (config.get("version_check") or {}).get("fetch_minutes", 10)
-    try:
-        minutes = float(raw)
-    except (TypeError, ValueError):
-        log.warning(f"version_check.fetch_minutes={raw!r} is not a number; using 10.")
-        minutes = 10.0
+    minutes = fetch_minutes(config, log)
     if minutes <= 0 or not wants_collector(extraopt):
         return None
     t = threading.Thread(

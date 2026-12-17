@@ -140,3 +140,36 @@ def test_git_passes_no_optional_locks(monkeypatch):
     monkeypatch.setattr(vi.subprocess, "run", fake)
     vi._git(".", "status")
     assert seen[0][:2] == ["git", "--no-optional-locks"]
+
+
+@pytest.mark.parametrize("block", [True, 5, "x", [1]])
+def test_fetch_minutes_non_dict_block(block):
+    assert vi.fetch_minutes({"version_check": block}) == 10.0
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), "x", None])
+def test_fetch_minutes_bad_value(value):
+    assert vi.fetch_minutes({"version_check": {"fetch_minutes": value}}) == 10.0
+
+
+def test_fetch_minutes_configured():
+    assert vi.fetch_minutes({"version_check": {"fetch_minutes": 2}}) == 2.0
+    assert vi.fetch_minutes({}) == 10.0
+
+
+def test_snapshot_skips_upstream_scan(tmp_path, monkeypatch):
+    import json
+
+    def boom(*a, **k):
+        raise AssertionError("upstream scan")
+
+    monkeypatch.setattr(vi, "upstream_states", boom)
+    p = vi.write_versions_snapshot(str(tmp_path), "VIS", "visualizer", __file__)
+    assert p
+    repos = json.load(open(p, encoding="utf-8"))["repos"]
+    assert repos and all("fetched_at" not in r for r in repos.values())
+
+
+def test_base_payload_default_has_upstream():
+    repos = vi.base_payload("K", "g", None)["repos"]
+    assert repos and all("fetched_at" in r for r in repos.values())

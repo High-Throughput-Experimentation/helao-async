@@ -18,6 +18,8 @@ import psutil
 
 from helao.core.error import ErrorCodes
 from helao.helpers.version_info import (
+    DEFAULT_FETCH_MINUTES,
+    fetch_minutes,
     launch_record_path,
     upstream_states,
     upstream_text,
@@ -29,18 +31,7 @@ CODE_KEYS = ("fast", "bokeh", "reflex")
 GROUP_ORDER = ("orchestrator", "action", "visualizer", "operator")
 PID_TOLERANCE_S = 2.0
 ASK_TIMEOUT_S = 15.0  # connect=5 s only; the read wait is unbounded
-DEFAULT_FETCH_MINUTES = 10.0
 STALE_FACTOR = 3  # "as of" warns past 3 missed fetch intervals
-
-
-def fetch_minutes(world_cfg: dict) -> float:
-    raw = (world_cfg.get("version_check") or {}).get(
-        "fetch_minutes", DEFAULT_FETCH_MINUTES
-    )
-    try:
-        return float(raw)
-    except (TypeError, ValueError):
-        return DEFAULT_FETCH_MINUTES
 
 
 def is_local_host(host: str) -> bool:

@@ -22,7 +22,9 @@ ENV_FILE_PATTERNS = (
 
 
 def git(repo, *args, input=None):
-    # CLI modules import only stdlib at top; the first git() call loads this before any git process starts, so a pull cannot mix old and new helper code
+    # CLI modules import only stdlib at top; the first git() call loads this
+    # before any git process starts, so a pull cannot mix old and new helper
+    # code
     from helao.helpers.version_info import git_env
 
     return subprocess.run(

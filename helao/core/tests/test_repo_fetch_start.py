@@ -53,3 +53,15 @@ def test_bad_value_warns_and_uses_default(calls, caplog):
         start({"version_check": {"fetch_minutes": "often"}})
     assert calls[0][1] == 600.0
     assert "fetch_minutes" in caplog.text
+
+
+@pytest.mark.parametrize("block", [True, 5, "x", [1]])
+def test_non_dict_block_uses_default(calls, block):
+    assert start({"version_check": block}) is not None
+    assert calls[0][1] == 600.0
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_non_finite_value_uses_default(calls, value):
+    assert start({"version_check": {"fetch_minutes": value}}) is not None
+    assert calls[0][1] == 600.0
