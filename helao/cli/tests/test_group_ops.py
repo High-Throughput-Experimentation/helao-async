@@ -338,3 +338,84 @@ def test_stop_leaves_other_groups_pid_files(monkeypatch, tmp_path):
     assert run_stop() == 0
     pidds = [c[1] for c in calls if c[0] == "pidd"]
     assert pidds == ["pids_sim_.pck", "pids_sim_nolive.pck"]
+
+
+import gzip
+from datetime import datetime, timedelta, timezone
+
+
+def rec(ts, level="INFO", server="ORCH", msg="hello"):
+    return {"ts": ts, "level": level, "server": server, "logger": "x", "msg": msg}
+
+
+def test_parse_since():
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    assert group_ops.parse_since("30m", now) == now - timedelta(minutes=30)
+    assert group_ops.parse_since("2d", now) == now - timedelta(days=2)
+    assert group_ops.parse_since("2026-12-17T10:00:00+00:00", now) == now - timedelta(
+        hours=2
+    )
+
+
+def test_make_filter():
+    t = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    keep = group_ops.make_filter(server="ORCH", level="warning", since=t, grep="mot.r")
+    assert keep(rec(t, "ERROR", msg="motor stall"))
+    assert not keep(rec(t, "INFO", msg="motor stall"))
+    assert not keep(rec(t, "ERROR", server="SIM", msg="motor stall"))
+    assert not keep(rec(t - timedelta(seconds=1), "ERROR", msg="motor stall"))
+    assert not keep(rec(t, "ERROR", msg="pump"))
+    assert group_ops.make_filter(None, None, None, None)(rec(t))
+
+
+def test_format_record_colours_only_non_info():
+    t = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    assert "\x1b[" not in group_ops.format_record(rec(t), color=True)
+    line = group_ops.format_record(rec(t, "ERROR"), color=True)
+    assert line.startswith("\x1b[38;2;") and line.endswith("\x1b[0m") and "ORCH" in line
+    assert "\x1b[" not in group_ops.format_record(rec(t, "ERROR"), color=False)
+
+
+def test_logs_skips_ledger_and_reads_gz(tmp_path, monkeypatch, capsys):
+    from helao.helpers import group_scan
+
+    logdir = tmp_path / "LOGS"
+    logdir.mkdir()
+    line = '{"ts": "2026-12-17T12:00:00+00:00", "level": "INFO", "server": "ORCH", "logger": "x", "pid": 1, "seq": %d, "msg": "%s"}\n'
+    with gzip.open(logdir / "helao_sim.1.jsonl.gz", "wt", encoding="utf-8") as f:
+        f.write(line % (1, "from-gz"))
+    (logdir / "artifacts_sim.jsonl").write_text(
+        line % (2, "from-ledger"), encoding="utf-8"
+    )
+    monkeypatch.setattr(group_scan, "scan", lambda: {})
+    monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": str(tmp_path)})
+    ns = argparse.Namespace(
+        prefix="sim",
+        server=None,
+        level=None,
+        since=None,
+        grep=None,
+        follow=False,
+        no_pager=True,
+    )
+    assert group_ops.logs(ns) == 0
+    out = capsys.readouterr().out
+    assert "from-gz" in out and "from-ledger" not in out
+
+
+def test_tail_new_reads_only_appended_complete_lines(tmp_path):
+    f = tmp_path / "helao_sim.jsonl"
+    f.write_text(
+        '{"ts": "2026-12-17T12:00:00+00:00", "msg": "old"}\n', encoding="utf-8"
+    )
+    offsets = {}
+    group_ops.tail_new(tmp_path, offsets, start_at_end=True)
+    with open(f, "a", encoding="utf-8") as fh:
+        fh.write('{"ts": "2026-12-17T12:00:01+00:00", "msg": "new"}\n{"ts": "2026')
+    got = group_ops.tail_new(tmp_path, offsets)
+    assert [r["msg"] for r in got] == ["new"]
+
+
+def test_find_pager_prefers_env(monkeypatch):
+    monkeypatch.setenv("PAGER", "most")
+    assert group_ops.find_pager() == ["most"]

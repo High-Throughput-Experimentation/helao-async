@@ -2,10 +2,16 @@
 
 import contextlib
 import io
+import json
 import os
 import pickle
+import re
+import shutil
+import subprocess
 import sys
+import time
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from helao.cli import REPO_ROOT
@@ -258,4 +264,175 @@ def stop(ns):
         print(msg, file=sys.stderr)
         return 1
     print(f"stopped {prefix}")
+    return 0
+
+
+LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "ALERT"]
+_SPAN = re.compile(r"^(\d+)([smhd])$")
+
+
+def parse_since(text, now):
+    m = _SPAN.match(text)
+    if m:
+        unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m[2]]
+        return now - timedelta(**{unit: int(m[1])})
+    t = datetime.fromisoformat(text)
+    return (t if t.tzinfo else t.astimezone()).astimezone(timezone.utc)
+
+
+def _as_dt(ts):
+    if isinstance(ts, str):
+        ts = datetime.fromisoformat(ts)
+    return ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else ts
+
+
+def make_filter(server, level, since, grep):
+    floor = LEVELS.index(level.upper()) if level else 0
+    pattern = re.compile(grep) if grep else None
+
+    def keep(r):
+        if server and r.get("server") != server:
+            return False
+        if (
+            floor
+            and (LEVELS.index(r["level"]) if r.get("level") in LEVELS else 0) < floor
+        ):
+            return False
+        if since and _as_dt(r["ts"]) < since:
+            return False
+        return not pattern or bool(pattern.search(str(r.get("msg", ""))))
+
+    return keep
+
+
+def _ansi(hex_color):
+    r, g, b = (int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
+    return f"\x1b[38;2;{r};{g};{b}m"
+
+
+def format_record(r, color):
+    ts = _as_dt(r["ts"]).astimezone()
+    line = (
+        f"{ts:%Y-%m-%d %H:%M:%S} {r.get('level', ''):<8} {r.get('server', ''):<12} "
+        f"{r.get('logger', '')}: {r.get('msg', '')}"
+    )
+    if not color or r.get("level") == "INFO":  # INFO keeps the terminal's own colour
+        return line
+    from helao.ui.shared.palette import LOG_LEVEL_TEXT
+
+    c = LOG_LEVEL_TEXT.get(r.get("level"))
+    return f"{_ansi(c)}{line}\x1b[0m" if c else line
+
+
+def find_pager():
+    if os.environ.get("PAGER"):
+        return [os.environ["PAGER"]]
+    less = shutil.which("less")
+    if not less and os.name == "nt":  # Git for Windows ships less.exe
+        r = subprocess.run(["git", "--exec-path"], capture_output=True, text=True)
+        if r.returncode == 0:  # <git>/mingw64/libexec/git-core
+            cand = Path(r.stdout.strip()).parents[2] / "usr" / "bin" / "less.exe"
+            less = str(cand) if cand.is_file() else None
+    return [less, "-R"] if less else None
+
+
+def _live_files(log_dir):
+    return [
+        p
+        for p in sorted(log_dir.glob("*.jsonl"))
+        if not p.name.startswith("artifacts_")
+    ]
+
+
+def tail_new(log_dir, offsets, start_at_end=False):
+    """Complete records appended to the live .jsonl files since the last call."""
+    out = []
+    for p in _live_files(log_dir):
+        size = p.stat().st_size
+        if p not in offsets:
+            offsets[p] = size if start_at_end else 0
+        if size < offsets[p]:  # rotated
+            offsets[p] = 0
+        with open(p, "rb") as f:
+            f.seek(offsets[p])
+            data = f.read()
+        complete = data[: data.rfind(b"\n") + 1]
+        offsets[p] += len(complete)
+        for ln in complete.splitlines():
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                continue
+    return out
+
+
+def _pick_prefix(prefix):
+    from helao.helpers import group_scan
+
+    if prefix:
+        return Path(prefix.replace("\\", "/")).stem
+    choices = sorted(set(group_scan.scan()) | recorded_prefixes())
+    if len(choices) == 1:
+        return choices[0]
+    print(
+        "helao logs: name a prefix: "
+        + (", ".join(choices) or "none running or recorded"),
+        file=sys.stderr,
+    )
+    return None
+
+
+def logs(ns):
+    from helao.helpers import group_scan
+    from helao.helpers.log_jsonl import read_logs
+
+    prefix = _pick_prefix(ns.prefix)
+    if not prefix:
+        return 2
+    g = group_scan.scan().get(prefix)
+    log_dir = config_dir(_conf(g.config if g else prefix), "LOGS")
+    if not log_dir.is_dir():
+        print(f"helao logs: no log directory {log_dir}", file=sys.stderr)
+        return 1
+    since = parse_since(ns.since, datetime.now(timezone.utc)) if ns.since else None
+    keep = make_filter(ns.server, ns.level, since, ns.grep)
+    tty = sys.stdout.isatty() and not ns.no_pager
+    df = read_logs(log_dir)
+    lines = [format_record(r, tty) for r in df.to_dict("records") if keep(r)]
+    offsets = {}
+    if ns.follow:
+        tail_new(log_dir, offsets, start_at_end=True)
+    pager = find_pager() if tty else None
+    if pager:
+        if ns.follow and Path(pager[0]).stem == "less":
+            pager = [*pager, "+F"]
+        proc = subprocess.Popen(
+            pager, stdin=subprocess.PIPE, text=True, encoding="utf-8"
+        )
+        out = proc.stdin
+    elif tty and not ns.follow:
+        import pydoc
+
+        pydoc.pager("\n".join(lines))
+        return 0
+    else:
+        proc, out = None, sys.stdout
+    try:
+        out.write("\n".join(lines) + ("\n" if lines else ""))
+        out.flush()
+        while ns.follow and (proc is None or proc.poll() is None):
+            new = [format_record(r, tty) for r in tail_new(log_dir, offsets) if keep(r)]
+            if new:
+                out.write("\n".join(new) + "\n")
+                out.flush()
+            time.sleep(1.0)
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass
+    finally:
+        if proc:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            proc.wait()
     return 0
