@@ -8,7 +8,9 @@ from helao.cli import git_ops
 
 
 def sh(cwd, *args):
-    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    r = subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8"
+    )
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
 
@@ -62,9 +64,10 @@ def station(tmp_path):
     )
     root = tmp_path / "helao-async"
     subprocess.run(["git", "clone", "-q", str(pbare), str(root)], check=True)
-    dbare, dwork = make_origin(tmp_path, "priv", {"d.txt": "d\n"})
+    dbare, dwork = make_origin(tmp_path, "nested", {"d.txt": "d\n"})
     subprocess.run(
-        ["git", "clone", "-q", str(dbare), str(root / "helao/deploy/priv")], check=True
+        ["git", "clone", "-q", str(dbare), str(root / "helao/deploy/nested")],
+        check=True,
     )
     (root / "helao/deploy/plain").mkdir()
     return {
@@ -82,7 +85,7 @@ def ns(**kw):
 
 def test_repos_lists_parent_and_nested_only(station, capsys):
     root = station["root"]
-    assert git_ops.repos(root) == [root, root / "helao/deploy/priv"]
+    assert git_ops.repos(root) == [root, root / "helao/deploy/nested"]
     out = capsys.readouterr().out
     assert "skipping plain: not a git repo (run helao env update)" in out
     assert "base" not in out and "test" not in out
@@ -92,20 +95,22 @@ def test_update_pulls_every_repo(station):
     push_change(station["pwork"], station["pbare"], "a.txt", "a2\n")
     push_change(station["dwork"], station["dbare"], "d.txt", "d2\n")
     assert git_ops.update(ns(), root=station["root"]) == 0
-    assert (station["root"] / "a.txt").read_text() == "a2\n"
-    assert (station["root"] / "helao/deploy/priv/d.txt").read_text() == "d2\n"
+    assert (station["root"] / "a.txt").read_text(encoding="utf-8") == "a2\n"
+    assert (station["root"] / "helao/deploy/nested/d.txt").read_text(
+        encoding="utf-8"
+    ) == "d2\n"
 
 
 def test_dirty_repo_refuses_and_changes_nothing(station, capsys):
     root = station["root"]
     push_change(station["pwork"], station["pbare"], "a.txt", "a2\n")
-    (root / "helao/deploy/priv/d.txt").write_text("local\n", encoding="utf-8")
+    (root / "helao/deploy/nested/d.txt").write_text("local\n", encoding="utf-8")
     before = sh(root, "rev-parse", "HEAD")
     assert git_ops.update(ns(), root=root) == 1
     assert sh(root, "rev-parse", "HEAD") == before
-    assert (root / "helao/deploy/priv/d.txt").read_text() == "local\n"
+    assert (root / "helao/deploy/nested/d.txt").read_text(encoding="utf-8") == "local\n"
     err = capsys.readouterr().err
-    assert "priv" in err and "d.txt" in err and "--force" in err
+    assert "helao/deploy/nested" in err and "d.txt" in err and "--force" in err
 
 
 def test_force_discards_and_pulls(station):
@@ -113,7 +118,7 @@ def test_force_discards_and_pulls(station):
     (root / "a.txt").write_text("local\n", encoding="utf-8")
     push_change(station["pwork"], station["pbare"], "a.txt", "a2\n")
     assert git_ops.update(ns(force=True), root=root) == 0
-    assert (root / "a.txt").read_text() == "a2\n"
+    assert (root / "a.txt").read_text(encoding="utf-8") == "a2\n"
 
 
 def test_untracked_files_are_not_dirty(station):
@@ -129,27 +134,59 @@ def test_diverged_repo_fails_others_still_update(station, capsys):
     push_change(station["pwork"], station["pbare"], "a.txt", "theirs\n")
     push_change(station["dwork"], station["dbare"], "d.txt", "d2\n")
     assert git_ops.update(ns(), root=root) == 1
-    assert (root / "helao/deploy/priv/d.txt").read_text() == "d2\n"
+    assert (root / "helao/deploy/nested/d.txt").read_text(encoding="utf-8") == "d2\n"
     out = capsys.readouterr()
     assert "FAIL" in out.out and "pull --ff-only" in out.err
 
 
 def test_update_reports_repo_without_upstream(station, capsys):
-    priv = station["root"] / "helao/deploy/priv"
-    sh(priv, "checkout", "-q", "--detach")
+    nested = station["root"] / "helao/deploy/nested"
+    sh(nested, "checkout", "-q", "--detach")
     push_change(station["pwork"], station["pbare"], "a.txt", "a2\n")
     assert git_ops.update(ns(), root=station["root"]) == 1
-    assert (station["root"] / "a.txt").read_text() == "a2\n"
+    assert (station["root"] / "a.txt").read_text(encoding="utf-8") == "a2\n"
     assert "FAIL" in capsys.readouterr().out
 
 
 def test_env_file_change_prints_hint(station, capsys):
     push_change(station["pwork"], station["pbare"], "requirements.txt", "y\n")
-    git_ops.update(ns(), root=station["root"])
+    assert git_ops.update(ns(), root=station["root"]) == 0
     assert "env files changed: run helao env update" in capsys.readouterr().out
 
 
 def test_no_hint_without_env_change(station, capsys):
     push_change(station["pwork"], station["pbare"], "a.txt", "a2\n")
-    git_ops.update(ns(), root=station["root"])
+    assert git_ops.update(ns(), root=station["root"]) == 0
     assert "env files changed" not in capsys.readouterr().out
+
+
+def test_pinned_file_change_prints_hint(station, capsys):
+    push_change(station["pwork"], station["pbare"], "helao_pinned_linux-64.yml", "y\n")
+    assert git_ops.update(ns(), root=station["root"]) == 0
+    assert "env files changed: run helao env update" in capsys.readouterr().out
+
+
+def test_no_reset_without_force(station, monkeypatch):
+    root = station["root"]
+    monkeypatch.setattr(git_ops, "refuse_dirty", lambda *a: False)
+    (root / "a.txt").write_text("local\n", encoding="utf-8")
+    git_ops.update(ns(), root=root)
+    assert (root / "a.txt").read_text(encoding="utf-8") == "local\n"
+
+
+def test_failing_git_status_refuses_even_with_force(station, monkeypatch, capsys):
+    root = station["root"]
+    (root / "a.txt").write_text("local\n", encoding="utf-8")
+    real = git_ops.git
+
+    def fake(repo, *args):
+        if args[0] == "status":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: broken")
+        return real(repo, *args)
+
+    monkeypatch.setattr(git_ops, "git", fake)
+    before = sh(root, "rev-parse", "HEAD")
+    assert git_ops.update(ns(force=True), root=root) == 1
+    assert sh(root, "rev-parse", "HEAD") == before
+    assert (root / "a.txt").read_text(encoding="utf-8") == "local\n"
+    assert "fatal: broken" in capsys.readouterr().err

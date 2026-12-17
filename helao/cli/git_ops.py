@@ -16,6 +16,8 @@ ENV_FILE_PATTERNS = (
     "requirements*.txt",
     "helao_dev_*.yml",
     "environment*.yml",
+    "helao_pinned_*.yml",
+    "pip_env_*.yml",
 )
 
 
@@ -48,15 +50,28 @@ def label(repo, root):
 
 def dirty_files(repo):
     r = git(repo, "status", "--porcelain", "--untracked-files=no")
+    if r.returncode:
+        return None  # cannot tell what is dirty
     return [ln for ln in r.stdout.splitlines() if ln.strip()]
 
 
-def refuse_dirty(paths, force):
-    dirty = {p: f for p in paths if (f := dirty_files(p))}
+def refuse_dirty(paths, force, root):
+    """True means refused. A repo whose status fails is refused even with force."""
+    states = {p: dirty_files(p) for p in paths}
+    broken = [p for p, f in states.items() if f is None]
+    dirty = {p: f for p, f in states.items() if f}
+    for p in broken:
+        err = git(p, "status", "--porcelain", "--untracked-files=no").stderr.strip()
+        print(f"{label(p, root)}: git status failed:\n{err}", file=sys.stderr)
+    if broken:
+        print("nothing changed; cannot tell what would be lost", file=sys.stderr)
+        return True
     if not dirty or force:
         return False
     for p, files in dirty.items():
-        print(f"{p}: uncommitted changes to tracked files:", file=sys.stderr)
+        print(
+            f"{label(p, root)}: uncommitted changes to tracked files:", file=sys.stderr
+        )
         for f in files:
             print(f"  {f}", file=sys.stderr)
     print(
@@ -81,16 +96,15 @@ def env_files_changed(repo, old, new):
 
 def update(ns, root=REPO_ROOT):
     paths = repos(root)
-    if refuse_dirty(paths, ns.force):
+    if refuse_dirty(paths, ns.force, root):
         return 1
     rows, failed, env_changed = [], False, False
     for p in paths:
         old = head(p)
-        for args in (
-            ("fetch", "--prune", "--all"),
-            ("reset", "--hard"),
-            ("pull", "--ff-only"),
-        ):
+        steps = [("fetch", "--prune", "--all"), ("pull", "--ff-only")]
+        if ns.force:
+            steps.insert(1, ("reset", "--hard"))
+        for args in steps:
             r = git(p, *args)
             if r.returncode:
                 print(
