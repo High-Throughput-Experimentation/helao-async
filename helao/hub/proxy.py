@@ -35,12 +35,22 @@ _HOP = {
 }  # fmt: skip
 # upstream response headers that must not reach the browser on the hub origin
 _DROP_RESP = {"set-cookie", "service-worker-allowed", "clear-site-data"}
-_SET_RESP = {
-    "content-security-policy",
-    "x-content-type-options",
-}  # replaced on orch and bokeh routes
+# replaced on orch and bokeh routes
+_SET_RESP = {"content-security-policy", "x-content-type-options"}
+_HTML_CAP = 1 << 20  # a Bokeh server page is ~3 KB; anything bigger is not one
+_BOKEH_STATIC = re.compile(rb'\b(src|href)="/static/')
 # shortcut: one-week cap stands in for "no timeout" (tornado treats None as its 20 s default).
 _NO_TIMEOUT = 7 * 24 * 3600
+
+
+def rewrite_bokeh_html(body: bytes, mount: str) -> bytes:
+    """Point a Bokeh page's path-absolute ``/static/`` assets at the proxy mount.
+
+    Bokeh 3.10 server pages hold no other absolute path: BokehJS derives its
+    websocket URL from ``location.pathname``, so it follows the mount by itself.
+    """
+    prefix = mount.encode()
+    return _BOKEH_STATIC.sub(lambda m: m.group(1) + b'="' + prefix + b"/static/", body)
 
 
 def split_route(path: str) -> tuple[str, str, str]:
@@ -296,6 +306,10 @@ class _Http(_Route, web.RequestHandler):
         self._got_headers = False
         self._closed = False
         self._conn_holder = {}
+        self._html = None  # bytearray while buffering a Bokeh HTML page for rewrite
+        self._html_over = False
+        self._html_enc = ""
+        self._html_ctype = ""
         await super().prepare()
         if not self._finished:
             self.request.connection.set_max_body_size(1 << 40)
@@ -330,9 +344,8 @@ class _Http(_Route, web.RequestHandler):
 
     def on_connection_close(self):
         self._closed = True
-        self._conn_holder["closed"] = (
-            True  # a still-queued request aborts when it gets its slot
-        )
+        # a still-queued request aborts when it gets its slot
+        self._conn_holder["closed"] = True
         conn = self._conn_holder.get("conn")
         if conn is not None:
             conn.abort()
@@ -349,15 +362,21 @@ class _Http(_Route, web.RequestHandler):
             self._got_headers = True
             kind = self.target.kind
             if kind != "ui":  # station-served content shares the hub origin
-                if (
-                    kind == "orch"
-                ):  # no script runs there: neuter it (bokeh pages need script)
+                # no script runs on orch routes: neuter them (bokeh pages need script)
+                if kind == "orch":
                     self.set_header("Content-Security-Policy", "sandbox")
                 self.set_header("X-Content-Type-Options", "nosniff")
         elif ":" in line:
             k, _, v = line.partition(":")
             k, v = k.strip(), v.strip()
             low = k.lower()
+            if self.target.kind == "bokeh":
+                if low == "content-type":
+                    self._html_ctype = v.split(";", 1)[0].strip().lower()
+                elif low == "content-encoding":
+                    self._html_enc = v.lower()
+                elif low == "content-length" and self.request.method == "GET":
+                    return  # tornado sets it for a rewritten page, or chunks a stream
             if (
                 low in _HOP
                 or low in _DROP_RESP
@@ -365,6 +384,15 @@ class _Http(_Route, web.RequestHandler):
             ):
                 return
             self.add_header(k, self._rewrite_location(v) if low == "location" else v)
+        elif (
+            not line.strip()
+        ):  # end of headers: buffer a Bokeh page instead of streaming it
+            if (
+                self.target.kind == "bokeh"
+                and self.request.method == "GET"
+                and self._html_ctype == "text/html"
+            ):
+                self._html = bytearray()
 
     def _rewrite_location(self, loc):
         """Keep a station redirect on the proxy: path-absolute ``{prefix}/{dep}/{server}/...``."""
@@ -381,6 +409,13 @@ class _Http(_Route, web.RequestHandler):
         return f"{self.settings['prefix']}/{self.dep}/{self.server}{loc}"
 
     def _on_chunk(self, chunk):
+        if self._html is not None:
+            if len(self._html) + len(chunk) > _HTML_CAP:
+                self._html_over = True
+                self._html.clear()
+            elif not self._html_over:
+                self._html += chunk
+            return
         self.write(chunk)
         self.flush()
 
@@ -413,16 +448,33 @@ class _Http(_Route, web.RequestHandler):
             err = e
         if self._closed:
             return
+        if err is None and self._html is not None:
+            return self._finish_html()
         if err is None:
             return self.finish()
         log.warning("upstream %s/%s failed: %r", self.dep, self.server, err)
-        if self._got_headers:  # response already partly sent
+        if self._got_headers and self._html is None:  # response already partly sent
             return self.request.connection.close()
         self.clear()
         self.set_status(502)
         self.finish(
             f"upstream unavailable: deployment {self.dep!r} server {self.server!r}"
         )
+
+    def _finish_html(self):
+        if self._html_over or self._html_enc not in ("", "identity"):
+            why = (
+                "too large to rewrite"
+                if self._html_over
+                else "compressed; cannot rewrite"
+            )
+            self.clear()
+            self.set_status(502)
+            return self.finish(
+                f"Bokeh page {why}: deployment {self.dep!r} server {self.server!r}"
+            )
+        mount = f"{self.settings['prefix']}/{self.dep}/{self.server}"
+        self.finish(rewrite_bokeh_html(bytes(self._html), mount))
 
 
 class _Ws(_Route, websocket.WebSocketHandler):

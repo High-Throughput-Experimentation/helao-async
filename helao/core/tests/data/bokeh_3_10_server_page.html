@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Bokeh Application</title>
+    <style>
+      html, body {
+        box-sizing: border-box;
+        display: flow-root;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+      }
+    </style>
+<script src="/static/js/bokeh.min.js?v=b93164f2dcf13b8d1a3703faa97986016aca4bd34981deb3a74b95fe8813f19f1bfbce393a96e8bd28dde9854e2fd14bad5dfb8d0a6d1403dcb3525f9a068ceb"></script>
+<script src="/static/js/bokeh-gl.min.js?v=eca6978235ecbd3467fe8ddfc6d62d398ff22f4fd9bebb978e883969d4a55079d27ab35d410d2f996fa2716938a56532e19c61665a20d2926a3f4ee20ea1ae35"></script>
+<script src="/static/js/bokeh-widgets.min.js?v=b5a57436efbe5d0732b6edb5d54eeb4184e0fe8eddd82428db8b80c6c364d1658b9886cfd690f296d8600a3c872bb346f7b9ab76f61a00ce4adb9281521cd4c3"></script>
+<script src="/static/js/bokeh-tables.min.js?v=24361e5f61a60452c3613102b5a55402d8af8292f315bc6af95c33d4c380baceca3dd1c14b6f95ac347ab5a09a1bd2834ef34a26d9fa7f83cfdff1076e2f5728"></script>
+<script src="/static/js/bokeh-mathjax.min.js?v=64ecb57ef883db6118915afb11fde32cacf4d34bd4badf5265ad700f22086b68c7b7fd1cfbcdb408d6a715c99588486fdd9d8f8ec5fadbd69bcc9863304ce4d2"></script>
+<script>
+Bokeh.set_log_level("info");
+</script>
+  </head>
+  <body>
+    <div id="3531c9c4-569c-4468-bf65-8dc3261ef170" data-root-id="p1008" style="display: contents;"></div>
+  
+    <script type="application/json" id="ef33289b-47ab-4a10-b5e0-a7112a6d4f75">
+      {}
+    </script>
+    <script>
+      (function() {
+        const fn = function() {
+          Bokeh.safely(function() {
+            (function(root) {
+              function embed_document(root) {
+              const docs_json = document.getElementById('ef33289b-47ab-4a10-b5e0-a7112a6d4f75').textContent;
+              const render_items = [{"token":"eyJzZXNzaW9uX2lkIjogImZDTEU4MDByYlNjb29WZmltRG5lUGxNS1pHRUp2QnM0T091TGtvUFczNWxuIiwgInNlc3Npb25fZXhwaXJ5IjogMTc5NzU0NDY4OCwgIl9fYmtfX3psaWJfIjogImVOb2xqa0VLd2pBUVJhOVNabTJxVVNIYVhSSEJwUnNQVUpNaEhZd3prcVNMVW5wM0UyVldfXzNIWnhZWWNYQVlFM1ROQXIyMS1NbnF5bFljc1M4TXlDRm55ak5zR3JoSnlwWHB2V2wzNVhTblQyZGphdlZJR0ZYdmkxdUYtNXhIWVRYRkVPaTVQYlQ2V0oyTE1LUE5KRndkR3lRaHJJVmJrUmZoNzRNYWgtaW5keG42Z19VTHVFZ3lHQSJ9","roots":{"p1008":"3531c9c4-569c-4468-bf65-8dc3261ef170"},"root_ids":["p1008"],"use_for_title":true}];
+              root.Bokeh.embed.embed_items(docs_json, render_items);
+              }
+              if (root.Bokeh !== undefined) {
+                embed_document(root);
+              } else {
+                let attempts = 0;
+                const timer = setInterval(function(root) {
+                  if (root.Bokeh !== undefined) {
+                    clearInterval(timer);
+                    embed_document(root);
+                  } else {
+                    attempts++;
+                    if (attempts > 100) {
+                      clearInterval(timer);
+                      console.log("Bokeh: ERROR: Unable to run BokehJS code because BokehJS library is missing");
+                    }
+                  }
+                }, 10, root)
+              }
+            })(window);
+          });
+        };
+        if (document.readyState != "loading") fn();
+        else document.addEventListener("DOMContentLoaded", fn);
+      })();
+    </script>
+  </body>
+</html>

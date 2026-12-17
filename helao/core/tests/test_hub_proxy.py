@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import json
 import logging
+import pathlib
 import socket
 import ssl
 import threading
@@ -20,6 +21,7 @@ from helao.helpers import helao_ca
 from helao.hub.proxy import (
     forward_headers,
     make_app,
+    rewrite_bokeh_html,
     split_route,
     strip_token,
     upstream_ssl_context,
@@ -27,6 +29,10 @@ from helao.hub.proxy import (
 from helao.hub.registry import Target
 
 PREFIX = "/services/helao"
+FIXTURE = (
+    pathlib.Path(__file__).parent / "data" / "bokeh_3_10_server_page.html"
+).read_bytes()
+MOUNT = f"{PREFIX}/x/BK"
 
 
 def test_split_route():
@@ -184,6 +190,50 @@ class ProtoListWS(websocket.WebSocketHandler):
         self.write_message(json.dumps(self.offered))
 
 
+class BkPage(web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "text/html; charset=utf-8")
+        self.write(FIXTURE)
+
+    def head(self):
+        self.set_header("Content-Type", "text/html; charset=utf-8")
+        self.set_header("Content-Length", str(len(FIXTURE)))
+
+
+class BkPageUpper(web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "Text/HTML; Charset=UTF-8")
+        self.write(FIXTURE)
+
+
+class BkBig(web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "text/html")
+        self.write(b'<script src="/static/a.js"></script>' + b"x" * (1 << 20))
+
+
+class BkGz(web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "text/html")
+        self.set_header("Content-Encoding", "gzip")
+        self.write(b"\x1f\x8bnot-really-gzip")
+
+
+class BkJs(web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "application/javascript")
+        self.write(b"const t = '<script src=\"/static/x.js\">';")
+
+
+class BkCut(web.RequestHandler):
+    async def get(self):
+        self.set_header("Content-Type", "text/html")
+        self.set_header("Content-Length", "100000")
+        self.write(b"<html>" + b"y" * 1000)
+        await self.flush()
+        self.request.connection.close()
+
+
 class RecWS(websocket.WebSocketHandler):
     """Reports what the station received, then sends a namespaced socket.io packet."""
 
@@ -268,6 +318,12 @@ def env(tmp_path_factory):
             (r"/wsrec", RecWS),
             (r"/slowws", SlowWS),
             (r"/wsprotolist", ProtoListWS),
+            (r"/bkpage", BkPage),
+            (r"/bkpage_upper", BkPageUpper),
+            (r"/bkbig", BkBig),
+            (r"/bkgz", BkGz),
+            (r"/bkjs", BkJs),
+            (r"/bkcut", BkCut),
             (r"/leak", Leaky),
             (r"/redir/(.*)", Redir),
             (r"/.*", Echo),
@@ -1029,3 +1085,68 @@ def test_ws_bokeh_subprotocol_list_reaches_station(env):
     got, sel = asyncio.run(run())
     assert got == ["bokeh", "tok-123"]
     assert sel == "bokeh"
+
+
+def test_rewrite_bokeh_html_fixture():
+    out = rewrite_bokeh_html(FIXTURE, MOUNT)
+    assert out.count(f'src="{MOUNT}/static/'.encode()) == 5
+    assert b'"/static/' not in out
+    assert (
+        out.replace(f"{MOUNT}/static/".encode(), b"/static/") == FIXTURE
+    )  # nothing else changed
+
+
+def test_rewrite_bokeh_html_href_and_untouched_text():
+    body = (
+        b'<link href="/static/a.css"><a href="/other">x</a> text /static/ src=/static/y'
+    )
+    out = rewrite_bokeh_html(body, "/m")
+    assert (
+        out
+        == b'<link href="/m/static/a.css"><a href="/other">x</a> text /static/ src=/static/y'
+    )
+
+
+@pytest.mark.parametrize("path", ["/x/BK/bkpage", "/x/BK/bkpage_upper"])
+def test_bokeh_page_rewritten_through_proxy(env, path):
+    r, body = raw(env, path)
+    assert r.status == 200
+    assert body.count(f'src="{MOUNT}/static/'.encode()) == 5
+    assert int(r.getheader("Content-Length")) == len(body)
+    assert r.getheader("Content-Security-Policy") is None
+
+
+def test_bokeh_head_not_buffered(env):
+    c = http.client.HTTPConnection("127.0.0.1", env.proxy_port, timeout=30)
+    c.request("HEAD", f"{PREFIX}/x/BK/bkpage", headers={"X-User": "alice"})
+    r = c.getresponse()
+    r.read()
+    assert r.status == 200
+
+
+def test_bokeh_page_over_cap_is_502(env):
+    r, body = raw(env, "/x/BK/bkbig")
+    assert r.status == 502 and b"too large" in body
+    assert b"/static/" not in body
+
+
+def test_bokeh_compressed_page_is_502(env):
+    r, body = raw(env, "/x/BK/bkgz")
+    assert r.status == 502 and b"compressed" in body
+
+
+def test_bokeh_non_html_streams_unchanged(env):
+    r, body = raw(env, "/x/BK/bkjs")
+    assert r.status == 200
+    assert body == b"const t = '<script src=\"/static/x.js\">';"
+
+
+def test_bokeh_page_cut_midway_is_502(env):
+    r, body = raw(env, "/x/BK/bkcut")
+    assert r.status == 502
+
+
+def test_orch_html_not_rewritten(env):
+    r, body = raw(env, "/x/ORCH/bkpage")
+    assert body == FIXTURE
+    assert r.getheader("Content-Security-Policy") == "sandbox"
