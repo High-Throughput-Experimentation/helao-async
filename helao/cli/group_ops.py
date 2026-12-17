@@ -5,7 +5,6 @@ import io
 import os
 import pickle
 import sys
-import time
 from collections import Counter
 from pathlib import Path
 
@@ -151,9 +150,10 @@ def status(ns):
 
 
 def terminate(pids):
+    """SIGTERM, then kill after a grace period. Returns the pids it was denied."""
     import psutil
 
-    procs = []
+    procs, denied = [], []
     for pid in pids:
         try:
             p = psutil.Process(pid)
@@ -161,28 +161,56 @@ def terminate(pids):
             procs.append(p)
         except psutil.NoSuchProcess:
             pass
+        except psutil.AccessDenied:
+            denied.append(pid)
     _, alive = psutil.wait_procs(procs, timeout=7.0)  # Pidd.GRACEFUL_WAIT
     for p in alive:
-        p.kill()
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.AccessDenied:
+            denied.append(p.pid)
     psutil.wait_procs(alive, timeout=3.0)  # Pidd.FORCE_WAIT
+    return denied
 
 
-STOP_WAIT_SECONDS = 60
+# The launcher's worst-case teardown: two 30 s /shutdown sweeps plus Pidd.close.
+STOP_WAIT_SECONDS = 180
+IS_WINDOWS = os.name == "nt"
+# pids_<prefix>_<extraopt>.pck, for every extraopt launch.py acts on
+EXTRAOPTS = ("", "liveonly", "gpvis", "nolive", "actionvis")
 
 
-def _signal_term(pid):
+def _procs(pids):
+    import psutil
+
+    out = []
+    for pid in pids:
+        try:
+            out.append(psutil.Process(pid))
+        except psutil.NoSuchProcess:
+            pass
+    return out
+
+
+def _signal_term(proc):
+    """True when the process was signalled or already gone, False when denied."""
     import psutil
 
     try:
-        psutil.Process(pid).terminate()
+        proc.terminate()
     except psutil.NoSuchProcess:
         pass
+    except psutil.AccessDenied:
+        return False
+    return True
 
 
-def _alive(pid):
+def _wait(procs, timeout):
     import psutil
 
-    return psutil.pid_exists(pid)
+    psutil.wait_procs(procs, timeout=timeout)
 
 
 def stop(ns):
@@ -193,38 +221,41 @@ def stop(ns):
     if not g:
         print(f"no running group for {prefix} (helao status)", file=sys.stderr)
         return 1
-    monitors = list(g.monitors)
+    denied = []
+    monitors = _procs(g.monitors)
     left = g
-    if monitors:
-        # SIGTERM to the launcher runs its own ordered shutdown, like CTRL-x
-        print(f"stopping {prefix} through its launcher (pid {monitors})")
-        for pid in monitors:
-            _signal_term(pid)
-        for _ in range(int(STOP_WAIT_SECONDS)):
-            left = group_scan.scan().get(prefix)
-            if not left:
-                break
-            time.sleep(1)
+    # SIGTERM makes the launcher run its own ordered teardown (like CTRL-x). On
+    # Windows terminate() is TerminateProcess: no handler runs and the Job Object
+    # kills the servers without /shutdown, so there the pid-file teardown goes first.
+    if monitors and not IS_WINDOWS:
+        print(f"stopping {prefix} through its launcher (pid {g.monitors})")
+        denied += [m.pid for m in monitors if not _signal_term(m)]
+        _wait(monitors, STOP_WAIT_SECONDS)  # a monitor that exits has finished
+        left = group_scan.scan().get(prefix)
     if left and left.servers:
         conf = _conf(g.config)
         states = config_dir(conf, "STATES")
         launch = import_launch()
-        # Pidd(configPrefix=prefix) only acts on members whose cmdline names this
-        # prefix, so the glob also matching pids_<prefix>_x_*.pck is harmless.
-        for pck in sorted(states.glob(f"pids_{prefix}_*.pck")):
-            pidd = launch.Pidd(
-                pidFile=pck.name, pidPath=str(states), configPrefix=prefix
-            )
-            launch.shutdown_live_members(pidd, conf)
+        for name in EXTRAOPTS:
+            pck = states / f"pids_{prefix}_{name}.pck"
+            if pck.is_file():
+                pidd = launch.Pidd(
+                    pidFile=pck.name, pidPath=str(states), configPrefix=prefix
+                )
+                launch.shutdown_live_members(pidd, conf)
         left = group_scan.scan().get(prefix)
         if left:  # pid file lost or stale: signal what the scan still finds
-            terminate(list(left.servers.values()))
+            denied += terminate(list(left.servers.values()))
             left = group_scan.scan().get(prefix)
-    survivors = [pid for pid in monitors if _alive(pid)]
+    survivors = [m.pid for m in monitors if m.is_running()]
     if survivors:
-        terminate(survivors)
-    if left and left.servers:
-        print(f"could not stop {sorted(left.servers)}", file=sys.stderr)
+        denied += terminate(survivors)
+    if denied or (left and left.servers):
+        names = sorted(left.servers) if left else []
+        msg = f"could not stop {names}"
+        if denied:
+            msg += f" (access denied for pid {sorted(set(denied))})"
+        print(msg, file=sys.stderr)
         return 1
     print(f"stopped {prefix}")
     return 0

@@ -190,60 +190,151 @@ def test_stop_uses_pid_files_then_signals_leftovers(tmp_path, monkeypatch):
 
     monkeypatch.setattr(group_ops, "import_launch", lambda: FakeLaunch)
     monkeypatch.setattr(
-        group_ops, "terminate", lambda pids: calls.append(("kill", pids))
+        group_ops, "terminate", lambda pids: calls.append(("kill", pids)) or []
     )
     assert group_ops.stop(argparse.Namespace(prefix="sim")) == 0
     assert calls == [("pidd", "pids_sim_.pck", "sim"), ("shutdown",), ("kill", [2])]
 
 
-def test_stop_through_monitor(monkeypatch):
+class FakeProc:
+    def __init__(self, pid, calls, denied=False, exits=True):
+        self.pid, self.calls, self.denied, self.running = pid, calls, denied, True
+        self.exits = exits
+
+    def terminate(self):
+        import psutil
+
+        if self.denied:
+            raise psutil.AccessDenied(self.pid)
+        self.calls.append(("term", self.pid))
+        if self.exits:
+            self.running = False
+
+    def is_running(self):
+        return self.running
+
+
+def stub_stop(monkeypatch, tmp_path, scans, procs, calls, windows=False):
+    """Fake scan sequence (last item repeats), monitor procs and launch."""
     from helao.helpers import group_scan
 
-    scans = iter([{"sim": Group("sim", "sim", {"A": 1}, [9])}, {}])
-    monkeypatch.setattr(group_scan, "scan", lambda: next(scans))
-    calls = []
-    monkeypatch.setattr(
-        group_ops, "_signal_term", lambda pid: calls.append(("term", pid))
-    )
-    monkeypatch.setattr(group_ops, "_alive", lambda pid: False)
-    monkeypatch.setattr(
-        group_ops, "import_launch", lambda: pytest.fail("teardown used")
-    )
-    monkeypatch.setattr(
-        group_ops, "terminate", lambda pids: pytest.fail("terminate used")
-    )
-    monkeypatch.setattr(group_ops.time, "sleep", lambda s: None)
-    assert group_ops.stop(argparse.Namespace(prefix="sim")) == 0
-    assert calls == [("term", 9)]
-
-
-def test_stop_monitor_does_not_finish(tmp_path, monkeypatch):
-    from helao.helpers import group_scan
-
-    g = Group("sim", "sim", {"A": 1}, [9])
-    state = {"n": 0, "killed": False}
+    it = iter(scans)
+    last = [scans[-1]]
 
     def scan():
-        state["n"] += 1
-        return {} if state["killed"] else {"sim": g}
+        last[0] = next(it, last[0])
+        return last[0]
 
     monkeypatch.setattr(group_scan, "scan", scan)
-    (tmp_path / "STATES").mkdir()
+    (tmp_path / "STATES").mkdir(exist_ok=True)
     monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": str(tmp_path)})
-    monkeypatch.setattr(group_ops, "STOP_WAIT_SECONDS", 3)
-    monkeypatch.setattr(group_ops.time, "sleep", lambda s: None)
-    calls = []
+    monkeypatch.setattr(group_ops, "IS_WINDOWS", windows)
+    monkeypatch.setattr(group_ops, "_procs", lambda pids: procs)
+    monkeypatch.setattr(group_ops, "_wait", lambda ps, timeout: None)
+
+    class FakeLaunch:
+        class Pidd:
+            def __init__(self, pidFile, pidPath, configPrefix):
+                calls.append(("pidd", pidFile))
+
+        @staticmethod
+        def shutdown_live_members(pidd, conf):
+            calls.append(("shutdown",))
+
+    monkeypatch.setattr(group_ops, "import_launch", lambda: FakeLaunch)
     monkeypatch.setattr(
-        group_ops, "_signal_term", lambda pid: calls.append(("term", pid))
+        group_ops, "terminate", lambda pids: calls.append(("kill", pids)) or []
     )
-    monkeypatch.setattr(group_ops, "_alive", lambda pid: True)
-    monkeypatch.setattr(group_ops, "import_launch", lambda: type("L", (), {}))
 
-    def term(pids):
-        calls.append(("kill", pids))
-        if pids == [1]:
-            state["killed"] = True
 
-    monkeypatch.setattr(group_ops, "terminate", term)
-    assert group_ops.stop(argparse.Namespace(prefix="sim")) == 0
-    assert calls == [("term", 9), ("kill", [1]), ("kill", [9])]
+def run_stop():
+    return group_ops.stop(argparse.Namespace(prefix="sim"))
+
+
+def test_stop_through_monitor(monkeypatch, tmp_path):
+    calls = []
+    procs = [FakeProc(9, calls)]
+    g = Group("sim", "sim", {"A": 1}, [9])
+    stub_stop(monkeypatch, tmp_path, [{"sim": g}, {}], procs, calls)
+    assert run_stop() == 0
+    assert calls == [("term", 9)]  # no teardown, no terminate
+
+
+def test_stop_monitor_ignores_sigterm(monkeypatch, tmp_path):
+    calls = []
+    procs = [FakeProc(9, calls, exits=False)]
+    g = Group("sim", "sim", {}, [9])  # servers gone, launcher still up
+    stub_stop(monkeypatch, tmp_path, [{"sim": g}, {"sim": g}], procs, calls)
+    assert run_stop() == 0
+    assert calls == [("term", 9), ("kill", [9])]
+
+
+def test_stop_monitor_does_not_finish(monkeypatch, tmp_path):
+    calls = []
+    procs = [FakeProc(9, calls, exits=False)]
+    g = Group("sim", "sim", {"A": 1}, [9])
+    (tmp_path / "STATES").mkdir()
+    (tmp_path / "STATES" / "pids_sim_.pck").write_bytes(b"")
+    scans = [{"sim": g}, {"sim": g}, {"sim": g}, {}]
+    stub_stop(monkeypatch, tmp_path, scans, procs, calls)
+    assert run_stop() == 0
+    assert calls == [
+        ("term", 9),
+        ("pidd", "pids_sim_.pck"),
+        ("shutdown",),
+        ("kill", [1]),
+        ("kill", [9]),
+    ]
+
+
+def test_stop_access_denied(monkeypatch, tmp_path, capsys):
+    calls = []
+    procs = [FakeProc(9, calls, denied=True), FakeProc(8, calls)]
+    g = Group("sim", "sim", {}, [9, 8])
+    stub_stop(monkeypatch, tmp_path, [{"sim": g}, {}], procs, calls)
+    assert run_stop() == 1
+    assert ("term", 8) in calls  # the second monitor is still signalled
+    assert "access denied for pid [9]" in capsys.readouterr().err
+
+
+def test_terminate_access_denied(monkeypatch):
+    import psutil
+
+    class P:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def terminate(self):
+            if self.pid == 1:
+                raise psutil.AccessDenied(1)
+
+        def kill(self):
+            raise psutil.NoSuchProcess(self.pid)
+
+    monkeypatch.setattr(psutil, "Process", P)
+    monkeypatch.setattr(psutil, "wait_procs", lambda ps, timeout: ([], list(ps)))
+    assert group_ops.terminate([1, 2]) == [1]
+
+
+def test_stop_windows_tears_down_before_terminating_monitor(monkeypatch, tmp_path):
+    calls = []
+    procs = [FakeProc(9, calls)]
+    g = Group("sim", "sim", {"A": 1}, [9])
+    (tmp_path / "STATES").mkdir()
+    (tmp_path / "STATES" / "pids_sim_.pck").write_bytes(b"")
+    stub_stop(monkeypatch, tmp_path, [{"sim": g}, {}], procs, calls, windows=True)
+    procs[0].running = True
+    assert run_stop() == 0
+    assert calls == [("pidd", "pids_sim_.pck"), ("shutdown",), ("kill", [9])]
+
+
+def test_stop_leaves_other_groups_pid_files(monkeypatch, tmp_path):
+    calls = []
+    g = Group("sim", "sim", {"A": 1}, [])
+    (tmp_path / "STATES").mkdir()
+    for name in ("pids_sim_.pck", "pids_sim_nolive.pck", "pids_sim_x_.pck"):
+        (tmp_path / "STATES" / name).write_bytes(b"")
+    stub_stop(monkeypatch, tmp_path, [{"sim": g}, {}], [], calls)
+    assert run_stop() == 0
+    pidds = [c[1] for c in calls if c[0] == "pidd"]
+    assert pidds == ["pids_sim_.pck", "pids_sim_nolive.pck"]

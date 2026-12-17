@@ -63,3 +63,10 @@ def test_scan_groups_servers_and_monitors(monkeypatch):
     assert list(groups) == ["sim"]
     assert groups["sim"].servers == {"ORCH": 2, "SIM": 3}
     assert groups["sim"].monitors == [1]
+
+
+def test_parse_monitor_cmdline_needs_python_argv0():
+    assert gs.parse_monitor_cmdline(["vim", "launch.py", "configs/sim.yml"]) is None
+    assert gs.parse_monitor_cmdline(["less", "-m", "helao.cli", "sim"]) is None
+    for exe in ("python3.14", r"C:\envs\helao\pythonw.exe", "/usr/bin/python3"):
+        assert gs.parse_monitor_cmdline([exe, "launch.py", "sim"]) == "sim"

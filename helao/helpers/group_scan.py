@@ -5,6 +5,7 @@ Servers run as ``python -u <fast|bokeh|reflex>_launcher.py <config> <server_key>
 ``python -m helao.cli [launch] <config> ...``."""
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -13,6 +14,9 @@ LAUNCHER_SCRIPTS = ("fast_launcher.py", "bokeh_launcher.py", "reflex_launcher.py
 
 def _name(token):
     return PurePosixPath(token.replace("\\", "/")).name
+
+
+_PYTHON = re.compile(r"python(w)?(\d+(\.\d+)*)?(\.exe)?", re.IGNORECASE)
 
 
 def config_prefix(token):
@@ -28,6 +32,8 @@ def parse_server_cmdline(cmdline):
 
 
 def parse_monitor_cmdline(cmdline):
+    if not cmdline or not _PYTHON.fullmatch(_name(cmdline[0])):
+        return None  # an editor or pager with launch.py as an argument
     for i, arg in enumerate(cmdline):
         if _name(arg) == "launch.py":
             rest = [a for a in cmdline[i + 1 :] if not a.startswith("-")]
