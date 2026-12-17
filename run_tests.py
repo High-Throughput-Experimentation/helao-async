@@ -211,6 +211,7 @@ def main(argv=None) -> int:
     env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
     tally: dict[str, list[str]] = {}
     verdicts: dict[str, str] = {}
+    broken: list[tuple[str, Path]] = []
     started = time.monotonic()
     group_now = None
 
@@ -251,6 +252,8 @@ def main(argv=None) -> int:
         )
         tally.setdefault(verdict, []).append(str(rel))
         verdicts[rel.as_posix()] = verdict
+        if verdict in ("FAIL", "TIMEOUT"):
+            broken.append((verdict, path))
         counts = summarize(out)
         note = f"  ({detail})" if detail else ""
         print(f"  {verdict:8} {rel}  {counts}{note}")
@@ -260,16 +263,35 @@ def main(argv=None) -> int:
                     print(f"           {line[:160]}")
 
     pool.shutdown()
+    if args.jobs > 1:
+        # A file that broke under parallel load gets one more run, alone and
+        # without a worker band. Passing there makes it FLAKY, not a failure.
+        if broken:
+            print(f"\n--- rerunning {len(broken)} failed file(s) one at a time")
+        for verdict, path in broken:
+            rel = path.relative_to(REPO_ROOT)
+            alone = {k: v for k, v in env.items() if k != "PYTEST_XDIST_WORKER"}
+            proc = _run_capped(path, args.timeout, alone)
+            again, _ = classify(
+                proc.returncode,
+                (proc.stdout or "") + (proc.stderr or ""),
+                under_tests_dir="tests" in path.parts,
+            )
+            print(f"  {again if again != 'PASS' else 'FLAKY':8} {rel}")
+            if again == "PASS":
+                tally[verdict].remove(str(rel))
+                tally.setdefault("FLAKY", []).append(str(rel))
+                verdicts[rel.as_posix()] = "FLAKY"
     if args.json:
         Path(args.json).write_text(json.dumps(verdicts, indent=1), encoding="utf-8")
     elapsed = time.monotonic() - started
     print(f"\n===== {len(files)} files in {elapsed:.0f}s")
-    for verdict in ("PASS", "ENV", "NOTESTS", "NOTATEST", "TIMEOUT", "FAIL"):
+    for verdict in ("PASS", "FLAKY", "ENV", "NOTESTS", "NOTATEST", "TIMEOUT", "FAIL"):
         names = tally.get(verdict, [])
         if not names:
             continue
         print(f"  {verdict:8} {len(names)}")
-        if verdict in ("FAIL", "TIMEOUT"):
+        if verdict in ("FLAKY", "FAIL", "TIMEOUT"):
             for n in names:
                 print(f"           {n}")
     failed = len(tally.get("FAIL", [])) + len(tally.get("TIMEOUT", []))
