@@ -24,7 +24,7 @@ MicroOrch talks straight to the action servers over RPC), then start the
 runner from the `/runners` page or the command line:
 
 ```bash
-./helao.sh demo0
+./helao.sh launch demo0
 python -m helao.core.runners.launch demo0 helao.deploy.test.runners.oersim_runner
 
 helao launch sim

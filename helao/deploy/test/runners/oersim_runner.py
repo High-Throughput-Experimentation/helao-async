@@ -38,7 +38,7 @@ Prerequisites
   Launch the ``demo0`` group (its ORCH/Bokeh are unused -- MicroOrch talks
   straight to the action servers)::
 
-      ./helao.sh demo0          # CPSIM:8002, GPSIM:8003
+      ./helao.sh launch demo0          # CPSIM:8002, GPSIM:8003
 
 Run::
 
