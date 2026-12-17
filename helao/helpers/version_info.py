@@ -1,0 +1,103 @@
+"""Code identity of a running HELAO process: file commits, repo HEADs, start time.
+
+Read by the ``/versions`` route, the Bokeh/Reflex version snapshots and the
+launcher's launch record. Every function here swallows its own failures and
+returns ``None`` fields, because version reporting must never stop a server
+from starting. Spec: docs/superpowers/specs/2026-12-17-versions-page-design.md.
+"""
+
+import json
+import os
+import subprocess
+from datetime import datetime
+from functools import lru_cache
+from glob import glob
+from typing import Optional
+
+import psutil
+
+import helao
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(helao.__file__)))
+_NONE = {"path": None, "hash": None, "date": None, "modified": None}
+
+
+def _git(cwd: str, *args: str) -> Optional[str]:
+    """stdout of ``git <args>`` run in ``cwd``, or None on any failure."""
+    try:
+        out = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+    except Exception:
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def discover_git_repos(helao_repo_root):
+    """Return git working-tree roots to watch: the parent helao-async repo plus
+    each nested ``helao/deploy/*`` deployment that is its own git repo.
+
+    ``exists``, not ``isdir``: in a linked worktree ``.git`` is a *file* naming
+    the real git directory, so an isdir test skips the parent repo entirely and
+    silently watches only the deployments."""
+    repos = []
+    if os.path.exists(os.path.join(helao_repo_root, ".git")):
+        repos.append(helao_repo_root)
+    for deploy_dir in sorted(
+        glob(os.path.join(helao_repo_root, "helao", "deploy", "*"))
+    ):
+        if os.path.exists(os.path.join(deploy_dir, ".git")):
+            repos.append(deploy_dir)
+    return repos
+
+
+@lru_cache(maxsize=None)
+def file_commit(path: str) -> dict:
+    """Last commit touching ``path`` (short hash, ``%cI`` date), and whether the
+    working copy differs from it. Cached for the process life: the answer
+    describes the code this process loaded."""
+    path = os.path.abspath(path)
+    cwd = os.path.dirname(path)
+    top = _git(cwd, "rev-parse", "--show-toplevel")
+    if top is None:
+        return dict(_NONE)
+    rel = os.path.relpath(path, top.strip()).replace(os.sep, "/")
+    log = (_git(cwd, "log", "-1", "--format=%h|%cI", "--", path) or "").strip()
+    status = _git(cwd, "status", "--porcelain", "--", path)
+    h, _, d = log.partition("|")
+    return {
+        "path": rel,
+        "hash": h or None,
+        "date": d or None,
+        "modified": None if status is None else bool(status.strip()),
+    }
+
+
+def repo_heads(repo_root: str = REPO_ROOT) -> dict:
+    """``{repo dir name: {head, date, dirty}}`` for the parent and each nested
+    deployment repo."""
+    out = {}
+    for repo in discover_git_repos(repo_root):
+        log = (_git(repo, "log", "-1", "--format=%h|%cI") or "").strip()
+        status = _git(repo, "status", "--porcelain")
+        h, _, d = log.partition("|")
+        out[os.path.basename(os.path.normpath(repo))] = {
+            "head": h or None,
+            "date": d or None,
+            "dirty": None if status is None else bool(status.strip()),
+        }
+    return out
+
+
+def process_started_at(pid: Optional[int] = None) -> Optional[str]:
+    """Start time of ``pid`` (default: this process), ISO with UTC offset."""
+    try:
+        ts = psutil.Process(pid).create_time()
+    except Exception:
+        return None
+    return datetime.fromtimestamp(ts).astimezone().isoformat()

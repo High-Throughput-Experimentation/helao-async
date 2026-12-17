@@ -1,0 +1,91 @@
+"""version_info helpers: file commits, repo heads, process start time."""
+
+import os
+import subprocess
+from datetime import datetime
+
+import pytest
+
+from helao.helpers import version_info as vi
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t",
+        },
+    )
+
+
+@pytest.fixture()
+def repo(tmp_path):
+    r = tmp_path / "repo"
+    (r / "pkg").mkdir(parents=True)
+    _git(r, "init", "-q")
+    (r / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "init")
+    vi.file_commit.cache_clear()
+    return r
+
+
+def test_file_commit_clean(repo):
+    out = vi.file_commit(str(repo / "pkg" / "a.py"))
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert out["hash"] == head
+    assert out["path"] == "pkg/a.py"
+    assert out["modified"] is False
+    assert datetime.fromisoformat(out["date"]).tzinfo is not None
+
+
+def test_file_commit_modified_and_untracked(repo):
+    (repo / "pkg" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "pkg" / "b.py").write_text("y = 1\n", encoding="utf-8")
+    assert vi.file_commit(str(repo / "pkg" / "a.py"))["modified"] is True
+    b = vi.file_commit(str(repo / "pkg" / "b.py"))
+    assert b["modified"] is True
+    assert b["hash"] is None  # never committed
+
+
+def test_file_commit_outside_git(tmp_path):
+    f = tmp_path / "loose.py"
+    f.write_text("", encoding="utf-8")
+    vi.file_commit.cache_clear()
+    out = vi.file_commit(str(f))
+    assert out == {"path": None, "hash": None, "date": None, "modified": None}
+
+
+def test_repo_heads_includes_nested_deploy(repo):
+    dep = repo / "helao" / "deploy" / "privdep"
+    dep.mkdir(parents=True)
+    _git(dep, "init", "-q")
+    (dep / "m.py").write_text("", encoding="utf-8")
+    _git(dep, "add", ".")
+    _git(dep, "commit", "-q", "-m", "d")
+    heads = vi.repo_heads(str(repo))
+    assert set(heads) == {"repo", "privdep"}
+    assert heads["repo"]["dirty"] is True  # nested repo dir is untracked in parent
+    assert heads["privdep"]["dirty"] is False
+    assert heads["privdep"]["head"]
+
+
+def test_process_started_at_is_aware_iso():
+    s = vi.process_started_at()
+    assert datetime.fromisoformat(s).tzinfo is not None
+
+
+def test_launch_reexports_discover_git_repos():
+    import launch
+
+    assert launch.discover_git_repos is vi.discover_git_repos

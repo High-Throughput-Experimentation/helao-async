@@ -77,6 +77,7 @@ from helao.helpers.parent_death import (
 )
 from helao.helpers.reflex_urls import local_backend_url
 from helao.helpers.time_utils import get_ntp_time
+from helao.helpers.version_info import discover_git_repos
 
 
 def cprint(text, color, attrs=()):
@@ -1940,24 +1941,6 @@ def supervise_early_exits(
 # pure/read-only; the orchestration lives in main()'s thread_hotreload so it can
 # reuse restart_server and pidd.
 # ---------------------------------------------------------------------------
-
-
-def discover_git_repos(helao_repo_root):
-    """Return git working-tree roots to watch: the parent helao-async repo plus
-    each nested ``helao/deploy/*`` deployment that is its own git repo.
-
-    ``exists``, not ``isdir``: in a linked worktree ``.git`` is a *file* naming
-    the real git directory, so an isdir test skips the parent repo entirely and
-    silently watches only the deployments."""
-    repos = []
-    if os.path.exists(os.path.join(helao_repo_root, ".git")):
-        repos.append(helao_repo_root)
-    for deploy_dir in sorted(
-        glob(os.path.join(helao_repo_root, "helao", "deploy", "*"))
-    ):
-        if os.path.exists(os.path.join(deploy_dir, ".git")):
-            repos.append(deploy_dir)
-    return repos
 
 
 def git_head(repo):
