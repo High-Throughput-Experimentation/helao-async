@@ -325,3 +325,20 @@ def test_failed_fetch_warns_and_continues(station, capsys):
     assert git_ops.switch(ns(names=["main"]), root=root) == 0
     err = capsys.readouterr().err
     assert f"{root.name}: fetch failed, using the last known origin state" in err
+
+
+def test_git_runs_noninteractive(monkeypatch, tmp_path):
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    seen = {}
+    real = subprocess.run
+
+    def spy(cmd, **kw):
+        if cmd[:2] == ["git", "-C"]:
+            seen.update(kw.get("env") or {})
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(git_ops.subprocess, "run", spy)
+    git_ops.git(tmp_path, "--version")
+    assert seen["GIT_TERMINAL_PROMPT"] == "0"
+    assert "BatchMode=yes" in seen["GIT_SSH_COMMAND"]

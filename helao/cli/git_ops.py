@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from helao.cli import REPO_ROOT
+from helao.helpers.version_info import git_env, ref_hashes, unpushed_commits
 
 TRACKED_DEPLOYS = {"base", "test", "__pycache__"}
 ENV_FILE_PATTERNS = (
@@ -29,6 +30,7 @@ def git(repo, *args, input=None):
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=git_env(str(repo)),
     )
 
 
@@ -156,12 +158,7 @@ def switch_repo(repo, branch, force, fallback, root):
 
     # Every hash origin/<branch> ever held counts as pushed: unstable is
     # force-pushed, and a plain fetch (e.g. helao update) moves the ref too.
-    def origin_hashes():
-        out = git(repo, "reflog", "show", "--format=%H", remote).stdout.split()
-        cur = git(repo, "rev-parse", "--verify", "--quiet", remote).stdout.strip()
-        return out + ([cur] if cur else [])
-
-    seen = origin_hashes()
+    seen = ref_hashes(str(repo), remote)
     f = git(repo, "fetch", "--all", "--quiet")
     if f.returncode:
         print(
@@ -172,24 +169,13 @@ def switch_repo(repo, branch, force, fallback, root):
     discard = ["--discard-changes"] if force else []
     if has_ref(repo, remote):
         if has_ref(repo, local):
-            pushed = list(dict.fromkeys(seen + origin_hashes()))
-            # hashes go on stdin (^-negated): many reflog entries overflow the
-            # 32k Windows command line
-            r = git(
-                repo,
-                "rev-list",
-                local,
-                "--stdin",
-                input="".join(f"^{h}\n" for h in pushed),
-            )
-            if r.returncode:
+            ahead = unpushed_commits(str(repo), local, remote, extra_hashes=seen)
+            if ahead is None:
                 print(
-                    f"{name}: cannot tell which commits are unpushed:\n"
-                    f"{r.stderr.strip()}",
+                    f"{name}: cannot tell which commits are unpushed",
                     file=sys.stderr,
                 )
                 return False
-            ahead = r.stdout.split()
             if ahead and not force:
                 print(
                     f"{name}: {len(ahead)} local commit(s) on {branch} are not on origin; "
