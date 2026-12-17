@@ -1456,6 +1456,14 @@
    "tags": [
     "private"
    ]
+  },
+  {
+   "method": "post",
+   "params": [],
+   "path": "/versions",
+   "tags": [
+    "private"
+   ]
   }
  ]
 }

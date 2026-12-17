@@ -272,6 +272,23 @@ class OrchHost(ActionHost):
 
     # -- sequence unpacking (orch.py delegations to orch_unpack) ---------
 
+    def version_payload(self) -> dict:
+        """ActionHost's payload plus one entry per loaded library module file."""
+        from helao.helpers.version_info import file_commit
+
+        out = super().version_payload()
+        out["libraries"] = {
+            kind: sorted(
+                ({**file_commit(p)} for p in set(paths.values())),
+                key=lambda e: e["path"] or "",
+            )
+            for kind, paths in (
+                ("experiment", self.experiment_codepath_lib),
+                ("sequence", self.sequence_codepath_lib),
+            )
+        }
+        return out
+
     def unpack_sequence(self, sequence_name: str, sequence_params) -> list[Experiment]:
         """Expand a sequence into its experiment list via the sequence library."""
         return orch_unpack.unpack_sequence(

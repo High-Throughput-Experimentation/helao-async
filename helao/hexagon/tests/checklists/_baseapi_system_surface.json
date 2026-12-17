@@ -132,6 +132,13 @@
    "tags": [
     "private"
    ]
+  },
+  {
+   "method": "post",
+   "path": "/versions",
+   "tags": [
+    "private"
+   ]
   }
  ]
 }

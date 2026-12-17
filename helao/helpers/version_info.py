@@ -130,3 +130,22 @@ def write_launch_record(
         return path
     except Exception:
         return None
+
+
+def base_payload(
+    server_key: str, group: str, server_module_file: Optional[str]
+) -> dict:
+    """Fields every server reports, over /versions or in its snapshot."""
+    from helao.core.version import hlo_version
+
+    return {
+        "server_key": server_key,
+        "group": group,
+        "hlo_version": hlo_version,
+        "started_at": process_started_at(),
+        "pid": os.getpid(),
+        "repos": repo_heads(),
+        "server_module": (
+            {**file_commit(server_module_file)} if server_module_file else dict(_NONE)
+        ),
+    }

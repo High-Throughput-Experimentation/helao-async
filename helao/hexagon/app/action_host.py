@@ -177,6 +177,8 @@ class ActionHost(HelaoFastAPI):
         self.driver: Any = None
         self.poller: Optional[DriverPoller] = None
         self._driver_classes = driver_classes
+        #: Module file of the server's makeApp; set by fast_launcher.py.
+        self.server_module_file: Optional[str] = None
         self._poller_class = poller_class
         self._dyn_endpoints = dyn_endpoints
 
@@ -1270,6 +1272,28 @@ class ActionHost(HelaoFastAPI):
             """Trigger the shutdown handler over HTTP."""
             await self.shutdown()
 
+    def version_payload(self) -> dict:
+        """Code identity of this process for the /versions route."""
+        import inspect
+
+        from helao.helpers.version_info import base_payload, file_commit
+
+        drivers = []
+        for cls in self._driver_classes or []:
+            try:
+                f = inspect.getfile(cls)
+            except (TypeError, OSError):
+                continue
+            drivers.append({"class": cls.__name__, **file_commit(f)})
+        return {
+            **base_payload(
+                self.server_key,
+                self.server_cfg.get("group", ""),
+                self.server_module_file,
+            ),
+            "drivers": drivers,
+        }
+
     def _register_utility_routes(self) -> None:
         """Register the five debug endpoints shared with the orchestrator.
 
@@ -1288,6 +1312,17 @@ class ActionHost(HelaoFastAPI):
             Pure read; safe to call anytime.
             """
             return loaded_repo_modules()
+
+        @self.post("/versions", tags=["private"])
+        async def versions():
+            """Return this server's code identity for the Reflex /versions page.
+
+            hlo_version, process start time, repo HEADs on this host, and
+            commit hash/date/modified for the server module and each driver
+            module (orchestrators add their experiment/sequence libraries).
+            Paths are repo-relative; no config or environment is returned.
+            """
+            return await asyncio.to_thread(self.version_payload)
 
         @self.post("/_raise_exception", tags=["private"])
         def _raise_exception():

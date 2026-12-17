@@ -41,6 +41,7 @@ EXPECTED_PRIVATE: Final[frozenset[str]] = frozenset(
         "/stop_executor",
         "/test_alert",
         "/test_receive",
+        "/versions",  # versions-page plan, Task 3
     }
 )
 

@@ -122,8 +122,13 @@ if __name__ == "__main__":
         server_config["restore_queues_on_startup"] = True
         LOGGER.info("--restore flag set; orchestrator will import saved queues.")
 
-    makeApp = import_module(app_module_path(deployment, server_config["fast"])).makeApp
-    app = makeApp(server_key)
+    app_module = import_module(app_module_path(deployment, server_config["fast"]))
+    app = app_module.makeApp(server_key)
+    # /versions reports the module that built this app. Warm the payload now so
+    # the commits describe the code loaded at startup, not a later checkout.
+    if hasattr(app, "version_payload"):
+        app.server_module_file = app_module.__file__
+        app.version_payload()
     root = CONFIG.get("root", None)
     if root is not None:
         log_root = os.path.join(root, "LOGS")
