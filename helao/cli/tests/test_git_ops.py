@@ -270,3 +270,58 @@ def test_switch_dirty_refuses(station):
     (root / "a.txt").write_text("local\n", encoding="utf-8")
     assert git_ops.switch(ns(names=["main"]), root=root) == 1
     assert (root / "a.txt").read_text(encoding="utf-8") == "local\n"
+
+
+def test_ambiguous_tag_does_not_hide_unpushed_commit(station, capsys):
+    root = station["root"]
+    push_branch(station["pwork"], station["pbare"], "unstable", "a.txt", "u1\n")
+    git_ops.switch(ns(names=["unstable"]), root=root)
+    sh(root, "tag", "unstable", "origin/unstable")
+    (root / "a.txt").write_text("mine\n", encoding="utf-8")
+    sh(root, "commit", "-qam", "unpushed")
+    assert git_ops.switch(ns(names=["unstable"]), root=root) == 1
+    assert (root / "a.txt").read_text(encoding="utf-8") == "mine\n"
+    assert "--force" in capsys.readouterr().err
+
+
+def test_forcepush_then_plain_fetch_still_switches(station):
+    root = station["root"]
+    push_branch(station["pwork"], station["pbare"], "unstable", "a.txt", "u1\n")
+    assert git_ops.switch(ns(names=["unstable"]), root=root) == 0
+    sh(station["pwork"], "reset", "-q", "--hard", "HEAD~1")
+    push_branch(station["pwork"], station["pbare"], "unstable", "a.txt", "u2\n")
+    sh(root, "fetch", "--all", "-q")
+    assert git_ops.switch(ns(names=["unstable"]), root=root) == 0
+    assert (root / "a.txt").read_text(encoding="utf-8") == "u2\n"
+
+
+def test_force_discards_dirty_tracked_file(station):
+    root = station["root"]
+    push_branch(station["pwork"], station["pbare"], "unstable", "a.txt", "u1\n")
+    (root / "a.txt").write_text("local\n", encoding="utf-8")
+    assert git_ops.switch(ns(names=["unstable"], force=True), root=root) == 0
+    assert current(root) == "unstable"
+    assert (root / "a.txt").read_text(encoding="utf-8") == "u1\n"
+
+
+def test_force_discards_dirty_file_on_local_only_branch(station):
+    root = station["root"]
+    sh(root, "branch", "localonly")
+    (root / "a.txt").write_text("local\n", encoding="utf-8")
+    assert git_ops.switch(ns(names=["localonly"], force=True), root=root) == 0
+    assert (root / "a.txt").read_text(encoding="utf-8") == "a\n"
+
+
+def test_deploy_name_must_be_a_nested_repo(station, capsys):
+    root = station["root"]
+    assert git_ops.switch(ns(names=["../..", "main"]), root=root) == 1
+    assert "no nested repo at helao/deploy/../.." in capsys.readouterr().err
+    assert current(root) == "main"
+
+
+def test_failed_fetch_warns_and_continues(station, capsys):
+    root = station["root"]
+    sh(root, "remote", "set-url", "origin", "/nonexistent")
+    assert git_ops.switch(ns(names=["main"]), root=root) == 0
+    err = capsys.readouterr().err
+    assert f"{root.name}: fetch failed, using the last known origin state" in err

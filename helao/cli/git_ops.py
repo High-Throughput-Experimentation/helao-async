@@ -150,22 +150,37 @@ def default_branch(repo):
 
 def switch_repo(repo, branch, force, fallback, root):
     name = label(repo, root)
-    # origin/<branch> as it was before this fetch: a commit it held is not
-    # "unpushed" even if a force-push has since dropped it (unstable is force-pushed).
-    before = git(
-        repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"
-    ).stdout.strip()
-    git(repo, "fetch", "--all", "--quiet")
-    if has_ref(repo, f"refs/remotes/origin/{branch}"):
-        if has_ref(repo, f"refs/heads/{branch}"):
-            ahead = git(
-                repo,
-                "rev-list",
-                branch,
-                "--not",
-                f"origin/{branch}",
-                *([before] if before else []),
-            ).stdout.split()
+    remote = f"refs/remotes/origin/{branch}"
+    local = f"refs/heads/{branch}"
+
+    # Every hash origin/<branch> ever held counts as pushed: unstable is
+    # force-pushed, and a plain fetch (e.g. helao update) moves the ref too.
+    def origin_hashes():
+        out = git(repo, "reflog", "show", "--format=%H", remote).stdout.split()
+        cur = git(repo, "rev-parse", "--verify", "--quiet", remote).stdout.strip()
+        return out + ([cur] if cur else [])
+
+    seen = origin_hashes()
+    f = git(repo, "fetch", "--all", "--quiet")
+    if f.returncode:
+        print(
+            f"{name}: fetch failed, using the last known origin state: "
+            f"{f.stderr.strip()}",
+            file=sys.stderr,
+        )
+    discard = ["--discard-changes"] if force else []
+    if has_ref(repo, remote):
+        if has_ref(repo, local):
+            pushed = list(dict.fromkeys(seen + origin_hashes()))
+            r = git(repo, "rev-list", local, "--not", *pushed)
+            if r.returncode:
+                print(
+                    f"{name}: cannot tell which commits are unpushed:\n"
+                    f"{r.stderr.strip()}",
+                    file=sys.stderr,
+                )
+                return False
+            ahead = r.stdout.split()
             if ahead and not force:
                 print(
                     f"{name}: {len(ahead)} local commit(s) on {branch} are not on origin; "
@@ -173,9 +188,9 @@ def switch_repo(repo, branch, force, fallback, root):
                     file=sys.stderr,
                 )
                 return False
-        r = git(repo, "switch", "-C", branch, f"origin/{branch}")
-    elif has_ref(repo, f"refs/heads/{branch}"):
-        r = git(repo, "switch", branch)
+        r = git(repo, "switch", *discard, "-C", branch, remote)
+    elif has_ref(repo, local):
+        r = git(repo, "switch", *discard, branch)
     elif fallback:
         default = default_branch(repo)
         if not default:
@@ -200,7 +215,7 @@ def switch(ns, root=REPO_ROOT):
     if len(ns.names) == 2:
         deploy, branch = ns.names
         repo = root / "helao" / "deploy" / deploy
-        if not (repo / ".git").exists():
+        if deploy not in {p.name for p in repos(root)[1:]}:
             print(f"no nested repo at helao/deploy/{deploy}", file=sys.stderr)
             return 1
         targets = [(repo, True)]
