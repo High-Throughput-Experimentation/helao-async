@@ -1,0 +1,19 @@
+@echo off
+rem Written by setup_env.bat: the helao command for the checkout set up last.
+rem Override with HELAO_REPO=<checkout>, or --repo <checkout> as the first argument.
+setlocal
+set "HELAO_R=@HELAO_REPO@"
+if defined HELAO_REPO set "HELAO_R=%HELAO_REPO%"
+if /i not "%~1"=="--repo" "%HELAO_R%\helao.bat" %*
+if /i not "%~1"=="--repo" exit /b
+set "HELAO_R=%~2"
+shift
+shift
+set "HELAO_A="
+:collect
+if "%~1"=="" goto :go
+set HELAO_A=%HELAO_A% %1
+shift
+goto :collect
+:go
+"%HELAO_R%\helao.bat" %HELAO_A%

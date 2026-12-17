@@ -99,6 +99,20 @@ else
     conda env config vars set HELAOLAUNCH="$HA_DIR/helao.sh" > /dev/null
     conda deactivate
 fi
+# The helao command on PATH, bound to this checkout (the last setup_env run wins).
+mkdir -p "$HOME/.local/bin"
+sed "s#@HELAO_REPO@#$(printf '%q' "$HA_DIR" | sed 's/[#&\\]/\\&/g')#" \
+    "$HA_DIR/helao/cli/launchers/helao.in" > "$HOME/.local/bin/helao"
+chmod +x "$HOME/.local/bin/helao"
+case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *)
+        if ! grep -qs '\.local/bin' "$HOME/.profile"; then
+            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
+            echo "added ~/.local/bin to PATH in ~/.profile; open a new shell to use 'helao'"
+        fi
+        ;;
+esac
 chmod +x "$HA_DIR/helao.sh"
 echo ""
 echo "'helao' environment $MODE is complete"

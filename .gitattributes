@@ -1,2 +1,3 @@
 pixi.lock merge=binary linguist-language=YAML linguist-generated=true
 *.bat text eol=crlf
+*.cmd.in text eol=crlf

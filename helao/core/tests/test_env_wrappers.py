@@ -25,16 +25,25 @@ def repo(tmp_path):
     """A copy of the wrappers in a directory whose name has a space."""
     r = tmp_path / "helao async"
     r.mkdir()
-    for name in ("activate_helao.sh", "helao.sh", "setup_env.sh", "update_env.sh"):
+    for name in ("activate_helao.sh", "helao.sh", "setup_env.sh"):
         if (REPO / name).exists():
             shutil.copy2(REPO / name, r / name)
     (r / "pixi.toml").write_text("[workspace]\n", encoding="utf-8")
     (r / "pixi.lock").write_text("version: 6\n", encoding="utf-8")
-    (r / "launch.py").write_text(
+    (r / "helao").mkdir()
+    (r / "helao/__init__.py").write_text("", encoding="utf-8")
+    (r / "helao/cli").mkdir()
+    (r / "helao/cli/__init__.py").write_text("", encoding="utf-8")
+    (r / "helao/cli/__main__.py").write_text(
         "import os, sys\n"
         "open(os.environ['OUT'], 'w').write(repr((sys.argv[1:], "
-        "os.environ.get('HOOKED'), os.environ.get('CONDA_STUB'))))\n",
+        "os.environ.get('HOOKED'), os.environ.get('CONDA_STUB'))))\n"
+        "sys.exit(int(os.environ.get('CLI_RC', '0')))\n",
         encoding="utf-8",
+    )
+    (r / "helao/cli/launchers").mkdir()
+    shutil.copy2(
+        REPO / "helao/cli/launchers/helao.in", r / "helao/cli/launchers/helao.in"
     )
     (r / "helao_env.py").write_text(
         "import os, sys\n"
@@ -85,6 +94,12 @@ def _stub_pixi(bindir: Path, log: Path) -> Path:
 def _run(cmd, env, cwd):
     return subprocess.run(
         ["bash", *cmd], env=env, cwd=cwd, capture_output=True, text=True
+    )
+
+
+def _update_env(repo, env, *args):
+    return _run(
+        [str(repo / "setup_env.sh"), *args], {**env, "HELAO_ENV_MODE": "update"}, repo
     )
 
 
@@ -199,7 +214,7 @@ def test_setup_env_copies_base_once_then_runs_helao_env_in_the_env(repo, tmp_pat
     run = f"run --frozen --manifest-path {ws / 'pixi.toml'} python {repo / 'helao_env.py'}"
     assert log.read_text().splitlines() == [f"{run} setup --backend pixi demo1"]
     (ws / "pixi.toml").write_text("[workspace]\n# composed\n", encoding="utf-8")
-    r = _run([str(repo / "update_env.sh")], env, repo)
+    r = _update_env(repo, env)
     assert r.returncode == 0, r.stderr
     assert (ws / "pixi.toml").read_text().endswith("# composed\n")  # not re-copied
     assert log.read_text().splitlines()[-1] == f"{run} update --backend pixi"
@@ -243,7 +258,7 @@ def test_failed_later_run_keeps_the_workspace(repo, tmp_path):
     ws.mkdir()
     (ws / "pixi.toml").write_text("mine\n", encoding="utf-8")
     (ws / "pixi.lock").write_text("lock\n", encoding="utf-8")
-    r = _run([str(repo / "update_env.sh")], _env(tmp_path, [bindir]), repo)
+    r = _update_env(repo, _env(tmp_path, [bindir]))
     assert r.returncode == 2
     assert (ws / "pixi.toml").read_text() == "mine\n"
     assert (ws / "pixi.lock").read_text() == "lock\n"
@@ -364,7 +379,7 @@ def test_setup_env_creates_a_missing_conda_env(repo, tmp_path):
 
 def test_update_env_without_a_workspace_updates_conda(repo, tmp_path):
     log, env = _conda_install(tmp_path)
-    r = _run([str(repo / "update_env.sh")], env, repo)
+    r = _update_env(repo, env)
     assert r.returncode == 0, r.stderr
     lines = log.read_text().splitlines()
     assert lines[2] == (
@@ -381,7 +396,7 @@ def test_update_env_with_a_workspace_uses_pixi_even_with_conda(repo, tmp_path):
     bindir = tmp_path / "bin"
     _stub_pixi_run(bindir, plog)
     env["PATH"] = f"{bindir}:{env['PATH']}"
-    r = _run([str(repo / "update_env.sh")], env, repo)
+    r = _update_env(repo, env)
     assert r.returncode == 0, r.stderr
     assert (
         plog.read_text().splitlines()[0].endswith("helao_env.py update --backend pixi")
@@ -427,7 +442,7 @@ def test_toml_without_lock_counts_as_conda_for_setup(repo, tmp_path):
 
 def test_update_with_pixi_flag_fails(repo, tmp_path):
     log, env = _conda_install(tmp_path)
-    r = _run([str(repo / "update_env.sh"), "--pixi"], env, repo)
+    r = _update_env(repo, env, "--pixi")
     assert r.returncode == 1
     assert (
         "--pixi is a setup_env option; run setup_env --pixi <prefixes> "
@@ -554,3 +569,93 @@ def test_activate_finds_conda_in_home_miniforge(repo, tmp_path):
     r = _run([str(repo / "helao.sh"), "x"], env, repo)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "out.txt").read_text() == repr((["x"], None, "activate helao"))
+
+
+def test_env_update_handoff_drops_force(repo, tmp_path):
+    _workspace(repo)
+    log = tmp_path / "pixi.log"
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, log)
+    env = {**_env(tmp_path, [bindir]), "CLI_RC": "100"}
+    r = _run([str(repo / "helao.sh"), "env", "update", "demo1", "--force"], env, repo)
+    assert r.returncode == 0, r.stderr
+    run_call = [c for c in log.read_text().split("---\n") if c.startswith("run\n")][0]
+    assert "demo1" in run_call.splitlines() and "--force" not in run_call.splitlines()
+
+
+def test_exit_100_from_other_commands_is_not_a_handoff(repo, tmp_path):
+    _workspace(repo)
+    log = tmp_path / "pixi.log"
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, log)
+    env = {**_env(tmp_path, [bindir]), "CLI_RC": "100"}
+    r = _run([str(repo / "helao.sh"), "launch", "demo1"], env, repo)
+    assert r.returncode == 100
+    assert not [c for c in log.read_text().split("---\n") if c.startswith("run\n")]
+
+
+def test_helao_sh_puts_its_repo_first_on_pythonpath(repo, tmp_path):
+    _workspace(repo)
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, tmp_path / "pixi.log")
+    (repo / "helao/cli/__main__.py").write_text(
+        "import os\nopen(os.environ['OUT'], 'w').write(os.environ['PYTHONPATH'])\n",
+        encoding="utf-8",
+    )
+    env = {**_env(tmp_path, [bindir]), "PYTHONPATH": "/elsewhere"}
+    _run([str(repo / "helao.sh"), "help"], env, repo)
+    assert (tmp_path / "out.txt").read_text().split(":")[:2] == [
+        str(repo),
+        "/elsewhere",
+    ]
+
+
+def test_setup_env_writes_path_launcher(repo, tmp_path):
+    _workspace(repo)
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, tmp_path / "pixi.log")
+    home = tmp_path / "home"
+    r = _run(
+        [str(repo / "setup_env.sh"), "--pixi"],
+        _env(tmp_path, [bindir], home=home),
+        repo,
+    )
+    assert r.returncode == 0, r.stderr
+    launcher = home / ".local/bin/helao"
+    assert launcher.stat().st_mode & 0o111
+    assert str(repo).replace(" ", "\\ ") in launcher.read_text()  # %q-escaped
+    assert ".local/bin" in (home / ".profile").read_text()
+    # second run does not add the PATH line twice
+    _run(
+        [str(repo / "setup_env.sh"), "--pixi"],
+        _env(tmp_path, [bindir], home=home),
+        repo,
+    )
+    assert (home / ".profile").read_text().count(".local/bin") == 1
+
+
+def test_path_launcher_repo_override(repo, tmp_path):
+    _workspace(repo)
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, tmp_path / "pixi.log")
+    home = tmp_path / "home"
+    _run(
+        [str(repo / "setup_env.sh"), "--pixi"],
+        _env(tmp_path, [bindir], home=home),
+        repo,
+    )
+    other = tmp_path / "other"
+    other.mkdir()
+    _exe(other / "helao.sh", f'echo "$@" > "{tmp_path}/other.txt"\n')
+    _run(
+        [str(home / ".local/bin/helao"), "--repo", str(other), "status", "x"],
+        _env(tmp_path, [bindir], home=home),
+        tmp_path,
+    )
+    assert (tmp_path / "other.txt").read_text().strip() == "status x"
+    _run(
+        [str(home / ".local/bin/helao"), "list"],
+        {**_env(tmp_path, [bindir], home=home), "HELAO_REPO": str(other)},
+        tmp_path,
+    )
+    assert (tmp_path / "other.txt").read_text().strip() == "list"

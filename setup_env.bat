@@ -111,5 +111,9 @@ if defined CREATED (
 exit /b %RC%
 
 :ok
+set "LBIN=%USERPROFILE%\.local\bin"
+if not exist "%LBIN%" mkdir "%LBIN%"
+powershell -NoProfile -ExecutionPolicy ByPass -c "$t = [IO.File]::ReadAllText('%HA_DIR%\helao\cli\launchers\helao.cmd.in'); [IO.File]::WriteAllText('%LBIN%\helao.cmd', $t.Replace('@HELAO_REPO@', '%HA_DIR%'))"
+powershell -NoProfile -ExecutionPolicy ByPass -c "$b = '%LBIN%'; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not $p) { $p = '' }; if (($p -split ';') -notcontains $b) { [Environment]::SetEnvironmentVariable('Path', (($p.TrimEnd(';'), $b) -join ';').TrimStart(';'), 'User'); Write-Output ('added ' + $b + ' to the user PATH; open a new terminal to use helao') }"
 echo.
 echo 'helao' environment %HELAO_ENV_MODE% is complete
