@@ -76,7 +76,7 @@ from helao.helpers.parent_death import (
 )
 from helao.helpers.reflex_urls import local_backend_url
 from helao.helpers.time_utils import get_ntp_time
-from helao.helpers.version_info import discover_git_repos
+from helao.helpers.version_info import discover_git_repos, fetch_loop
 
 
 def cprint(text, color, attrs=()):
@@ -2154,6 +2154,35 @@ def wants_collector(extraopt: str) -> bool:
     return extraopt not in ("liveonly", "gpvis")
 
 
+def start_repo_fetch(config, extraopt, helao_repo_root, log):
+    """Fetch every repo in the background, so /versions and ``helao status``
+    can say how far this checkout is from origin. Fetch only: it never pulls,
+    so it cannot trigger a hot-reload restart. None when off (fetch_minutes 0,
+    or a visualizer-only launcher, whose group's full launcher already fetches
+    the same checkout)."""
+    raw = (config.get("version_check") or {}).get("fetch_minutes", 10)
+    try:
+        minutes = float(raw)
+    except (TypeError, ValueError):
+        log.warning(f"version_check.fetch_minutes={raw!r} is not a number; using 10.")
+        minutes = 10.0
+    if minutes <= 0 or not wants_collector(extraopt):
+        return None
+    t = threading.Thread(
+        target=fetch_loop,
+        args=(
+            discover_git_repos(helao_repo_root),
+            minutes * 60,
+            threading.Event(),
+            log,
+        ),
+        daemon=True,
+        name="repo-fetch",
+    )
+    t.start()
+    return t
+
+
 def main():
     """
     Main function to initialize and launch the HELAO application.
@@ -3081,6 +3110,7 @@ def main():
         )
     hr = threading.Thread(target=thread_hotreload, args=(poll_seconds,), daemon=True)
     hr.start()
+    start_repo_fetch(config, extraopt, helao_repo_root, LAUNCH_LOGGER)
 
     # ---- signal handling -------------------------------------------------
     # Without this, killing or crashing the monitor left every child orphaned
