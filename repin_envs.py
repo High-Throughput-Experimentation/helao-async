@@ -22,8 +22,19 @@ their platform, so a file that would not install is never written. Windows
 files are solved from Linux with ``--platform win-64``; that covers which
 versions exist and fit together, not a real install.
 
+With ``--test``, the new pins of the host platform are also installed and
+tested before anything is written: a scratch conda env is built from them, and
+(when the root has a ``pixi.toml`` and pixi is found) a copy of the pixi
+workspace is ``pixi update``d and installed. ``run_tests.py`` sweeps each new
+env and the current one; a test file that passes on the current env and fails
+or times out on a new one blocks ``--write``. ENV and NOTESTS results never
+count, since station packages are not in the scratch envs. Only with
+``--test --write`` is the updated ``pixi.lock`` copied back. The other platform
+gets the dry-run solve only.
+
     python repin_envs.py                 # report only, parent env files
     python repin_envs.py --write         # rewrite the pinned files
+    python repin_envs.py --test --write  # install + sweep the new pins, then write
     python repin_envs.py --root <dir> --prefix <name>   # another repo's files
 """
 
@@ -196,6 +207,111 @@ def conda_pins(text: str) -> list[str]:
     return pins
 
 
+RUN_TESTS = Path(__file__).resolve().parent / "run_tests.py"
+BROKEN = {"FAIL", "TIMEOUT"}
+
+
+def host_platform() -> str:
+    return "win-64" if sys.platform == "win32" else "linux-64"
+
+
+def new_failures(base: dict[str, str], new: dict[str, str]) -> list[str]:
+    """Files that PASS on the current env and FAIL or TIME OUT on the new one."""
+    return sorted(f for f, v in new.items() if v in BROKEN and base.get(f) == "PASS")
+
+
+def _run(cmd: list) -> None:
+    if subprocess.run([str(c) for c in cmd]).returncode:
+        raise SystemExit(f"failed: {' '.join(map(str, cmd))}")
+
+
+def build_conda(yml: str, pip: str, prefix: Path, solver: str) -> list[str]:
+    """Create a conda env at `prefix` from pinned file texts; return its python."""
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    yml_path = prefix.parent / "pinned.yml"
+    pip_path = prefix.parent / "requirements_pinned.txt"
+    yml_path.write_text(yml, encoding="utf-8")
+    pip_path.write_text(pip, encoding="utf-8")
+    conda = os.environ.get("CONDA_EXE") or shutil.which("conda") or "conda"
+    _run([conda, "env", "create", f"--solver={solver}", "-p", prefix, "-f", yml_path])
+    py = prefix / "python.exe" if sys.platform == "win32" else prefix / "bin/python"
+    _run([shutil.which("uv") or "uv", "pip", "install", "--python", py, "-r", pip_path])
+    return [str(py)]
+
+
+def find_pixi() -> str | None:
+    home = Path.home() / ".pixi" / "bin" / "pixi"
+    return shutil.which("pixi") or (str(home) if home.exists() else None)
+
+
+def build_pixi(pixi: str, root: Path, work: Path) -> list[str]:
+    """Update and install a copy of root's pixi workspace; return its python cmd."""
+    work.mkdir(parents=True, exist_ok=True)
+    for name in ("pixi.toml", "pixi.lock"):
+        shutil.copy2(root / name, work / name)
+    manifest = work / "pixi.toml"
+    _run([pixi, "update", "--manifest-path", manifest])
+    _run([pixi, "install", "--manifest-path", manifest])
+    # pixi run, not a path into .pixi/envs: the env may be detached
+    return [pixi, "run", "--frozen", "--manifest-path", str(manifest), "python"]
+
+
+def clean_pixi(pixi: str, work: Path) -> None:
+    # removes the env even when it is detached (outside `work`)
+    subprocess.run([pixi, "clean", "--manifest-path", str(work / "pixi.toml")])
+
+
+def sweep(cmd: list[str], out: Path, filt: str | None) -> dict[str, str]:
+    """run_tests.py under `cmd` (a python); return {file: verdict}."""
+    args = [*cmd, str(RUN_TESTS), "--json", str(out)]  # --jobs: one per CPU
+    args += ["--filter", filt] if filt else []
+    log = out.with_suffix(".log")
+    print(f"  sweeping with {' '.join(cmd)} (log: {log})", flush=True)
+    with log.open("w", encoding="utf-8") as fh:
+        subprocess.run(args, stdout=fh, stderr=subprocess.STDOUT)
+    if not out.exists():
+        raise SystemExit(f"run_tests.py wrote no results; see {log}")
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def check_new_pins(
+    args, host_new: tuple[str, str], scratch: Path
+) -> tuple[bool, bytes | None]:
+    """Build and sweep the new envs. Returns (no file newly fails, the updated
+    pixi.lock or None without pixi)."""
+    pixi = find_pixi() if (args.root / "pixi.toml").exists() else None
+    if (args.root / "pixi.toml").exists() and not pixi:
+        print("pixi not found: pixi.lock is neither tested nor updated")
+    work, lock, broken = scratch / "pixi", None, {}
+    try:
+        envs = {"conda": build_conda(*host_new, scratch / "conda", args.solver)}
+        if pixi:
+            envs["pixi"] = build_pixi(pixi, args.root, work)
+            lock = (work / "pixi.lock").read_bytes()
+        base = sweep([sys.executable], scratch / "current.json", args.test_filter)
+        for name, cmd in envs.items():
+            new = sweep(cmd, scratch / f"{name}.json", args.test_filter)
+            broken[name] = new_failures(base, new)
+    finally:
+        if args.keep_env:
+            print(f"  scratch envs kept in {scratch}")
+        else:
+            if pixi and (work / "pixi.toml").exists():
+                clean_pixi(pixi, work)
+            shutil.rmtree(scratch / "conda", ignore_errors=True)
+            shutil.rmtree(work, ignore_errors=True)
+    for name, files in broken.items():
+        print(f"== {name} sweep: {len(files) or 'no'} newly failing file(s)")
+        for f in files:
+            print(f"  {f}")
+    if any(broken.values()):
+        print(f"nothing written; sweep logs in {scratch}")
+        return False, lock
+    if not args.keep_env:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return True, lock
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Regenerate the pinned conda env files.")
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
@@ -203,7 +319,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--platforms", nargs="+", default=["linux-64", "win-64"])
     ap.add_argument("--solver", default="rattler")
     ap.add_argument("--write", action="store_true", help="rewrite the pinned files")
+    ap.add_argument(
+        "--test", action="store_true", help="install and sweep the new pins first"
+    )
+    ap.add_argument("--test-filter", help="--test: run_tests.py --filter value")
+    ap.add_argument("--scratch", type=Path, help="--test: dir for the scratch envs")
+    ap.add_argument("--keep-env", action="store_true", help="--test: keep them")
     args = ap.parse_args(argv)
+    if args.test and host_platform() not in args.platforms:
+        raise SystemExit(f"--test needs the host platform {host_platform()}")
+    pending: list[tuple[Path, str]] = []
+    host_new = ("", "")
 
     for platform in args.platforms:
         dev = args.root / f"{args.prefix}_dev_{platform}.yml"
@@ -236,12 +362,24 @@ def main(argv: list[str] | None = None) -> int:
 
         conda_solve(channels, conda_pins(new), platform, args.solver)
         print(f"  rewritten pins solve on {platform}")
-        if args.write and new != old:
-            pinned.write_bytes(new.encode())
-            print(f"  wrote {pinned}")
-        if args.write and new_pip != old_pip:
-            pinned_pip.write_bytes(new_pip.encode())
-            print(f"  wrote {pinned_pip}")
+        pending += [(pinned, new)] if new != old else []
+        pending += [(pinned_pip, new_pip)] if new_pip != old_pip else []
+        if platform == host_platform():
+            host_new = (new, new_pip)
+
+    if args.test:
+        scratch = args.scratch or Path(tempfile.mkdtemp(prefix="helao-repin-"))
+        scratch.mkdir(parents=True, exist_ok=True)
+        ok, lock = check_new_pins(args, host_new, scratch)
+        if not ok:
+            return 1
+        lock_path = args.root / "pixi.lock"
+        if lock is not None and lock != lock_path.read_bytes():
+            pending.append((lock_path, lock.decode()))
+    if args.write:
+        for path, text in pending:
+            path.write_bytes(text.encode())
+            print(f"  wrote {path}")
     return 0
 
 

@@ -4,6 +4,8 @@
     python run_tests.py --filter sync       # only paths containing "sync"
     python run_tests.py --list              # show what would run, run nothing
     python run_tests.py --timeout 300       # raise the per-file cap
+    python run_tests.py --jobs 1            # one file at a time (default: 1 per CPU)
+    python run_tests.py --json v.json       # also write {file: verdict}
 
 This is the development suite. It is deliberately NOT ``run_unit_tests.py``,
 which stays a fast pre-launch gate that ``launch.py`` runs before starting a
@@ -37,11 +39,14 @@ standalone ``__main__`` scripts this project also calls tests -- report NOTESTS.
 
 import argparse
 import ast
+import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -171,7 +176,15 @@ def main(argv=None) -> int:
         "--filter", default=None, help="only paths containing this substring"
     )
     ap.add_argument("--list", action="store_true", help="list files, run nothing")
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        help="files run at once, one process each (default: logical CPUs, max 60)",
+    )
+    ap.add_argument("--json", help="write {file: verdict} to this path")
     args = ap.parse_args(argv)
+    # live_group.py's per-worker port bands stop at gw65
+    args.jobs = min(max(args.jobs or os.cpu_count() or 1, 1), 60)
 
     # Line-buffer stdout: this prints a line per file over several minutes, and
     # Python fully buffers when redirected to a file or pipe -- without this the
@@ -197,26 +210,47 @@ def main(argv=None) -> int:
 
     env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
     tally: dict[str, list[str]] = {}
+    verdicts: dict[str, str] = {}
     started = time.monotonic()
     group_now = None
 
-    for group, path in files:
+    # --jobs N runs N files at once, still one pytest process per file. Each
+    # concurrent slot gets its own PYTEST_XDIST_WORKER=gwN, so tests that pick a
+    # per-worker port band (live_group.py) never collide.
+    slots: queue.Queue[int] = queue.Queue()
+    for n in range(args.jobs):
+        slots.put(n)
+
+    def run(path: Path) -> subprocess.CompletedProcess | None:
+        if not has_pytest_tests(path):
+            return None
+        slot = slots.get()
+        try:
+            worker = {"PYTEST_XDIST_WORKER": f"gw{slot}"} if args.jobs > 1 else {}
+            return _run_capped(path, args.timeout, {**env, **worker})
+        finally:
+            slots.put(slot)
+
+    pool = ThreadPoolExecutor(max_workers=args.jobs)
+    results = pool.map(run, [path for _, path in files])
+    for (group, path), proc in zip(files, results):
         if group != group_now:
             group_now = group
             print(f"\n--- {group}")
         rel = path.relative_to(REPO_ROOT)
-        if not has_pytest_tests(path):
+        if proc is None:
             # never handed to pytest: collection would import it and run its
             # module-level code
             tally.setdefault("NOTESTS", []).append(str(rel))
+            verdicts[rel.as_posix()] = "NOTESTS"
             print(f"  {'NOTESTS':8} {rel}  (no pytest tests; not imported)")
             continue
-        proc = _run_capped(path, args.timeout, env)
         out = (proc.stdout or "") + (proc.stderr or "")
         verdict, detail = classify(
             proc.returncode, out, under_tests_dir="tests" in path.parts
         )
         tally.setdefault(verdict, []).append(str(rel))
+        verdicts[rel.as_posix()] = verdict
         counts = summarize(out)
         note = f"  ({detail})" if detail else ""
         print(f"  {verdict:8} {rel}  {counts}{note}")
@@ -225,6 +259,9 @@ def main(argv=None) -> int:
                 if line.startswith(("FAILED", "ERROR", "E   ")):
                     print(f"           {line[:160]}")
 
+    pool.shutdown()
+    if args.json:
+        Path(args.json).write_text(json.dumps(verdicts, indent=1), encoding="utf-8")
     elapsed = time.monotonic() - started
     print(f"\n===== {len(files)} files in {elapsed:.0f}s")
     for verdict in ("PASS", "ENV", "NOTESTS", "NOTATEST", "TIMEOUT", "FAIL"):

@@ -85,3 +85,83 @@ def test_pip_resolve_still_fails_on_other_errors(monkeypatch):
     monkeypatch.setattr(r, "_pip_report", lambda *a, **k: {"error": "conflict"})
     with pytest.raises(SystemExit, match="conflict"):
         r.pip_resolve(["uuid7"], "linux-64", "3.14")
+
+
+def test_new_failures_counts_only_files_that_passed_before():
+    base = {"a.py": "PASS", "b.py": "FAIL", "c.py": "PASS", "d.py": "PASS"}
+    new = {"a.py": "FAIL", "b.py": "FAIL", "c.py": "ENV", "d.py": "TIMEOUT"}
+    assert r.new_failures(base, new) == ["a.py", "d.py"]
+
+
+def _repin_root(tmp_path):
+    (tmp_path / "helao_dev_linux-64.yml").write_text(
+        "channels:\n  - conda-forge\ndependencies:\n  - fastapi\n", encoding="utf-8"
+    )
+    (tmp_path / "requirements.txt").write_text("reflex\n", encoding="utf-8")
+    (tmp_path / "helao_pinned_linux-64.yml").write_text(PINNED, encoding="utf-8")
+    (tmp_path / "requirements_pinned_linux-64.txt").write_text(
+        "reflex==0.9.8\n", encoding="utf-8"
+    )
+    return tmp_path
+
+
+def _fake_repin(monkeypatch, new_sweep):
+    solved = {"fastapi": "0.142.0", "python": "3.14.7"}
+    monkeypatch.setattr(r, "conda_solve", lambda *a, **k: solved)
+    monkeypatch.setattr(r, "pip_resolve", lambda *a, **k: {"reflex": "0.9.9"})
+    monkeypatch.setattr(r, "host_platform", lambda: "linux-64")
+    built = []
+    monkeypatch.setattr(
+        r,
+        "build_conda",
+        lambda yml, pip, prefix, solver: built.append((yml, pip)) or ["py"],
+    )
+    monkeypatch.setattr(r, "find_pixi", lambda: None)
+
+    def sweep(cmd, out, filt):
+        return {"a.py": "PASS"} if cmd == [r.sys.executable] else new_sweep
+
+    monkeypatch.setattr(r, "sweep", sweep)
+    return built
+
+
+def test_test_write_skips_writing_when_a_file_newly_fails(tmp_path, monkeypatch):
+    root = _repin_root(tmp_path)
+    built = _fake_repin(monkeypatch, {"a.py": "FAIL"})
+    argv = ["--root", str(root), "--platforms", "linux-64", "--write", "--test"]
+    assert r.main(argv + ["--scratch", str(tmp_path / "s")]) == 1
+    assert "fastapi=0.141.1" in (root / "helao_pinned_linux-64.yml").read_text()
+    # the scratch env is built from the NEW pins, not the files on disk
+    assert "fastapi=0.142.0" in built[0][0] and "reflex==0.9.9" in built[0][1]
+
+
+def test_test_write_writes_when_nothing_newly_fails(tmp_path, monkeypatch):
+    root = _repin_root(tmp_path)
+    _fake_repin(monkeypatch, {"a.py": "PASS"})
+    argv = ["--root", str(root), "--platforms", "linux-64", "--write", "--test"]
+    assert r.main(argv + ["--scratch", str(tmp_path / "s")]) == 0
+    assert "fastapi=0.142.0" in (root / "helao_pinned_linux-64.yml").read_text()
+    assert (root / "requirements_pinned_linux-64.txt").read_text() == "reflex==0.9.9\n"
+    assert not (tmp_path / "s").exists()  # scratch removed without --keep-env
+
+
+def test_test_copies_the_updated_pixi_lock_back_only_with_write(tmp_path, monkeypatch):
+    root = _repin_root(tmp_path)
+    (root / "pixi.toml").write_text("[workspace]\n", encoding="utf-8")
+    (root / "pixi.lock").write_text("old\n", encoding="utf-8")
+    _fake_repin(monkeypatch, {"a.py": "PASS"})
+    monkeypatch.setattr(r, "find_pixi", lambda: "pixi")
+
+    def fake_pixi(pixi, root_, work):
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "pixi.lock").write_text("new\n", encoding="utf-8")
+        return ["pixi-py"]
+
+    monkeypatch.setattr(r, "build_pixi", fake_pixi)
+    monkeypatch.setattr(r, "clean_pixi", lambda pixi, work: None)
+    base = ["--root", str(root), "--platforms", "linux-64", "--test"]
+    base += ["--scratch", str(tmp_path / "s")]
+    assert r.main(base) == 0
+    assert (root / "pixi.lock").read_text() == "old\n"
+    assert r.main(base + ["--write"]) == 0
+    assert (root / "pixi.lock").read_text() == "new\n"
