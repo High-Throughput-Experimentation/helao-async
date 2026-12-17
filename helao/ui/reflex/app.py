@@ -47,15 +47,25 @@ FAVICON_SVG = (
 )
 
 
-def favicon_href() -> str:
-    """The dark HELAO icon as a data URI for the tab/bookmark icon.
+#: Nav logos per colour mode.
+NAV_LOGO_LIGHT = FAVICON_SVG.with_name("helao_icon_light.svg")
+NAV_LOGO_DARK = FAVICON_SVG
+
+
+def icon_href(svg: pathlib.Path) -> str:
+    """*svg* as a data URI.
 
     Inline, so the same exported bundle shows it at the station root and behind
     the hub proxy's path prefix, with no asset path to rewrite.
     """
-    return "data:image/svg+xml;base64," + base64.b64encode(
-        FAVICON_SVG.read_bytes()
-    ).decode("ascii")
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.read_bytes()).decode(
+        "ascii"
+    )
+
+
+def favicon_href() -> str:
+    """The dark HELAO icon as a data URI for the tab/bookmark icon."""
+    return icon_href(FAVICON_SVG)
 
 
 def _load_backend_config() -> None:
@@ -595,7 +605,14 @@ def _nav(title: str = ""):
     heading = f"{brand} - {title}" if title else brand
     return rx.hstack(
         rx.hstack(
-            rx.image(src=favicon_href(), height=NAV_LOGO_HEIGHT, alt="HELAO"),
+            rx.color_mode_cond(
+                light=rx.image(
+                    src=icon_href(NAV_LOGO_LIGHT), height=NAV_LOGO_HEIGHT, alt="HELAO"
+                ),
+                dark=rx.image(
+                    src=icon_href(NAV_LOGO_DARK), height=NAV_LOGO_HEIGHT, alt="HELAO"
+                ),
+            ),
             rx.heading(heading, size="4"),
             align="center",
             spacing="2",

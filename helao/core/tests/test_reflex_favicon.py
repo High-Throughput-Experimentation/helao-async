@@ -11,8 +11,13 @@ def test_favicon_is_the_dark_helao_icon_inline():
     assert app.FAVICON_SVG.name == "helao_icon_dark.svg"
 
 
-def test_nav_shows_the_logo_left_of_the_heading_at_heading_height():
+def test_nav_logo_follows_the_color_mode():
     nav = str(app._nav())
-    logo = nav.index(app.favicon_href())
-    assert logo < nav.index("HELAO dashboard")
-    assert f'["height"] : "{app.NAV_LOGO_HEIGHT}"' in nav
+    light = app.icon_href(app.NAV_LOGO_LIGHT)
+    dark = app.icon_href(app.NAV_LOGO_DARK)
+    assert app.NAV_LOGO_LIGHT.name == "helao_icon_light.svg"
+    assert app.NAV_LOGO_DARK == app.FAVICON_SVG
+    assert "resolvedColorMode" in nav
+    assert nav.index(light) < nav.index("HELAO dashboard")
+    assert nav.index(dark) < nav.index("HELAO dashboard")
+    assert nav.count(f'["height"] : "{app.NAV_LOGO_HEIGHT}"') == 2
