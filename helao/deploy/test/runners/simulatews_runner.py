@@ -1,4 +1,4 @@
-"""MicroOrch equivalent of ``SIM_websocket_data`` (test.yml).
+"""MicroOrch equivalent of ``SIM_websocket_data`` (sim.yml).
 
 Reproduces the action series of
 ``helao/deploy/test/experiments/simulatews_exp.py::SIM_websocket_data`` --
@@ -13,13 +13,13 @@ dispatches to both directly.
 Prerequisites
 -------------
 - ``ORCH`` and ``SIM`` must be running and share the launcher config's ``root``.
-  Launch the ``test`` group (its Bokeh/operator pages are unused)::
+  Launch the ``sim`` group (its Bokeh/operator pages are unused)::
 
       helao launch sim           # ORCH:8001 + SIM:8002 + LIVE vis
 
 Run::
 
-    python -m helao.core.runners.launch test helao.deploy.test.runners.simulatews_runner
+    python -m helao.core.runners.launch sim helao.deploy.test.runners.simulatews_runner
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ async def run(
 ) -> None:
     """wait -> acquire -> wait -> acquire, all dispatched over RPC.
 
-    Launch the ``test`` group first (ORCH and SIM).
+    Launch the ``sim`` group first (ORCH and SIM).
 
     Args:
         wait_time: seconds for each ORCH/wait.

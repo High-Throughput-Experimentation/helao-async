@@ -28,8 +28,8 @@ runner from the `/runners` page or the command line:
 python -m helao.core.runners.launch demo0 helao.deploy.test.runners.oersim_runner
 
 helao launch sim
-python -m helao.core.runners.launch test helao.deploy.test.runners.simulatews_runner
-python -m helao.core.runners.launch test helao.deploy.test.runners.test_runner
+python -m helao.core.runners.launch sim helao.deploy.test.runners.simulatews_runner
+python -m helao.core.runners.launch sim helao.deploy.test.runners.test_runner
 ```
 
 The run root and the server addresses come from the group config

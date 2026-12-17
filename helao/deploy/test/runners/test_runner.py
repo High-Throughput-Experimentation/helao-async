@@ -36,7 +36,7 @@ simply marks that server stopped.)
 Prerequisites
 -------------
 - ``ORCH`` must be running and share the launcher config's ``root``. Launch the
-  ``test`` group (SIM/visualizers are unused here)::
+  ``sim`` group (SIM/visualizers are unused here)::
 
       helao launch sim           # ORCH:8001
 
@@ -44,7 +44,7 @@ Scenarios (``scenario`` parameter): ``noblocking``, ``conditional`` or ``both``.
 
 Run::
 
-    python -m helao.core.runners.launch test helao.deploy.test.runners.test_runner
+    python -m helao.core.runners.launch sim helao.deploy.test.runners.test_runner
 """
 
 from __future__ import annotations
@@ -149,7 +149,7 @@ async def run(
 ) -> None:
     """Run the TEST equivalents (``scenario``: noblocking, conditional or both).
 
-    Launch the ``test`` group first (ORCH).
+    Launch the ``sim`` group first (ORCH).
 
     Args:
         wait_time: base seconds for ORCH/wait (the non-blocking wait is 10x).

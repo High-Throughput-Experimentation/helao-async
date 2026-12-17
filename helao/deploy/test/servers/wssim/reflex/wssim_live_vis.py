@@ -5,7 +5,7 @@ Panel discovery resolves a ``live_vis`` value to a module of exactly that name
 suffix rewriting), and the Bokeh stack resolves the same key to
 ``servers/wssim/bokeh/wssim_live_vis.py``. A config that names ``wssim_panel``
 therefore has no Bokeh panel, and one that names ``wssim_live_vis`` -- as
-``test.yml`` does, because its Bokeh live visualizer predates the Reflex stack
+``sim.yml`` does, because its Bokeh live visualizer predates the Reflex stack
 -- had no Reflex panel. This module closes that gap the way the hte panels
 already do: one name, two subpackages.
 

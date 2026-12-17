@@ -76,9 +76,28 @@ def test_cli_modules_import_only_stdlib_at_top():
     import sys
     from pathlib import Path
 
-    allowed = set(sys.stdlib_module_names) | {"helao"}
+    def top_level(body):
+        for node in body:
+            yield node
+            if isinstance(node, ast.If):
+                yield from top_level(node.body + node.orelse)
+            elif isinstance(node, ast.Try):
+                yield from top_level(
+                    node.body
+                    + node.orelse
+                    + node.finalbody
+                    + [n for h in node.handlers for n in h.body]
+                )
+
+    def ok(name):
+        return (
+            name.split(".")[0] in sys.stdlib_module_names
+            or name == "helao.cli"
+            or name.startswith("helao.cli.")
+        )
+
     for path in (Path(cli.__file__).parent).glob("*.py"):
-        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        for node in top_level(ast.parse(path.read_text(encoding="utf-8")).body):
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
@@ -86,4 +105,4 @@ def test_cli_modules_import_only_stdlib_at_top():
             else:
                 continue
             for n in names:
-                assert n.split(".")[0] in allowed, f"{path.name}: top-level import {n}"
+                assert ok(n), f"{path.name}: top-level import {n}"
