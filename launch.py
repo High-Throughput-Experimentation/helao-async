@@ -48,7 +48,6 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from glob import glob
 from logging import Logger
 
 import click

@@ -127,8 +127,11 @@ if __name__ == "__main__":
     # /versions reports the module that built this app. Warm the payload now so
     # the commits describe the code loaded at startup, not a later checkout.
     if hasattr(app, "version_payload"):
-        app.server_module_file = app_module.__file__
-        app.version_payload()
+        try:
+            app.server_module_file = app_module.__file__
+            app.version_payload()
+        except Exception as e:
+            LOGGER.warning(f"version warm-up failed: {e}")
     root = CONFIG.get("root", None)
     if root is not None:
         log_root = os.path.join(root, "LOGS")

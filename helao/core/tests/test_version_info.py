@@ -115,3 +115,27 @@ def test_write_versions_snapshot_never_raises(tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("", encoding="utf-8")
     assert vi.write_versions_snapshot(str(blocker), "VIS", "visualizer", None) is None
+
+
+def test_base_payload_caches_repo_heads(monkeypatch):
+    vi._own_repo_heads.cache_clear()
+    calls = []
+    monkeypatch.setattr(vi, "_git", lambda *a: calls.append(a) or None)
+    vi.base_payload("K", "action", None)
+    n = len(calls)
+    assert n > 0
+    vi.base_payload("K", "action", None)
+    assert len(calls) == n
+    vi._own_repo_heads.cache_clear()
+
+
+def test_git_passes_no_optional_locks(monkeypatch):
+    seen = []
+
+    def fake(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(vi.subprocess, "run", fake)
+    vi._git(".", "status")
+    assert seen[0][:2] == ["git", "--no-optional-locks"]

@@ -46,9 +46,10 @@ class VersionsState(rx.State):
         world = _CONFIG["world_cfg"]
         try:
             view = await V.collect(world)
-        finally:
+        except BaseException:
             async with self:
                 self.busy = False
+            raise
         launch = view["launch"] or {}
         async with self:
             self.servers = V.server_rows(view)
@@ -59,6 +60,7 @@ class VersionsState(rx.State):
             self.launch_hlo = launch.get("hlo_version") or ""
             self.note = "" if view["launch"] else NO_RECORD
             self.fetched_at = datetime.now().astimezone().isoformat()
+            self.busy = False
 
 
 def _when(value) -> rx.Component:

@@ -26,7 +26,7 @@ def _git(cwd: str, *args: str) -> Optional[str]:
     """stdout of ``git <args>`` run in ``cwd``, or None on any failure."""
     try:
         out = subprocess.run(
-            ["git", *args],
+            ["git", "--no-optional-locks", *args],
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -132,6 +132,12 @@ def write_launch_record(
         return None
 
 
+@lru_cache(maxsize=None)
+def _own_repo_heads() -> dict:
+    """This server's repo HEADs, cached so /versions runs no git per request."""
+    return repo_heads()
+
+
 def base_payload(
     server_key: str, group: str, server_module_file: Optional[str]
 ) -> dict:
@@ -144,7 +150,7 @@ def base_payload(
         "hlo_version": hlo_version,
         "started_at": process_started_at(),
         "pid": os.getpid(),
-        "repos": repo_heads(),
+        "repos": _own_repo_heads(),
         "server_module": (
             {**file_commit(server_module_file)} if server_module_file else dict(_NONE)
         ),
