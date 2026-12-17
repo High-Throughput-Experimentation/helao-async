@@ -695,6 +695,7 @@ def test_checkout_block_fetch_failure_one_line(checkout):
     sh(nested, "remote", "set-url", "origin", str(root.parent / "missing.git"))
     lines = group_ops.checkout_block(root, fetch=True).splitlines()
     assert sum("dep: fetch failed:" in ln for ln in lines) == 1
+    assert not any(ln.endswith("and the repository exists.") for ln in lines)
 
 
 def test_checkout_block_without_git(checkout, monkeypatch):

@@ -33,8 +33,9 @@ page and in `helao status`.
 - `None` when git fails.
 - Moved out of `helao/cli/git_ops.switch_repo`. `switch_repo` calls it with
   `extra_hashes` = the origin hashes it read before its own fetch, so its
-  refusal behaviour and messages are unchanged. `git_ops` imports it at module
-  top, so the "imports nothing after git has run" rule holds.
+  refusal behaviour and messages are unchanged. `git_ops` imports `version_info`
+  inside `git()` and `switch_repo()`; the first `git()` call loads it before any
+  git process runs, so the "imports nothing after git has run" rule holds.
 
 `upstream_state(repo) -> dict`, keys:
 

@@ -318,8 +318,9 @@ def fetch_repo(repo: str, timeout: float = FETCH_TIMEOUT_S) -> Optional[str]:
         return f"{type(e).__name__}: {e}"
     if r.returncode == 0:
         return None
-    lines = r.stderr.strip().splitlines()
-    return lines[-1] if lines else f"exit {r.returncode}"
+    lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+    fatal = next((ln for ln in lines if ln.startswith("fatal:")), None)
+    return fatal or (lines[0] if lines else f"exit {r.returncode}")
 
 
 def fetch_loop(repos, interval_s: float, stop, log, fetch=None) -> None:

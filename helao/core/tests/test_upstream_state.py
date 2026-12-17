@@ -152,6 +152,7 @@ def test_fetch_repo_failure_is_one_line(pair):
     sh(work, "remote", "set-url", "origin", str(work.parent / "missing.git"))
     err = vi.fetch_repo(str(work))
     assert err and "\n" not in err
+    assert err.startswith("fatal:")  # not the trailing "and the repository exists."
 
 
 def test_git_env(monkeypatch, pair):
