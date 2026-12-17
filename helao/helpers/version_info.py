@@ -205,11 +205,6 @@ def unpushed_commits(
     return None if out is None else out.split()
 
 
-_NO_UPSTREAM = re.compile(
-    r"no upstream|upstream branch|gone|no such branch|unknown revision", re.I
-)
-
-
 def _failed(st: dict, error: str) -> dict:
     """A git failure: only ``error`` is set, so no half-answer is shown."""
     st.update(dict.fromkeys(_UPSTREAM_KEYS), error=error)
@@ -236,16 +231,19 @@ def upstream_state(repo: str) -> dict:
         st["branch"] = p.stdout.strip() or None  # --quiet: exit 1, no output = detached
         if st["branch"] is None:
             return st
-        p = _run(repo, "rev-parse", "--symbolic-full-name", "@{u}")
-        if p is None:
-            return _failed(st, "git rev-parse failed")
-        full = p.stdout.strip() if p.returncode == 0 else ""
-        if p.returncode and not _NO_UPSTREAM.search(p.stderr):
-            return _failed(st, "git rev-parse failed")
-        if not full:
+        # for-each-ref, not rev-parse @{u}: no stderr parsing, so any locale works
+        p = _run(
+            repo,
+            "for-each-ref",
+            "--format=%(upstream)%00%(upstream:short)%00%(upstream:track)",
+            f"refs/heads/{st['branch']}",
+        )
+        if p is None or p.returncode:
+            return _failed(st, "git for-each-ref failed")
+        full, short, track = (p.stdout.rstrip("\n").split("\0") + ["", ""])[:3]
+        if not full or track == "[gone]":
             return st
-        short = _git(repo, "rev-parse", "--abbrev-ref", "@{u}")
-        st["upstream"] = (short or full).strip()
+        st["upstream"] = short or full
         behind = _git(repo, "rev-list", "--count", f"HEAD..{full}")
         not_on = _git(repo, "rev-list", "--count", f"{full}..HEAD")
         ahead = unpushed_commits(repo, "HEAD", full)

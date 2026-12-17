@@ -166,7 +166,7 @@ def test_git_env(monkeypatch, pair):
     assert vi.git_env(str(work))["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes -i /j"
 
 
-@pytest.mark.parametrize("fail_on", ["symbolic-ref", "@{u}"])
+@pytest.mark.parametrize("fail_on", ["symbolic-ref", "for-each-ref"])
 def test_git_timeout_is_error_not_detached(pair, monkeypatch, fail_on):
     work, _ = pair
     real = vi._run
@@ -178,7 +178,7 @@ def test_git_timeout_is_error_not_detached(pair, monkeypatch, fail_on):
 
     monkeypatch.setattr(vi, "_run", fake)
     s = state(work)
-    assert s["error"]
+    assert s["error"] == f"git {fail_on} failed"
     assert all(v is None for k, v in s.items() if k != "error")
     assert vi.upstream_warn(s)
 
