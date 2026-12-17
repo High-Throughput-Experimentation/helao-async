@@ -288,3 +288,39 @@ def test_raising_dispatch_unreachable(tmp_path):
 
     s = _by_key(asyncio.run(V.collect(w, dispatch=dispatch)))
     assert s["ORCH"]["status"] == "unreachable"
+
+
+def test_rows_na_and_older_code():
+    view = {
+        "launch": {"repos": {"r": {"head": None, "date": None, "dirty": False}}},
+        "servers": [
+            {
+                "key": "OLD",
+                "host": "h",
+                "port": 1,
+                "group": "action",
+                "status": "older code",
+                "external": False,
+                "drift": False,
+                "payload": {},
+            },
+            {
+                "key": "NEW",
+                "host": "h",
+                "port": 2,
+                "group": "action",
+                "status": "online",
+                "external": False,
+                "drift": False,
+                "payload": {
+                    "server_module": {"path": None, "hash": None, "date": None},
+                },
+            },
+        ],
+    }
+    srows = {r[0]: r for r in V.server_rows(view)}
+    assert srows["OLD"][3] == "no /versions (older code)"
+    assert srows["OLD"][4] == "n/a" and srows["OLD"][6] == ""
+    code = V.code_rows(view)
+    assert code == [["NEW", "server", "n/a", "n/a", "n/a", "", ""]]
+    assert V.repo_rows(view) == [["r", "n/a", "", ""]]

@@ -127,6 +127,11 @@ def _s(v) -> str:
     return "" if v is None else str(v)
 
 
+def _na(v) -> str:
+    """Non-date field: empty or missing shows n/a."""
+    return _s(v) or "n/a"
+
+
 def server_rows(view: dict) -> list[list[str]]:
     rows = []
     for s in sorted(view["servers"], key=_order):
@@ -134,13 +139,15 @@ def server_rows(view: dict) -> list[list[str]]:
         status = (
             "external" if s["external"] and s["status"] == "online" else s["status"]
         )
+        if status == "older code":
+            status = "no /versions (older code)"
         rows.append(
             [
                 s["key"],
                 f"{s['host']}:{s['port']}",
                 s["group"],
                 status,
-                _s(p.get("hlo_version")),
+                _na(p.get("hlo_version")),
                 "drift" if s["drift"] else "",
                 _s(p.get("started_at")),
             ]
@@ -152,9 +159,9 @@ def _code(key: str, kind: str, name: str, e: dict) -> list[str]:
     return [
         key,
         kind,
-        name,
-        _s(e.get("path")),
-        _s(e.get("hash")),
+        _na(name),
+        _na(e.get("path")),
+        _na(e.get("hash")),
         _s(e.get("date")),
         "modified" if e.get("modified") else "",
     ]
@@ -180,6 +187,6 @@ def code_rows(view: dict) -> list[list[str]]:
 def repo_rows(view: dict) -> list[list[str]]:
     repos = (view["launch"] or {}).get("repos") or {}
     return [
-        [name, _s(r.get("head")), _s(r.get("date")), "dirty" if r.get("dirty") else ""]
+        [name, _na(r.get("head")), _s(r.get("date")), "dirty" if r.get("dirty") else ""]
         for name, r in repos.items()
     ]

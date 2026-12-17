@@ -77,6 +77,8 @@ An optional second UI stack, opt-in per config via a `reflex:` server key alongs
 
 `/runners` lists and launches runner scripts from `helao/deploy/<deployment>/runners/`, where the deployment is the one holding the config; the contract, launcher and Stop semantics are in `helao/core/runners/runner.md`.
 
+`/versions` (Admin) shows which code each server loaded: the launch record `launch.py` writes to `STATES/launch_<prefix>.json` (launch time, parent `hlo_version`, each repo's HEAD), then per server its `hlo_version`, start time, and commit/date/modified for its module, drivers and (orchestrators) experiment/sequence library files. FastAPI servers answer `POST /versions`; Bokeh and Reflex servers write `STATES/versions_<key>.json`, read only while its PID is the process that wrote it. It fetches on mount and Refresh only. A server whose `hlo_version` differs from the launch record's is flagged `drift`. Spec: `docs/superpowers/specs/2026-12-17-versions-page-design.md`.
+
 Read `helao/ui/reflex/CLAUDE.md` before editing anything under `helao/ui/reflex/`. The bundle stamp, the mixin rule for panel state, the lazy-`add_page` trap, the WebGL context cap, and the paged-queue index rules live there, and each one fails silently.
 
 ### TLS (opt-in)

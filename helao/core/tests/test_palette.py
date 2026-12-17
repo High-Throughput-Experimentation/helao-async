@@ -130,6 +130,7 @@ CANONICAL_TAILWIND: Final[dict[str, str]] = {
     "orange-50": "#fff7ed",
     "red-50": "#fef2f2",
     "indigo-50": "#eef2ff",
+    "purple-50": "#faf5ff",
 }
 
 TW_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z]+-(50|[1-9]00|950)$")
@@ -606,6 +607,8 @@ PAGE_TINT_TEXT_ROWS: Final[dict[tuple[str, str], float]] = {
     ("slate-600", "pink-50"): 6.94,
     ("slate-900", "blue-50"): 16.40,  # /runners
     ("slate-600", "blue-50"): 6.96,
+    ("slate-900", "purple-50"): 16.64,  # /versions
+    ("slate-600", "purple-50"): 7.06,
 }
 
 # The shade slate-600 replaced, kept as a measurement rather than a comment.
@@ -628,6 +631,7 @@ SLATE_500_ON_TINT_ROWS: Final[dict[tuple[str, str], float]] = {
     ("slate-500", "yellow-50"): 4.60,
     ("slate-500", "pink-50"): 4.36,  # /group
     ("slate-500", "blue-50"): 4.37,  # /runners
+    ("slate-500", "purple-50"): 4.43,  # /versions
 }
 
 # Each table's header text on its own header background. Body-floor rows: a
@@ -912,7 +916,7 @@ def test_page_tint_rows_cover_every_route_twice() -> None:
 def test_slate_500_is_measured_on_every_tint(pair: tuple[str, str]) -> None:
     """The shade the Reflex stack moved *away* from, pinned as a measurement.
 
-    Eight of the fifteen tints put ``slate-500`` under the 4.5 body floor, which
+    Nine of the sixteen tints put ``slate-500`` under the 4.5 body floor, which
     is why ``REFLEX_MUTED_TEXT`` is ``slate-600``.
     Asserting the numbers here means a future edit that reintroduces
     ``slate-500`` cannot claim it was fine, and a Tailwind revision that changed
@@ -923,8 +927,8 @@ def test_slate_500_is_measured_on_every_tint(pair: tuple[str, str]) -> None:
     assert measured == pytest.approx(SLATE_500_ON_TINT_ROWS[pair], abs=0.01)
 
 
-def test_slate_500_fails_the_body_floor_on_eight_of_the_fifteen_tints() -> None:
-    """Exactly eight, and named -- not "at least one".
+def test_slate_500_fails_the_body_floor_on_nine_of_the_sixteen_tints() -> None:
+    """Exactly nine, and named -- not "at least one".
 
     A count would pass if the failing set moved to four different tints, and
     the point of the row block above is that *which* surfaces fail is not
@@ -934,7 +938,7 @@ def test_slate_500_fails_the_body_floor_on_eight_of_the_fifteen_tints() -> None:
     ``/composition`` at 4.60 and did not join them, which is the other half of
     the same point -- the set is measured, not predicted. ``orange-50`` joined
     them with ``/retire``, at 4.48, ``red-50`` with ``/quarantine``, at 4.35, and
-    ``indigo-50`` with ``/logs``, at 4.26. ``pink-50`` joined them with ``/group``, at 4.36, and ``blue-50`` with ``/runners``, at 4.37.
+    ``indigo-50`` with ``/logs``, at 4.26. ``pink-50`` joined them with ``/group``, at 4.36, and ``blue-50`` with ``/runners``, at 4.37. ``purple-50`` joined with ``/versions``, at 4.43.
     """
     failing = {
         bg
@@ -950,6 +954,7 @@ def test_slate_500_fails_the_body_floor_on_eight_of_the_fifteen_tints() -> None:
         "indigo-50",
         "pink-50",
         "blue-50",
+        "purple-50",
     }
 
 
@@ -2109,6 +2114,9 @@ def test_group_standalone_roles_clear_their_floors() -> None:
     assert contrast_ratio(palette.GROUP_PROGRESS, busy) >= FLOOR_CONTROL
     shade = palette.GROUP_ERROR_TEXT_CLASS.removeprefix("text-")
     assert contrast_ratio(TW[shade], white) >= FLOOR_BODY_TEXT
+    warn = palette.REFLEX_WARNING_TEXT_CLASS.removeprefix("text-")
+    assert TW[warn] == palette.WARNING_TEXT
+    assert contrast_ratio(TW[warn], white) >= FLOOR_BODY_TEXT
 
 
 def test_group_named_constants_follow_the_map() -> None:

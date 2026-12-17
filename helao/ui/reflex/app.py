@@ -38,7 +38,12 @@ from helao.helpers import helao_logging as logging
 from helao.helpers.launcher_bootstrap import load_alert_config
 from helao.helpers.tls import http_url
 
-FAVICON_SVG = pathlib.Path(__file__).resolve().parents[3] / "docs" / "assets" / "helao_icon_dark.svg"
+FAVICON_SVG = (
+    pathlib.Path(__file__).resolve().parents[3]
+    / "docs"
+    / "assets"
+    / "helao_icon_dark.svg"
+)
 
 
 def favicon_href() -> str:
@@ -47,7 +52,9 @@ def favicon_href() -> str:
     Inline, so the same exported bundle shows it at the station root and behind
     the hub proxy's path prefix, with no asset path to rewrite.
     """
-    return "data:image/svg+xml;base64," + base64.b64encode(FAVICON_SVG.read_bytes()).decode("ascii")
+    return "data:image/svg+xml;base64," + base64.b64encode(
+        FAVICON_SVG.read_bytes()
+    ).decode("ascii")
 
 
 def _load_backend_config() -> None:
@@ -154,6 +161,7 @@ from helao.ui.reflex.sync_quarantine import (
     sync_quarantine_page,
 )
 from helao.ui.reflex.logs import LogsState, configure_logs, logs_page
+from helao.ui.reflex.versions import VersionsState, configure_versions, versions_page
 from helao.ui.reflex.runners import RunnersState, configure_runners, runners_page
 from helao.ui.reflex.group import (
     GroupState,
@@ -186,6 +194,7 @@ SHELL_ROUTES = (
     "/retire",
     "/quarantine",
     "/logs",
+    "/versions",
 )
 
 #: Page name -> the config key whose panels belong on it.
@@ -507,6 +516,7 @@ NAV_MENUS = (
             ("Runners", "/runners"),
             ("Quarantine", "/quarantine"),
             ("Logs", "/logs"),
+            ("Versions", "/versions"),
         ),
         (("Retire", "/retire"),),
     ),
@@ -538,6 +548,7 @@ NAV_ICONS = {
     "Control": "sliders-horizontal",
     "Quarantine": "shield-alert",
     "Logs": "scroll-text",
+    "Versions": "git-commit-horizontal",
     "Retire": "archive",
 }
 
@@ -769,6 +780,7 @@ def build_app(world_cfg: dict, server_key: str):
     assert RetireState is not None
     assert QuarantineState is not None
     assert LogsState is not None
+    assert VersionsState is not None
     # And the /group page's state: created at import, before add_page.
     assert GroupState is not None
     assert RunnersState is not None
@@ -785,6 +797,7 @@ def build_app(world_cfg: dict, server_key: str):
     # And the sync-quarantine page, off unless this server opts in.
     configure_quarantine(world_cfg, server_key)
     configure_logs(world_cfg, server_key)
+    configure_versions(world_cfg)
     configure_group(world_cfg)
     configure_runners(world_cfg, world_cfg.get("helao_repo_root", ""))
 
@@ -911,6 +924,11 @@ def build_app(world_cfg: dict, server_key: str):
         lambda: _page("Logs", logs_page(), "/logs"),
         route="/logs",
         title=_tab_title("logs"),
+    )
+    application.add_page(
+        lambda: _page("Versions", versions_page(), "/versions"),
+        route="/versions",
+        title="HELAO versions",
     )
 
     @contextlib.asynccontextmanager

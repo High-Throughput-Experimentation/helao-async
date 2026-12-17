@@ -86,6 +86,7 @@ TW: Final[Mapping[str, str]] = {
     "blue-700": "#1d4ed8",
     "indigo-50": "#eef2ff",
     "violet-50": "#f5f3ff",
+    "purple-50": "#faf5ff",
     "violet-100": "#ede9fe",
     "violet-600": "#7c3aed",
     "violet-700": "#6d28d9",
@@ -207,6 +208,7 @@ REFLEX_PAGE_TINTS: Final[Mapping[str, str]] = {
     "/logs": "indigo-50",
     "/group": "pink-50",
     "/runners": "blue-50",
+    "/versions": "purple-50",
 }
 """One page canvas per Reflex route — the functional-section signal.
 
@@ -1019,6 +1021,8 @@ GROUP_BADGE_CLASSES: Final[Mapping[str, str]] = {
 }
 #: Text on the page/card white (SURFACE_WHITE).
 GROUP_ERROR_TEXT_CLASS: Final[str] = "text-red-700"
+#: Warning text on white; the class form of :data:`WARNING_TEXT`.
+REFLEX_WARNING_TEXT_CLASS: Final[str] = "text-amber-700"
 
 
 def _rgba(hex_color: str, alpha: float) -> str:
