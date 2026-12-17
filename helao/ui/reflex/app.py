@@ -583,6 +583,10 @@ def _tab_title(name: str = "") -> str:
     return f"HELAO{tag} {name}".rstrip()
 
 
+#: Logo height in the nav: below the 32px nav buttons, so the bar keeps its height.
+NAV_LOGO_HEIGHT = "24px"
+
+
 def _nav(title: str = ""):
     """Render the shared navigation bar, with the page *title* after the brand."""
     brand = (
@@ -590,7 +594,12 @@ def _nav(title: str = ""):
     )
     heading = f"{brand} - {title}" if title else brand
     return rx.hstack(
-        rx.heading(heading, size="4"),
+        rx.hstack(
+            rx.image(src=favicon_href(), height=NAV_LOGO_HEIGHT, alt="HELAO"),
+            rx.heading(heading, size="4"),
+            align="center",
+            spacing="2",
+        ),
         rx.spacer(),
         *[
             rx.link(_icon_label(NAV_ICONS[text], text), href=href)
