@@ -3,7 +3,8 @@
 Read by the ``/versions`` route, the Bokeh/Reflex version snapshots and the
 launcher's launch record. Every function here swallows its own failures and
 returns ``None`` fields, because version reporting must never stop a server
-from starting. Spec: docs/superpowers/specs/2026-12-17-versions-page-design.md.
+from starting. Specs: docs/superpowers/specs/2026-12-17-versions-page-design.md,
+docs/superpowers/specs/2026-12-17-repo-origin-check-design.md.
 """
 
 import json
@@ -21,17 +22,32 @@ import helao
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(helao.__file__)))
 _NONE = {"path": None, "hash": None, "date": None, "modified": None}
 
+FETCH_TIMEOUT_S = 60
+_UPSTREAM_KEYS = (
+    "branch",
+    "upstream",
+    "ahead",
+    "behind",
+    "rewritten",
+    "fetched_at",
+    "error",
+)
 
-def _git(cwd: str, *args: str) -> Optional[str]:
-    """stdout of ``git <args>`` run in ``cwd``, or None on any failure."""
+
+def _git(cwd: str, *args: str, input: Optional[str] = None) -> Optional[str]:
+    """stdout of ``git <args>`` run in ``cwd``, or None on any failure.
+
+    Never prompts: these calls run inside servers and the launcher."""
     try:
         out = subprocess.run(
             ["git", "--no-optional-locks", *args],
             cwd=cwd,
+            input=input,
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=10,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
     except Exception:
         return None
@@ -138,6 +154,169 @@ def _own_repo_heads() -> dict:
     return repo_heads()
 
 
+def git_env(repo: Optional[str] = None) -> dict:
+    """Environment for git network calls (fetch, pull) that must never wait on
+    a prompt: a missing credential fails fast instead of hanging. Keeps the
+    host's SSH command (env var, else the repo's ``core.sshCommand``), since
+    ``GIT_SSH_COMMAND`` overrides that config."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    ssh = env.get("GIT_SSH_COMMAND")
+    if not ssh and repo:
+        ssh = (_git(repo, "config", "--get", "core.sshCommand") or "").strip()
+    ssh = ssh or "ssh"
+    if "BatchMode" not in ssh:
+        ssh += " -o BatchMode=yes"
+    env["GIT_SSH_COMMAND"] = ssh
+    return env
+
+
+def ref_hashes(repo: str, ref: str) -> list[str]:
+    """Every hash ``ref`` has held per its reflog, plus its current value."""
+    out = (_git(repo, "reflog", "show", "--format=%H", ref) or "").split()
+    cur = (_git(repo, "rev-parse", "--verify", "--quiet", ref) or "").strip()
+    return out + ([cur] if cur else [])
+
+
+def unpushed_commits(
+    repo: str, ref: str, upstream_ref: str, extra_hashes=()
+) -> Optional[list[str]]:
+    """Commits in ``ref`` that ``upstream_ref`` never held, or None if git fails.
+
+    Every hash in the upstream's reflog counts as pushed: unstable is
+    force-pushed, and a plain fetch moves the ref too. Pass full ref names
+    (``refs/remotes/origin/x``) so a same-named tag cannot shadow them. The
+    hashes go on stdin, ^-negated, because a long reflog overflows the 32k
+    Windows command line."""
+    pushed = dict.fromkeys([*extra_hashes, *ref_hashes(repo, upstream_ref)])
+    out = _git(
+        repo, "rev-list", ref, "--stdin", input="".join(f"^{h}\n" for h in pushed)
+    )
+    return None if out is None else out.split()
+
+
+def upstream_state(repo: str) -> dict:
+    """How the checked-out branch stands against its upstream, from local refs
+    only (no network, no index). ``fetched_at`` is the last fetch, so callers
+    can say how old the answer is. Never raises."""
+    st = dict.fromkeys(_UPSTREAM_KEYS)
+    try:
+        fh = _git(repo, "rev-parse", "--git-path", "FETCH_HEAD")
+        if fh is None:
+            st["error"] = "git unavailable or not a repository"
+            return st
+        path = os.path.join(repo, fh.strip())
+        if os.path.exists(path):
+            st["fetched_at"] = (
+                datetime.fromtimestamp(os.path.getmtime(path)).astimezone().isoformat()
+            )
+        branch = _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+        st["branch"] = (branch or "").strip() or None
+        if st["branch"] is None:
+            return st
+        full = (_git(repo, "rev-parse", "--symbolic-full-name", "@{u}") or "").strip()
+        if not full:
+            return st
+        short = _git(repo, "rev-parse", "--abbrev-ref", "@{u}")
+        st["upstream"] = (short or full).strip()
+        behind = _git(repo, "rev-list", "--count", f"HEAD..{full}")
+        not_on = _git(repo, "rev-list", "--count", f"{full}..HEAD")
+        ahead = unpushed_commits(repo, "HEAD", full)
+        if behind is None or not_on is None or ahead is None:
+            st["error"] = "git rev-list failed"
+            return st
+        st["behind"] = int(behind)
+        st["ahead"] = len(ahead)
+        st["rewritten"] = int(not_on) - len(ahead)
+    except Exception as e:
+        st["error"] = type(e).__name__
+    return st
+
+
+def upstream_text(st: dict) -> str:
+    """One status string for an ``upstream_state`` dict (page and CLI)."""
+    if st.get("error"):
+        return f"unknown ({st['error']})"
+    if not st.get("branch"):
+        return "detached"
+    if not st.get("upstream"):
+        return "no upstream"
+    if not st.get("fetched_at"):
+        return "never fetched"
+    if st.get("rewritten"):
+        return "rewritten upstream: pull needed"
+    a, b = st.get("ahead") or 0, st.get("behind") or 0
+    parts = [f"{a} ahead"] * bool(a) + [f"{b} behind"] * bool(b)
+    return ", ".join(parts) or "up to date"
+
+
+def upstream_warn(st: dict) -> bool:
+    """True for states that need action: something to pull, or no answer."""
+    if st.get("error"):
+        return True
+    if not st.get("upstream"):
+        return False
+    return bool(not st.get("fetched_at") or st.get("rewritten") or st.get("behind"))
+
+
+def upstream_states(repo_root: str = REPO_ROOT) -> dict:
+    """``{repo dir name: upstream_state}``, keyed like ``repo_heads``."""
+    return {
+        os.path.basename(os.path.normpath(r)): upstream_state(r)
+        for r in discover_git_repos(repo_root)
+    }
+
+
+def fetch_repo(repo: str, timeout: float = FETCH_TIMEOUT_S) -> Optional[str]:
+    """``git fetch --quiet --prune``. None on success, else a one-line reason."""
+    try:
+        r = subprocess.run(
+            ["git", "fetch", "--quiet", "--prune"],
+            cwd=repo,
+            env=git_env(repo),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return f"timed out after {timeout:g} s"
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+    if r.returncode == 0:
+        return None
+    lines = r.stderr.strip().splitlines()
+    return lines[-1] if lines else f"exit {r.returncode}"
+
+
+def fetch_loop(repos, interval_s: float, stop, log, fetch=None) -> None:
+    """Fetch every repo, then wait ``interval_s``, until ``stop`` is set.
+
+    Logs once when a repo starts failing and once when it recovers. Fetch
+    only: it never moves a working tree, so it cannot trigger a hot-reload."""
+    fetch = fetch or fetch_repo
+    failing = set()
+    while True:
+        for repo in repos:
+            err = fetch(repo)
+            name = os.path.basename(os.path.normpath(repo))
+            if err and repo not in failing:
+                failing.add(repo)
+                log.warning(f"git fetch failed for {name}: {err}")
+            elif not err and repo in failing:
+                failing.discard(repo)
+                log.info(f"git fetch for {name} recovered")
+        if stop.wait(interval_s):
+            return
+
+
+def _repos_with_upstream() -> dict:
+    """Cached HEADs (what this process loaded) plus live upstream state."""
+    ups = upstream_states()
+    return {n: {**h, **ups.get(n, {})} for n, h in _own_repo_heads().items()}
+
+
 def base_payload(
     server_key: str, group: str, server_module_file: Optional[str]
 ) -> dict:
@@ -150,7 +329,7 @@ def base_payload(
         "hlo_version": hlo_version,
         "started_at": process_started_at(),
         "pid": os.getpid(),
-        "repos": _own_repo_heads(),
+        "repos": _repos_with_upstream(),
         "server_module": (
             {**file_commit(server_module_file)} if server_module_file else dict(_NONE)
         ),

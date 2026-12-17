@@ -121,11 +121,12 @@ def test_base_payload_caches_repo_heads(monkeypatch):
     vi._own_repo_heads.cache_clear()
     calls = []
     monkeypatch.setattr(vi, "_git", lambda *a: calls.append(a) or None)
+    heads = lambda: [c for c in calls if c[1] in ("log", "status")]  # noqa: E731
     vi.base_payload("K", "action", None)
-    n = len(calls)
+    n = len(heads())
     assert n > 0
     vi.base_payload("K", "action", None)
-    assert len(calls) == n
+    assert len(heads()) == n  # upstream state is live per call; heads are cached
     vi._own_repo_heads.cache_clear()
 
 
