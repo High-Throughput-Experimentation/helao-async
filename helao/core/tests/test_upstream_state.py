@@ -183,6 +183,20 @@ def test_git_timeout_is_error_not_detached(pair, monkeypatch, fail_on):
     assert vi.upstream_warn(s)
 
 
+@pytest.mark.parametrize(
+    "content", ["0123456789abcdef0123456789abcdef01234567\n", "garbage\n"]
+)
+def test_broken_tracking_ref_is_error_not_no_upstream(pair, content):
+    work, _ = pair
+    (work / ".git" / "refs" / "remotes" / "origin" / "main").write_text(
+        content, encoding="utf-8"
+    )
+    s = state(work)
+    assert s["error"] == "broken upstream ref"
+    assert all(v is None for k, v in s.items() if k != "error")
+    assert vi.upstream_warn(s)
+
+
 def test_git_env_leaves_git_ssh_alone(monkeypatch, pair):
     work, _ = pair
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)

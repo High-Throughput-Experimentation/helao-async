@@ -9,7 +9,6 @@ docs/superpowers/specs/2026-12-17-repo-origin-check-design.md.
 
 import json
 import os
-import re
 import subprocess
 from datetime import datetime
 from functools import lru_cache
@@ -241,7 +240,15 @@ def upstream_state(repo: str) -> dict:
         if p is None or p.returncode:
             return _failed(st, "git for-each-ref failed")
         full, short, track = (p.stdout.rstrip("\n").split("\0") + ["", ""])[:3]
-        if not full or track == "[gone]":
+        if not full:
+            return st
+        if track == "[gone]":
+            # git also says [gone] for a ref that exists but is broken
+            q = _run(repo, "for-each-ref", "--format=%(objectname)", full)
+            if q is None or q.returncode:
+                return _failed(st, "git for-each-ref failed")
+            if q.stdout.strip() or q.stderr.strip():
+                return _failed(st, "broken upstream ref")
             return st
         st["upstream"] = short or full
         behind = _git(repo, "rev-list", "--count", f"HEAD..{full}")
