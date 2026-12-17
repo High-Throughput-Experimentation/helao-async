@@ -256,3 +256,35 @@ def test_rows(tmp_path):
     ] in code
     assert V.repo_rows(view) == [["helao-async", "abc1234", "d", ""]]
     assert all(isinstance(c, str) for r in srows + code for c in r)
+
+
+def test_hung_server_unreachable(tmp_path, monkeypatch):
+    monkeypatch.setattr(V, "ASK_TIMEOUT_S", 0.1)
+    w = _world(tmp_path)
+    _launch(tmp_path)
+    answers = {
+        "SIM": (_payload("SIM", "action"), OK),
+        "EXT": (_payload("EXT", "action"), OK),
+    }
+
+    async def dispatch(server_key, host, port, private_action, **kw):
+        if server_key == "ORCH":
+            await asyncio.Event().wait()
+        return answers[server_key]
+
+    async def go():
+        return await asyncio.wait_for(V.collect(w, dispatch=dispatch), 10)
+
+    s = _by_key(asyncio.run(go()))
+    assert s["ORCH"]["status"] == "unreachable"
+    assert s["SIM"]["status"] == "online"
+
+
+def test_raising_dispatch_unreachable(tmp_path):
+    w = _world(tmp_path)
+
+    async def dispatch(*a, **kw):
+        raise RuntimeError("boom")
+
+    s = _by_key(asyncio.run(V.collect(w, dispatch=dispatch)))
+    assert s["ORCH"]["status"] == "unreachable"

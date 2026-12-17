@@ -19,6 +19,7 @@ from helao.helpers.version_info import launch_record_path, versions_snapshot_pat
 CODE_KEYS = ("fast", "bokeh", "reflex")
 GROUP_ORDER = ("orchestrator", "action", "visualizer", "operator")
 PID_TOLERANCE_S = 2.0
+ASK_TIMEOUT_S = 15.0  # connect=5 s only; the read wait is unbounded
 
 
 def config_prefix(world_cfg: dict) -> str:
@@ -50,14 +51,17 @@ def _snapshot_alive(snap: dict) -> bool:
 
 async def _ask(dispatch, key: str, cfg: dict) -> tuple[str, dict]:
     try:
-        body, err = await dispatch(
-            key,
-            cfg["host"],
-            cfg["port"],
-            "versions",
-            json_dict={},
-            timeout=5,
-            retries=1,
+        body, err = await asyncio.wait_for(
+            dispatch(
+                key,
+                cfg["host"],
+                cfg["port"],
+                "versions",
+                json_dict={},
+                timeout=5,
+                retries=1,
+            ),
+            ASK_TIMEOUT_S,
         )
     except Exception:
         return "unreachable", {}
