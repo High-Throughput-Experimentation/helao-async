@@ -225,6 +225,17 @@ class BkJs(web.RequestHandler):
         self.write(b"const t = '<script src=\"/static/x.js\">';")
 
 
+class BkStream(web.RequestHandler):
+    """A broken station: text/html that never ends."""
+
+    async def get(self):
+        self.set_header("Content-Type", "text/html")
+        for _ in range(40):
+            self.write(b"z" * 65536)
+            await self.flush()
+        await asyncio.sleep(3600)
+
+
 class BkCut(web.RequestHandler):
     async def get(self):
         self.set_header("Content-Type", "text/html")
@@ -324,6 +335,7 @@ def env(tmp_path_factory):
             (r"/bkgz", BkGz),
             (r"/bkjs", BkJs),
             (r"/bkcut", BkCut),
+            (r"/bkstream", BkStream),
             (r"/leak", Leaky),
             (r"/redir/(.*)", Redir),
             (r"/.*", Echo),
@@ -353,6 +365,9 @@ def env(tmp_path_factory):
         "x": {
             "UI": Target("127.0.0.1", e.up_port, "ui"),
             "BK": Target("127.0.0.1", e.up_port, "bokeh"),
+            "ODD": Target(
+                "127.0.0.1", e.up_port, "Bokeh"
+            ),  # unknown kind: must fail closed
             "ORCH": Target("127.0.0.1", e.up_port),
             "DOWN": Target("127.0.0.1", e.down_port),
             "ROGUE": Target("127.0.0.1", plain["rogue"]),
@@ -1150,3 +1165,15 @@ def test_orch_html_not_rewritten(env):
     r, body = raw(env, "/x/ORCH/bkpage")
     assert body == FIXTURE
     assert r.getheader("Content-Security-Policy") == "sandbox"
+
+
+def test_unknown_kind_fails_closed_with_sandbox(env):
+    r, _ = raw(env, "/x/ODD/leak")
+    assert r.getheader("Content-Security-Policy") == "sandbox"
+
+
+def test_bokeh_endless_page_502_at_cap_without_waiting(env):
+    t0 = time.monotonic()
+    r, body = raw(env, "/x/BK/bkstream")
+    assert r.status == 502 and b"too large" in body
+    assert time.monotonic() - t0 < 15

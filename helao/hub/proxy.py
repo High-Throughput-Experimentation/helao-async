@@ -362,8 +362,8 @@ class _Http(_Route, web.RequestHandler):
             self._got_headers = True
             kind = self.target.kind
             if kind != "ui":  # station-served content shares the hub origin
-                # no script runs on orch routes: neuter them (bokeh pages need script)
-                if kind == "orch":
+                # sandbox all but bokeh pages (they need script): an unknown kind fails closed
+                if kind != "bokeh":
                     self.set_header("Content-Security-Policy", "sandbox")
                 self.set_header("X-Content-Type-Options", "nosniff")
         elif ":" in line:
@@ -410,10 +410,15 @@ class _Http(_Route, web.RequestHandler):
 
     def _on_chunk(self, chunk):
         if self._html is not None:
+            if self._html_over:
+                return
             if len(self._html) + len(chunk) > _HTML_CAP:
                 self._html_over = True
                 self._html.clear()
-            elif not self._html_over:
+                conn = self._conn_holder.get("conn")
+                if conn is not None:  # stop reading now: _forward answers 502
+                    conn.abort()
+            else:
                 self._html += chunk
             return
         self.write(chunk)
@@ -448,7 +453,7 @@ class _Http(_Route, web.RequestHandler):
             err = e
         if self._closed:
             return
-        if err is None and self._html is not None:
+        if self._html is not None and (err is None or self._html_over):
             return self._finish_html()
         if err is None:
             return self.finish()
