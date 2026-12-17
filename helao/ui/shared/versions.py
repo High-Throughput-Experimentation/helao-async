@@ -235,7 +235,7 @@ def _stale(fetched_at, minutes: float) -> bool:
         return False
     try:
         t = datetime.fromisoformat(fetched_at).timestamp()
-    except ValueError:
+    except (TypeError, ValueError):
         return False
     return time.time() - t > STALE_FACTOR * minutes * 60
 
@@ -280,7 +280,7 @@ def remote_rows(view: dict) -> list[list[str]]:
     rows, seen = [], set()
     for s in view["servers"]:
         host = s["host"]
-        if s["status"] != "online" or s["external"] or host in seen:
+        if s["status"] != "online" or host in seen:
             continue
         repos = s["payload"].get("repos") or {}
         if not repos or is_local_host(host):

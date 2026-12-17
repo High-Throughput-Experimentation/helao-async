@@ -410,10 +410,13 @@ def test_remote_rows():
         "launch": None,
         "servers": [
             _srv("L", "localhost", payload={"repos": repos}),
-            _srv("R1", "192.0.2.10", payload={"repos": repos}),
-            _srv("R2", "192.0.2.10", payload={"repos": repos}),
+            _srv("R1", "192.0.2.10", payload={"repos": repos}, external=True),
+            _srv("R2", "192.0.2.10", payload={"repos": repos}, external=True),
             _srv(
-                "OLD", "192.0.2.11", payload={"repos": {"helao-async": {"head": "x"}}}
+                "OLD",
+                "192.0.2.11",
+                payload={"repos": {"helao-async": {"head": "x"}}},
+                external=True,
             ),
             _srv("OFF", "192.0.2.12", status="offline"),
         ],
@@ -434,3 +437,14 @@ def test_is_local_host():
     for h in ("localhost", "127.0.0.1", "::1", socket.gethostname()):
         assert V.is_local_host(h)
     assert not V.is_local_host("192.0.2.55")
+
+
+def test_remote_rows_malformed_fetched_at():
+    bad = {"helao-async": _ups(fetched_at=12345)}
+    view = {
+        "launch": None,
+        "servers": [_srv("R", "192.0.2.10", payload={"repos": bad}, external=True)],
+        "fetch_minutes": 10.0,
+    }
+    rows = V.remote_rows(view)
+    assert rows[0][:2] == ["192.0.2.10", "helao-async"] and rows[0][7] == ""
