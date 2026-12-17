@@ -61,6 +61,7 @@ from pyfiglet import figlet_format
 
 from helao.ui.shared.discovery import reserved_addresses
 from helao.core.version import get_hlo_version
+from helao.helpers import group_scan
 from helao.helpers import helao_logging as logging
 from helao.helpers import win_job
 from helao.helpers.config_loader import install_global_config, read_config
@@ -629,11 +630,7 @@ class Pidd:
     # confirm a recorded PID really is one of ours; reflex servers are launched
     # the same way and must be listed here too, or list_active() silently omits
     # them and close() never kills them.
-    LAUNCHER_SCRIPTS = (
-        "fast_launcher.py",
-        "bokeh_launcher.py",
-        "reflex_launcher.py",
-    )
+    LAUNCHER_SCRIPTS = group_scan.LAUNCHER_SCRIPTS
 
     def __init__(self, pidFile, pidPath, retries=3, configPrefix=None):
         """
@@ -803,13 +800,10 @@ class Pidd:
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             # gone, a zombie, or owned by another user (a reused PID) -> not ours
             return False
-        launched_by = any(
-            launcher in arg for arg in cmdline for launcher in self.LAUNCHER_SCRIPTS
-        )
-        # server_key is passed as its own argv element, so list membership is an
-        # exact-token match (won't false-match a key that is a substring of a
-        # longer server key or of a path).
-        if not (launched_by and server_key in cmdline):
+        # One matcher for launcher identity: launcher script, then config, then
+        # the exact server_key token (helao/helpers/group_scan.py).
+        hit = group_scan.parse_server_cmdline(cmdline)
+        if not (hit and hit[1] == server_key):
             return False
         return self._cmdline_matches_config(cmdline)
 
