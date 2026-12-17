@@ -624,7 +624,7 @@ def _nav(title: str = ""):
         ],
         *[_nav_menu(label, items, gated) for label, items, gated in NAV_MENUS],
         width="100%",
-        padding="0.75em 1em",
+        padding="0.75em 1em 0",
         align="center",
         spacing="4",
     )

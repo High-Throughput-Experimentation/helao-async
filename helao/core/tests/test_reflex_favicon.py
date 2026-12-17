@@ -21,3 +21,8 @@ def test_nav_logo_follows_the_color_mode():
     assert nav.index(light) < nav.index("HELAO dashboard")
     assert nav.index(dark) < nav.index("HELAO dashboard")
     assert nav.count(f'["height"] : "{app.NAV_LOGO_HEIGHT}"') == 2
+
+
+def test_nav_has_no_bottom_padding_above_the_page_gap():
+    # the page stack's own gap already spaces the divider; bottom padding doubled it
+    assert '["padding"] : "0.75em 1em 0"' in str(app._nav())
