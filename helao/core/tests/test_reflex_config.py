@@ -616,13 +616,18 @@ def test_server_links_in_hub_bundle_use_proxy_paths(monkeypatch, no_tls):
 
     monkeypatch.setenv("HELAO_REFLEX_FRONTEND_PATH", "/services/helao/golden/UI")
     cfg = {
+        "tls": {"hub_proxy": "https://hub.example/services/helao/"},
         "servers": {
             **_LINK_CFG["servers"],
             "LOOPVIS": {"host": "127.0.0.1", "port": 5009, "bokeh": "live_visualizer"},
-        }
+        },
     }
     bokeh, swagger = server_links(cfg)
-    assert bokeh == [("VIS", "/services/helao/golden/VIS/live_visualizer")]
+    # absolute: rx.link sends a bare /path through React Router, which prepends
+    # the hub bundle's own base path (/services/helao/golden/UI/services/...)
+    assert bokeh == [
+        ("VIS", "https://hub.example/services/helao/golden/VIS/live_visualizer")
+    ]
     assert swagger == []
 
 

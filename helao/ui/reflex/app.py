@@ -28,6 +28,7 @@ import base64
 import contextlib
 import os
 import pathlib
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 
 import reflex as rx
@@ -385,13 +386,18 @@ def server_links(world_cfg: dict) -> tuple[list, list]:
     """
     bokeh, swagger = [], []
     hub = os.environ.get("HELAO_REFLEX_FRONTEND_PATH")
+    # Absolute on the hub origin (``tls.hub_proxy``): rx.link routes a bare
+    # ``/path`` through React Router, which prepends this bundle's base path.
+    hp = urlsplit(((world_cfg.get("tls") or {}).get("hub_proxy")) or "")
+    hub_origin = f"{hp.scheme}://{hp.netloc}" if hp.netloc else ""
     for key, cfg in (world_cfg.get("servers") or {}).items():
         if not isinstance(cfg, dict) or not cfg.get("host") or not cfg.get("port"):
             continue
         host, port = str(cfg["host"]), int(cfg["port"])
         if hub:
             if cfg.get("bokeh") and host not in _LOOPBACK_HOSTS:
-                bokeh.append((key, f"{hub.rsplit('/', 1)[0]}/{key}/{cfg['bokeh']}"))
+                path = f"{hub.rsplit('/', 1)[0]}/{key}/{cfg['bokeh']}"
+                bokeh.append((key, hub_origin + path))
             continue
         if cfg.get("bokeh"):
             bokeh.append((key, http_url(host, port, f"/{cfg['bokeh']}")))
