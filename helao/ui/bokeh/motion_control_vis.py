@@ -23,10 +23,13 @@ import time
 from functools import partial
 from typing import Optional
 
+from bokeh.document import without_document_lock
 from bokeh.events import ButtonClick
 from bokeh.layouts import Spacer, layout, row
 from bokeh.models import Button, Div, NumericInput, Select
 
+from helao.ui.bokeh.control_session import ControlSession
+from helao.ui.shared.control_lock import ControlLocked
 from helao.ui.bokeh.theme import (
     SECTION_MARGIN,
     semantic_button_stylesheet,
@@ -131,6 +134,8 @@ class MotionPanel:
 
         self.host = self.serv_config.get("host", None)
         self.port = self.serv_config.get("port", None)
+        #: Control lock shared by every panel on this document.
+        self.control = ControlSession.for_doc(self.vis)
         self.items = discover_axes(
             self.serv_config, self.AXIS_SOURCE, server_key=serv_key
         )
@@ -306,6 +311,10 @@ class MotionPanel:
         self.mode_selects[axis] = mode_select
         self.unit_selects[axis] = units_select
         self.move_buttons[axis] = move_button
+        self.control.register(move_button, item.move_enabled)
+        self.control.register(value_input, item.move_enabled)
+        self.control.register(mode_select, item.move_enabled)
+        self.control.register(units_select, item.move_enabled and len(unit_options) > 1)
         self.readouts[axis] = readout
 
         widgets = [name, value_input, mode_select, units_select, move_button]
@@ -438,16 +447,43 @@ class MotionPanel:
 
         # Consumed on use: a confirmation authorises one move, not a session.
         self._disarm(axis)
+        if not self.control.begin():
+            return
         self.status_div.text = f"{axis}: moving {value:g} {units.value} ({mode})..."
-        error_code, _ = await move_axis(
-            server_key=self.serv_key,
-            host=self.host,
-            port=self.port,
-            axis=axis,
-            value=value,
-            mode=mode,
-            units=units,
-        )
+
+        # The lock check and dispatch run without the document lock (a Stop click
+        # needs it); the disabled state above flushes in this locked tick first.
+        @without_document_lock
+        async def send():
+            error_code, locked = None, None
+            try:
+                error_code, _ = await move_axis(
+                    server_key=self.serv_key,
+                    host=self.host,
+                    port=self.port,
+                    axis=axis,
+                    value=value,
+                    mode=mode,
+                    units=units,
+                    ctx=self.control.ctx,
+                )
+            except ControlLocked as e:
+                locked = str(e)
+            except Exception:
+                LOGGER.error(f"'{self.serv_key}' move {axis} failed", exc_info=True)
+                locked = "move failed"
+            self.vis.doc.add_next_tick_callback(
+                partial(self._finish_move, axis, error_code, locked)
+            )
+
+        self.vis.doc.add_next_tick_callback(send)
+
+    async def _finish_move(self, axis: str, error_code, locked) -> None:
+        """Locked tick after the unlocked send: re-enable and show the outcome."""
+        self.control.end()
+        if locked is not None:
+            self.status_div.text = f"{axis}: {locked}"
+            return
         status = outcome_status(error_code)
         if not status:
             self.status_div.text = f"{axis}: move sent"

@@ -1647,3 +1647,19 @@ def test_top_nav_links_use_the_menu_buttons_font_size():
     nav = str(app._nav())
     for text, _ in app.NAV_LINKS:
         assert f'size:"2"}},"{text}")' in nav, text
+
+
+def test_config_prefix_tags_nav_heading_and_tab_title(monkeypatch):
+    import reflex as rx
+
+    from helao.ui.reflex import app
+
+    assert app.config_prefix({"loaded_config_path": "/x/configs/eche10.yml"}) == "eche10"
+    assert app.config_prefix({}) == ""
+    monkeypatch.setattr(app, "_CONFIG_PREFIX", "eche10")
+    html = str(app._page("Operator", rx.text("body"), "/group"))
+    assert '"HELAO dashboard [eche10] - Operator"' in html
+    assert app._tab_title("operator") == "HELAO [eche10] operator"
+    assert app._tab_title() == "HELAO [eche10]"
+    monkeypatch.setattr(app, "_CONFIG_PREFIX", "")
+    assert app._tab_title("operator") == "HELAO operator"

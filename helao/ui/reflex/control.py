@@ -39,12 +39,31 @@ rule that keeps the confirmation threshold out of here.
 
 __all__ = ["ControlState", "configure_control", "control_page", "control_targets"]
 
+import asyncio
+import ipaddress
 import time
 from dataclasses import dataclass
 
 import reflex as rx
 
+from helao.helpers.tls import tls_enabled
+from helao.ui.shared.control_lock import (
+    ControlContext,
+    ControlLocked,
+    Holder,
+    SessionStore,
+    evaluate,
+    probe_station,
+    register_store,
+    session_path,
+)
 from helao.ui.shared.discovery import resolve_panel_module
+from helao.ui.shared.peer_identity import (
+    CLIENT_CN_HEADER,
+    HUB_CN,
+    holder_label,
+    is_station_console,
+)
 from helao.ui.shared.io_control import (
     discover_do_items,
     group_do_items,
@@ -116,9 +135,9 @@ FOLLOWUP_TICK_MS = int(FOLLOWUP_INTERVAL_S * 1000)
 #: can observe — and if it does not, a zero idle tick leaves the follow-up
 #: permanently dead while every test here still passes. A slow non-zero tick
 #: fails the other way instead: the readout settles a few seconds late rather
-#: than never. The tick itself costs nothing when idle —
-#: :meth:`ControlState.follow_up` returns before any I/O — so what is being
-#: bought with this interval is only the frequency of a no-op event.
+#: than never. An idle tick still refreshes the control lock (a station probe),
+#: throttled to once per this interval in :meth:`ControlState._refresh_lock`;
+#: the motion follow-up itself returns before any I/O when nothing is followed.
 IDLE_TICK_MS = 5000
 
 # Column indices into a motion row. Named, because the rows are flat lists of
@@ -287,6 +306,22 @@ def configure_control(world_cfg: dict, server_key: str) -> None:
     targets = control_targets(world_cfg, limit_vis=params.get("limit_vis"))
     _CONFIG["targets"] = targets
     _CONFIG["servers"] = {t.server_key: t for t in targets}
+    _CONFIG["world_cfg"] = world_cfg
+    _CONFIG["store"] = SessionStore(session_path(world_cfg))
+    register_store(_CONFIG["store"])
+    LOGGER.info(f"control session file: {session_path(world_cfg)}")
+    # The console cert CN is "<short host>-console"; compare on the short name.
+    host = str(server_cfg.get("host") or "")
+    _CONFIG["station_host"] = host.split(".")[0].lower()
+    try:
+        ipaddress.ip_address(host)
+        LOGGER.warning(
+            f"control page: UI host {host} is an IP address, so the station "
+            "console cannot be recognised and every page counts as remote; "
+            "use a hostname"
+        )
+    except ValueError:
+        pass
 
 
 def _row(target: ControlTarget, item, state) -> list:
@@ -447,6 +482,158 @@ class ControlState(rx.State):
     #: writes and can leave an older coordinate on top of a newer one.
     followup_busy: bool = False
 
+    #: Control lock (see ``helao.ui.shared.control_lock``). ``holding``: this tab
+    #: holds control. ``lock_line``: why the station is locked, or "".
+    #: ``session_line``: who holds control, or why this tab lost it.
+    holding: bool = False
+    lock_line: str = "Locked: reading station state"
+    session_line: str = ""
+
+    #: The last reason this tab lost control, kept until it takes control again.
+    last_notice: str = ""
+
+    #: A command's lock check is in flight; blocks a double-click double-send.
+    checking: bool = False
+
+    #: A lock refresh is in flight; an overlapping tick is dropped.
+    lock_busy: bool = False
+
+    #: Bumped by take/release; a refresh that started earlier is dropped.
+    lock_seq: int = 0
+
+    #: A forced refresh arrived while one was running.
+    lock_pending: bool = False
+
+    #: Monotonic time of the last lock refresh, for throttling.
+    lock_at: float = -1e9
+
+    @rx.var
+    def can_command(self) -> bool:
+        """Commands are enabled only while holding an unlocked station."""
+        return self.holding and not self.lock_line and not self.checking
+
+    def _ctx(self) -> ControlContext:
+        """This tab's control context. Call inside ``async with self``."""
+        cn = None
+        try:
+            # Without TLS the backend binds the LAN host and the header could be
+            # forged, so every page is remote.
+            if tls_enabled():
+                cn = self.router.headers.raw_headers.get(CLIENT_CN_HEADER) or None
+        except Exception:
+            cn = None
+        host = _CONFIG.get("station_host", "")
+        holder = Holder(
+            "reflex:" + self.router.session.client_token,
+            "station" if is_station_console(cn, host) else "remote",
+            holder_label(cn, host, HUB_CN),
+        )
+        return ControlContext(_CONFIG["world_cfg"], _CONFIG["store"], holder)
+
+    async def _refresh_lock(self, ctx: ControlContext, force: bool = False) -> None:
+        """Re-read the lock and session into the page vars. Fails closed.
+
+        Throttled to once per ``IDLE_TICK_MS`` so the 1 s follow-up ticks do not
+        probe the station every second.
+        """
+        async with self:
+            now = time.monotonic()
+            if self.lock_busy:
+                if force:
+                    self.lock_pending = True  # re-run once when this one ends
+                return
+            # 0.5 s slack: tick jitter must not make an idle tick skip a refresh.
+            if not force and now - self.lock_at < IDLE_TICK_MS / 1000 - 0.5:
+                return
+            self.lock_busy = True
+            self.lock_at = now
+            seq = self.lock_seq
+        cur = None
+        holding, lock_line, session_line, notice = False, "", "", ""
+        try:
+            store = ctx.store
+            cur = await asyncio.to_thread(store.current)
+            holding = bool(cur) and cur["holder_id"] == ctx.holder.id
+            if cur and not holding:
+                since = time.strftime("%H:%M", time.localtime(cur["taken_at"]))
+                session_line = f"Controlled by {cur['label']} since {since}"
+            elif not cur:
+                notice = await asyncio.to_thread(store.notice, ctx.holder.id)
+            status = evaluate(await probe_station(ctx.world_cfg), None)
+            lock_line = status.line
+            if status.orch_busy and cur:
+                # The holder seen by this refresh only: a stale busy result must
+                # not release a session someone took since.
+                await asyncio.to_thread(
+                    store.release, cur["holder_id"], "Released: orchestrator started"
+                )
+                if holding:
+                    notice = "Released: orchestrator started"
+                holding, cur, session_line = False, None, ""
+        except asyncio.CancelledError:
+            # No half-computed result: a holding=True with no lock line would unlock.
+            holding, lock_line, session_line, notice = (
+                False, "Locked: reading station state", "", ""
+            )
+            raise
+        except Exception:
+            holding, lock_line = False, "Locked: cannot read station state"
+        finally:
+            async with self:
+                self.lock_busy = False
+                rerun, self.lock_pending = self.lock_pending, False
+                if self.lock_seq == seq:  # a take/release since then wins
+                    self.holding = holding
+                    self.lock_line = lock_line
+                    if holding:
+                        self.last_notice = ""
+                    elif notice:
+                        self.last_notice = notice
+                    free = "Take control to send commands" if not cur else ""
+                    self.session_line = (
+                        "" if holding else session_line or self.last_notice or free
+                    )
+        if rerun:
+            await self._refresh_lock(ctx, force=True)
+
+    @rx.event(background=True)
+    async def take_control(self, on: bool):
+        """The "Take control" switch: take or release this tab's session."""
+        async with self:
+            ctx = self._ctx()
+        try:
+            if on:
+                ok, why = await asyncio.to_thread(ctx.store.take, ctx.holder)
+                async with self:
+                    self.lock_seq += 1
+                    self.holding = ok
+                    if ok:
+                        self.last_notice = ""
+                    else:
+                        self.status = why
+            else:
+                await asyncio.to_thread(ctx.store.release, ctx.holder.id)
+                async with self:
+                    self.lock_seq += 1
+                    self.holding = False
+        except Exception:
+            async with self:
+                self.status = "Locked: cannot read control session"
+        await self._refresh_lock(ctx, force=True)
+
+    @rx.event(background=True)
+    async def release_on_unmount(self):
+        """Release on leaving the page. A closed tab is covered by idle expiry."""
+        async with self:
+            ctx = self._ctx()
+        try:
+            await asyncio.to_thread(ctx.store.release, ctx.holder.id)
+        except Exception:
+            pass  # idle expiry releases it
+        async with self:
+            self.lock_seq += 1
+            self.holding = False
+
     @rx.event(background=True)
     async def load(self):
         """Read every server's outputs once, when the page mounts.
@@ -462,6 +649,7 @@ class ControlState(rx.State):
             if self.loaded:
                 return
             self.loaded = True
+            ctx = self._ctx()
             self.rows = [
                 _row(target, item, None)
                 for target in _CONFIG["targets"]
@@ -475,6 +663,7 @@ class ControlState(rx.State):
             self.status = "reading current state..."
         # The same read the button runs, so the two cannot report differently.
         await self._read_into_rows()
+        await self._refresh_lock(ctx, force=True)
 
     @rx.event(background=True)
     async def reread(self):
@@ -596,19 +785,31 @@ class ControlState(rx.State):
             return
 
         async with self:
+            if self.checking:
+                return
+            ctx = self._ctx()
+            self.checking = True
             current = self._state_of(server_key, do_name)
             self.status = f"setting {do_name}..."
         want = False if current is None else (not current)
 
-        reported = await set_digital_out(
-            server_key=target.server_key,
-            host=target.host,
-            port=target.port,
-            do_name=do_name,
-            on=want,
-        )
+        try:
+            reported = await set_digital_out(
+                server_key=target.server_key,
+                host=target.host,
+                port=target.port,
+                do_name=do_name,
+                on=want,
+                ctx=ctx,
+            )
+        except ControlLocked as e:
+            async with self:
+                self.checking = False
+                self.status = str(e)
+            return
 
         async with self:
+            self.checking = False
             if not reported:
                 # The write may or may not have landed, so the honest state is
                 # unknown — not the value that was asked for.
@@ -713,6 +914,8 @@ class ControlState(rx.State):
             return
 
         async with self:
+            if self.checking:
+                return
             row = self._motion_row_of(server_key, axis)
             if row is None:
                 return
@@ -753,19 +956,30 @@ class ControlState(rx.State):
                 )
                 return
             self.status = f"moving {axis}..."
+            ctx = self._ctx()
+            self.checking = True
 
-        error_code, _payload = await move_axis(
-            server_key=target.server_key,
-            host=target.host,
-            port=target.port,
-            axis=axis,
-            value=value,
-            mode=mode,
-            units=units,
-        )
+        try:
+            error_code, _payload = await move_axis(
+                server_key=target.server_key,
+                host=target.host,
+                port=target.port,
+                axis=axis,
+                value=value,
+                mode=mode,
+                units=units,
+                ctx=ctx,
+            )
+        except ControlLocked as e:
+            async with self:
+                self.checking = False
+                self._rewrite_motion(server_key, axis, {})
+                self.status = f"{axis}: {e}"
+            return
         note = outcome_status(error_code)
 
         async with self:
+            self.checking = False
             # The confirmation is spent either way: a refused move that stayed
             # armed would go the moment the sequence ended, with no second click.
             self._rewrite_motion(server_key, axis, {})
@@ -886,8 +1100,9 @@ class ControlState(rx.State):
 
         **Inert unless a command started a follow-up.** With no
         :attr:`followup_server` this returns before touching the network, so
-        the tick that keeps firing on an idle page costs one no-op event and
-        issues no request to any instrument.
+        the tick that keeps firing on an idle page issues no request to any
+        instrument. (The lock refresh above it is a station probe, throttled to
+        once per ``IDLE_TICK_MS``.)
 
         Whether to read *again* is
         :func:`~helao.ui.shared.motion_control.should_follow_up`'s decision.
@@ -901,6 +1116,9 @@ class ControlState(rx.State):
             _tick: The interval component's value. Unused; present because
                 ``on_change`` passes one.
         """
+        async with self:
+            ctx = self._ctx()
+        await self._refresh_lock(ctx)
         async with self:
             server_key = self.followup_server
             if not server_key or self.followup_busy:
@@ -1028,6 +1246,7 @@ def _control_button(row):
     return rx.button(
         row[3],
         on_click=lambda: ControlState.toggle(row[0], row[1]),
+        disabled=~ControlState.can_command,
         class_name=rx.match(
             row[4],
             ("on", reflex_control_button_class("on")),
@@ -1078,7 +1297,7 @@ def _axis_block(target: ControlTarget, row):
     because changing any of the three is what invalidates a confirmation --
     see :meth:`ControlState.move`.
     """
-    disabled = row[MOTION_ENABLED] == "disabled"
+    disabled = (row[MOTION_ENABLED] == "disabled") | ~ControlState.can_command
     return rx.hstack(
         rx.text(row[MOTION_AXIS], size="2", width="4em"),
         rx.input(
@@ -1232,6 +1451,26 @@ def control_page():
             padding_x="1em",
         )
     return rx.vstack(
+        rx.hstack(
+            rx.switch(
+                checked=ControlState.holding,
+                on_change=ControlState.take_control,
+                size="2",
+            ),
+            rx.text("Take control", size="2"),
+            rx.text(
+                ControlState.lock_line,
+                size="1",
+                class_name=reflex_muted_text_class(),
+            ),
+            rx.text(
+                ControlState.session_line,
+                size="1",
+                class_name=reflex_muted_text_class(),
+            ),
+            align="center",
+            spacing="3",
+        ),
         *[_server_block(target) for target in targets],
         rx.hstack(
             rx.button(
@@ -1260,4 +1499,5 @@ def control_page():
         spacing="4",
         padding_x="1em",
         on_mount=ControlState.load,
+        on_unmount=ControlState.release_on_unmount,
     )

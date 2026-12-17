@@ -21,6 +21,8 @@ from bokeh.models import Button, Div, NumericInput, Select
 from bokeh.server.callbacks import PeriodicCallback
 
 from helao.core.error import ErrorCodes
+from helao.ui.shared import control_lock as cl
+from helao.ui.shared import motion_control
 from helao.ui.bokeh import motion_control_vis as mod
 from helao.ui.shared.motion_control import (
     ARM_TIMEOUT_S,
@@ -87,6 +89,22 @@ SERVERS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def station(tmp_path, monkeypatch):
+    """Idle station and a private session file; ``probe['states']`` is scriptable."""
+    from helao.ui.bokeh import control_session
+
+    probe = {"states": [cl.ServerState("MOTOR", "ok")]}
+
+    async def _probe(cfg, timeout=3.0):
+        return list(probe["states"])
+
+    monkeypatch.setenv("HELAO_CONTROL_SESSION_DIR", str(tmp_path))
+    monkeypatch.setattr(control_session, "probe_station", _probe)
+    monkeypatch.setattr(cl, "probe_station", _probe)
+    return probe
+
+
 class _FakeVis:
     def __init__(self, doc):
         self.doc = doc
@@ -150,7 +168,7 @@ def transport(monkeypatch):
         return {k: dict(v) for k, v in script["read"].items()}
 
     async def _move(
-        server_key, host, port, axis, value, mode=None, units=None, speed=None
+        server_key, host, port, axis, value, mode=None, units=None, speed=None, ctx=None
     ):
         sent.append(("move", axis, value, mode, getattr(units, "value", units)))
         return script["move"]
@@ -200,7 +218,13 @@ def _periodics(doc) -> list:
     callback that outlives the panel's record of it -- one that keeps polling
     the action server while the panel believes nothing is running.
     """
-    return [cb for cb in doc.session_callbacks if isinstance(cb, PeriodicCallback)]
+    return [
+        cb
+        for cb in doc.session_callbacks
+        if isinstance(cb, PeriodicCallback)
+        # The control session's own idle refresh is not a follow-up poller.
+        and cb is not doc._helao_control_session._periodic
+    ]
 
 
 def _tick(panel):
@@ -955,3 +979,163 @@ def test_mount_visualizers_does_not_catch_that_import_error():
     assert "import_vis_class(module_name)" in source
     assert "try:" not in source, "the uncaught import path was softened"
     print("test_mount_visualizers_does_not_catch_that_import_error PASS")
+
+
+# --------------------------------------------------------------------------
+# Control lock.
+
+
+def _refresh(panel):
+    asyncio.run(panel.control._refresh(force=True))
+    _drain(panel.vis.doc)
+
+
+def _take(panel):
+    ctx = panel.control.ctx
+    assert ctx.store.take(ctx.holder)[0]
+    _refresh(panel)
+
+
+@pytest.fixture
+def real_move(monkeypatch):
+    """The real gated ``move_axis``, with only the dispatch recorded."""
+    dispatched = []
+
+    async def _dispatch(**kw):
+        dispatched.append(kw)
+        return {}, ErrorCodes.none
+
+    monkeypatch.setattr(motion_control, "async_private_dispatcher", _dispatch)
+    monkeypatch.setattr(mod, "move_axis", motion_control.move_axis)
+    return dispatched
+
+
+def test_motion_move_refused_without_session(transport, real_move):
+    panel = _build(_LetterPanel, "MOTOR")
+    assert panel.move_buttons["x"].disabled is True
+    _click_move(panel, "x")
+    assert real_move == []
+    assert "Take control first" in panel.status_div.text
+    print("test_motion_move_refused_without_session PASS")
+
+
+def test_motion_move_sent_when_holding(transport):
+    sent, _ = transport
+    panel = _build(_LetterPanel, "MOTOR")
+    _take(panel)
+    assert panel.move_buttons["x"].disabled is False
+    _click_move(panel, "x")
+    assert [m[0] for m in sent] == ["move"]
+    print("test_motion_move_sent_when_holding PASS")
+
+
+def test_motion_stop_without_session_dispatches(transport):
+    sent, _ = transport
+    panel = _build(_LetterPanel, "MOTOR")
+    assert panel.stop_button.disabled is False
+    panel._callback_stop(None)
+    _drain(panel.vis.doc)
+    assert ("stop",) in sent
+    print("test_motion_stop_without_session_dispatches PASS")
+
+
+def test_stop_stays_enabled_when_station_busy(transport, station):
+    station["states"] = [cl.ServerState("MOTOR", "ok", active=("run_CA",))]
+    panel = _build(_LetterPanel, "MOTOR")
+    assert "MOTOR running run_CA" in panel.control.div.text
+    assert panel.stop_button.disabled is False
+    assert panel.move_buttons["x"].disabled is True
+    print("test_stop_stays_enabled_when_station_busy PASS")
+
+
+def test_a_second_click_during_the_check_sends_nothing(transport):
+    sent, _ = transport
+    panel = _build(_LetterPanel, "MOTOR")
+    _take(panel)
+    # The locked tick that starts the command: disables and flushes first.
+    asyncio.run(panel._apply_move("x"))
+    assert panel.control.checking
+    assert panel.move_buttons["x"].disabled is True
+    assert panel.stop_button.disabled is False
+    assert sent == []
+    # A second click lands between that tick and the end of the unlocked send.
+    asyncio.run(panel._apply_move("x"))
+    _drain(panel.vis.doc)
+    assert [m[0] for m in sent] == ["move"]
+    assert not panel.control.checking
+    assert panel.move_buttons["x"].disabled is False
+    print("test_a_second_click_during_the_check_sends_nothing PASS")
+
+
+def test_value_inputs_follow_the_same_gate(transport):
+    panel = _build(_LetterPanel, "MOTOR")
+    widgets = (panel.inputs["x"], panel.mode_selects["x"], panel.unit_selects["x"])
+    assert all(w.disabled for w in widgets)
+    _take(panel)
+    assert not panel.inputs["x"].disabled and not panel.mode_selects["x"].disabled
+    print("test_value_inputs_follow_the_same_gate PASS")
+
+
+def _nolock(cb) -> bool:
+    return bool(getattr(cb.callback, "nolock", False))
+
+
+def test_everything_that_awaits_io_runs_without_the_document_lock(transport):
+    """Bokeh keeps the document lock across awaits and a Stop click needs it."""
+    panel = _build(_LetterPanel, "MOTOR")
+    doc = panel.vis.doc
+    c = panel.control
+    assert _nolock(c._periodic)
+    for fn in (c.refresh, c.refresh_now, c._set_control):
+        assert fn.nolock
+    _take(panel)
+    _drain(doc)
+    before = set(doc.session_callbacks)
+    asyncio.run(panel._apply_move("x"))  # the locked tick; schedules the send
+    pending = [cb for cb in doc.session_callbacks if cb not in before]
+    assert len(pending) == 1 and _nolock(pending[0]), [(c.callback, _nolock(c)) for c in pending]
+    # The toggle's take/release is scheduled unlocked too.
+    c.toggle.active = False
+    assert any(_nolock(cb) for cb in doc.session_callbacks if cb is not c._periodic)
+    print("test_everything_that_awaits_io_runs_without_the_document_lock PASS")
+
+
+def test_hub_cert_cn_labels_the_holder_remote_hub(transport, monkeypatch):
+    from helao.ui.bokeh import control_session
+    from helao.ui.shared.peer_identity import HUB_CN
+
+    monkeypatch.setattr(control_session, "_peer_cn", lambda doc: HUB_CN)
+    panel = _build(_LetterPanel, "MOTOR")
+    assert panel.control.ctx.holder.label == "remote (hub)"
+    print("test_hub_cert_cn_labels_the_holder_remote_hub PASS")
+
+
+def test_session_file_is_logged_at_creation(transport, monkeypatch):
+    from helao.ui.bokeh import control_session
+
+    msgs = []
+    monkeypatch.setattr(control_session.LOGGER, "info", msgs.append)
+    _build(_LetterPanel, "MOTOR")
+    assert any("control session file" in m and ".json" in m for m in msgs), msgs
+    print("test_session_file_is_logged_at_creation PASS")
+
+
+def test_cancelled_refresh_does_not_unlock_the_display(transport, monkeypatch):
+    from helao.ui.bokeh import control_session
+
+    panel = _build(_LetterPanel, "MOTOR")
+    _take(panel)
+    assert panel.control.holding
+
+    async def _cancel(cfg, timeout=3.0):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(control_session, "probe_station", _cancel)
+    applied = []
+    monkeypatch.setattr(panel.vis.doc, "add_next_tick_callback", applied.append)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(panel.control._refresh(force=True))
+    applied[-1]()  # the queued apply; not a drain, which would also fire the periodic refresh
+    assert not panel.control.holding
+    assert panel.control.lock_line == "Locked: reading station state"
+    print("test_cancelled_refresh_does_not_unlock_the_display PASS")

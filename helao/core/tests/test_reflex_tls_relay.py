@@ -402,6 +402,7 @@ async def test_relay_ignores_a_client_that_disconnects_mid_body(monkeypatch):
     class Req:
         method = "POST"
         headers = {}
+        scope: dict = {}
 
         class url:
             path = "/ping"
@@ -493,3 +494,64 @@ def test_tls_off_head_on_the_chart_buffer_matches_get(tls_off, bundle):
                 )
     routes = rl.relay_routes(False)
     assert not rl.relayed(routes, "/runners_busy", "HEAD")
+
+
+def _cn_backend() -> FastAPI:
+    """Backend that reports the x-helao-client-cn header it received."""
+    app = FastAPI()
+
+    @app.get("/ping")
+    async def ping(request: Request):
+        return {"cn": request.headers.get("x-helao-client-cn")}
+
+    @app.websocket("/_event/")
+    async def event(ws: WebSocket):
+        await ws.accept()
+        await ws.send_text(str(ws.headers.get("x-helao-client-cn")))
+        await ws.close()
+
+    return app
+
+
+def test_tls_frontend_forwards_the_cert_cn_not_a_forged_xff(pki, bundle):
+    from helao.ui.shared import peer_identity
+
+    # A cert planted where a forged X-Forwarded-For would point the lookup.
+    peer_identity.PEER_CERTS[("9.9.9.9", 0)] = {
+        "subject": ((("commonName", "victim"),),)
+    }
+    try:
+        with _serve(_cn_backend()) as backend_port:
+            front = rl.frontend_app(
+                str(bundle), f"http://127.0.0.1:{backend_port}", True
+            )
+            kwargs = {**uvicorn_kwargs(), **rl._peer_cert_kwargs()}
+            with _serve(front, **kwargs) as port:
+                with httpx.Client(verify=_client_ctx(pki), trust_env=False) as c:
+                    resp = c.get(
+                        f"https://127.0.0.1:{port}/ping",
+                        headers={
+                            "x-forwarded-for": "9.9.9.9",
+                            "x-helao-client-cn": "spoof",
+                        },
+                    )
+        assert resp.json() == {"cn": "client"}
+    finally:
+        peer_identity.PEER_CERTS.pop(("9.9.9.9", 0), None)
+
+
+@pytest.mark.asyncio
+async def test_tls_frontend_websocket_handshake_carries_the_real_cn(pki, bundle):
+    from websockets.asyncio.client import connect
+
+    with _serve(_cn_backend()) as backend_port:
+        front = rl.frontend_app(str(bundle), f"http://127.0.0.1:{backend_port}", True)
+        kwargs = {**uvicorn_kwargs(), **rl._peer_cert_kwargs()}
+        with _serve(front, **kwargs) as port:
+            async with connect(
+                f"wss://127.0.0.1:{port}/_event/?EIO=4&transport=websocket",
+                ssl=_client_ctx(pki),
+                proxy=None,
+                additional_headers={"x-helao-client-cn": "spoof"},
+            ) as ws:
+                assert await ws.recv() == "client"

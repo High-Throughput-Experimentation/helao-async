@@ -42,6 +42,7 @@ from typing import NamedTuple, Optional
 from helao.core.error import ErrorCodes
 from helao.helpers import helao_logging as logging
 from helao.helpers.dispatcher import async_private_dispatcher
+from helao.ui.shared.control_lock import ControlContext, gate
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
@@ -194,7 +195,7 @@ async def read_digital_outs(server_key: str, host: str, port: int) -> dict:
 
 
 async def set_digital_out(
-    server_key: str, host: str, port: int, do_name: str, on: bool
+    server_key: str, host: str, port: int, do_name: str, on: bool, *, ctx: ControlContext
 ) -> dict:
     """Drive one digital output and return the state the server reports back.
 
@@ -204,6 +205,10 @@ async def set_digital_out(
         port: Its HTTP port.
         do_name: The line to drive.
         on: Requested state.
+        ctx: Control-lock context; the write is refused unless it holds control.
+
+    Raises:
+        ControlLocked: the control lock refuses the command (not caught here).
 
     Returns:
         dict: ``{do_name: True | False | None}`` from the server's post-write
@@ -211,6 +216,7 @@ async def set_digital_out(
         unknown — the write may or may not have landed, and guessing either way
         would misreport the instrument.
     """
+    await gate(ctx, server_key)
     try:
         response, error_code = await async_private_dispatcher(
             server_key=server_key,

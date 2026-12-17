@@ -14,8 +14,11 @@ import pytest
 from bokeh.document import Document
 from bokeh.models import Button, Div
 
+from helao.ui.shared import control_lock as cl
 from helao.ui.shared import io_control
 from helao.ui.bokeh.io_control_vis import DigitalOutPanel
+
+_REAL_SET_DIGITAL_OUT = io_control.set_digital_out
 
 SERVERS = {
     "IO": {
@@ -33,6 +36,22 @@ SERVERS = {
     },
     "BARE": {"host": "127.0.0.1", "port": 8007, "params": {}},
 }
+
+
+@pytest.fixture(autouse=True)
+def station(tmp_path, monkeypatch):
+    """Idle station and a private session file; ``probe['states']`` is scriptable."""
+    from helao.ui.bokeh import control_session
+
+    probe = {"states": [cl.ServerState("IO", "ok")]}
+
+    async def _probe(cfg, timeout=3.0):
+        return list(probe["states"])
+
+    monkeypatch.setenv("HELAO_CONTROL_SESSION_DIR", str(tmp_path))
+    monkeypatch.setattr(control_session, "probe_station", _probe)
+    monkeypatch.setattr(cl, "probe_station", _probe)
+    return probe
 
 
 class _FakeVis:
@@ -72,7 +91,7 @@ def transport(monkeypatch):
     async def _read(server_key, host, port):
         return dict(script["read"])
 
-    async def _write(server_key, host, port, do_name, on):
+    async def _write(server_key, host, port, do_name, on, ctx=None):
         sent.append((do_name, on))
         return dict(script["write"])
 
@@ -299,3 +318,112 @@ def test_a_server_with_no_outputs_gets_no_read_button(transport):
     labels = [b.label for b in panel.layout.select({"type": Button})]
     assert labels == [], labels
     print("test_a_server_with_no_outputs_gets_no_read_button PASS")
+
+
+# --------------------------------------------------------------------------
+# Control lock.
+
+
+def _refresh(panel):
+    asyncio.run(panel.control._refresh(force=True))
+    _drain(panel.vis.doc)
+
+
+def _take(panel):
+    ctx = panel.control.ctx
+    assert ctx.store.take(ctx.holder)[0]
+    _refresh(panel)
+
+
+def test_io_toggle_refused_when_busy(transport, station, monkeypatch):
+    dispatched = []
+
+    async def _dispatch(**kw):
+        dispatched.append(kw)
+        return {"gamry_aux": True}, cl.ErrorCodes.none
+
+    monkeypatch.setattr(io_control, "async_private_dispatcher", _dispatch)
+    import helao.ui.bokeh.io_control_vis as mod
+
+    monkeypatch.setattr(mod, "set_digital_out", _REAL_SET_DIGITAL_OUT)
+    panel = _build(_Panel, "IO")
+    _take(panel)
+    station["states"] = [cl.ServerState("IO", "ok", active=("run_CA",))]
+    panel._callback_toggle(None, do_name="gamry_aux")
+    _drain(panel.vis.doc)
+    assert dispatched == []
+    assert "IO running run_CA" in panel.status_div.text
+    print("test_io_toggle_refused_when_busy PASS")
+
+
+def test_io_toggle_sends_when_holding(transport, monkeypatch):
+    sent, _ = transport
+    panel = _build(_Panel, "IO")
+    _take(panel)
+    assert panel.buttons["gamry_aux"].disabled is False
+    panel._callback_toggle(None, do_name="gamry_aux")
+    _drain(panel.vis.doc)
+    assert sent == [("gamry_aux", False)]
+    print("test_io_toggle_sends_when_holding PASS")
+
+
+def test_io_buttons_disabled_until_control_taken(transport):
+    panel = _build(_Panel, "IO")
+    assert panel.buttons["gamry_aux"].disabled is True
+    assert panel.read_button.disabled is False
+    assert "Take control to send commands" in panel.control.div.text
+    print("test_io_buttons_disabled_until_control_taken PASS")
+
+
+def test_toggle_reads_release_control_while_holding(transport):
+    panel = _build(_Panel, "IO")
+    t = panel.control.toggle
+    assert (t.label, t.button_type) == ("Take control", "primary")
+    assert t.align == "center" and panel.control.div.align == "center"
+    _take(panel)
+    assert (t.label, t.button_type) == ("Release control", "warning")
+    ctx = panel.control.ctx
+    ctx.store.release(ctx.holder.id)
+    _refresh(panel)
+    assert (t.label, t.button_type) == ("Take control", "primary")
+    print("test_toggle_reads_release_control_while_holding PASS")
+
+
+def test_two_panels_share_one_toggle_and_holder(transport):
+    from bokeh.models import Toggle
+
+    doc = Document()
+    a = _build(_Panel, "IO", doc)
+    b = _build(_GroupedPanel, "NI", doc)
+    assert a.control is b.control
+    assert len([m for r in doc.roots for m in r.select({"type": Toggle})]) == 1
+    print("test_two_panels_share_one_toggle_and_holder PASS")
+
+
+def test_session_destroyed_releases(transport):
+    doc = Document()
+    panel = _build(_Panel, "IO", doc)
+    _take(panel)
+    assert panel.control.ctx.store.current()["holder_id"] == panel.control.ctx.holder.id
+    for cb in doc.session_destroyed_callbacks:
+        cb(None)
+    panel.control._release_thread.join(5)
+    assert panel.control.ctx.store.current() is None
+    print("test_session_destroyed_releases PASS")
+
+
+def test_unreadable_station_fails_closed(transport, station):
+    station["states"] = [cl.ServerState("IO", "unknown", reason="timeout")]
+    panel = _build(_Panel, "IO")
+    assert "cannot read station state" in panel.control.div.text
+    print("test_unreadable_station_fails_closed PASS")
+
+
+def test_orchestrator_start_releases_any_holder(transport, station):
+    panel = _build(_Panel, "IO")
+    _take(panel)
+    station["states"] = [cl.ServerState("IO", "ok", orch_state="busy")]
+    _refresh(panel)
+    assert panel.control.ctx.store.current() is None
+    assert "Released: orchestrator started" in panel.control.div.text
+    print("test_orchestrator_start_releases_any_holder PASS")

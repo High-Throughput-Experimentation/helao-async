@@ -384,7 +384,7 @@ def test_a_nonsense_threshold_in_the_config_falls_through_to_the_default():
 # --------------------------------------------------------------------------
 
 
-def test_an_over_threshold_move_still_reaches_the_dispatcher(dispatched):
+def test_an_over_threshold_move_still_reaches_the_dispatcher(dispatched, ctx):
     calls, reply = dispatched
     reply["value"] = ((ErrorCodes.none, {"axis": "x"}), ErrorCodes.none)
     item = _item(warn=10.0)
@@ -393,7 +393,7 @@ def test_an_over_threshold_move_still_reaches_the_dispatcher(dispatched):
     # confirmation. A confirmed move executes; nothing here may reject it.
     assert exceeds_warn_threshold(item, 100.0, Units.mm, mode="relative") is True
     error_code, _ = asyncio.run(
-        move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=100.0, mode="relative")
+        move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=100.0, mode="relative", ctx=ctx)
     )
 
     assert error_code == ErrorCodes.none
@@ -469,12 +469,10 @@ def test_read_normalises_the_rpc_tuple_shape(dispatched):
     print("test_read_normalises_the_rpc_tuple_shape PASS")
 
 
-def test_motion_calls_use_the_panel_timeout_and_the_read_write_retry_counts(
-    dispatched,
-):
+def test_motion_calls_use_the_panel_timeout_and_the_read_write_retry_counts(dispatched, ctx):
     calls, _ = dispatched
     asyncio.run(read_axis_positions("MOTOR", "127.0.0.1", 8003))
-    asyncio.run(move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=0.0))
+    asyncio.run(move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=0.0, ctx=ctx))
     asyncio.run(stop_motion("MOTOR", "127.0.0.1", 8003))
 
     # 5 s, not the dispatcher's 60: these run on a UI callback.
@@ -584,7 +582,7 @@ def test_a_bare_string_reply_yields_no_readings(dispatched):
     print("test_a_bare_string_reply_yields_no_readings PASS")
 
 
-def test_move_sends_the_value_untouched_and_names_its_unit(dispatched):
+def test_move_sends_the_value_untouched_and_names_its_unit(dispatched, ctx):
     calls, reply = dispatched
     reply["value"] = ((ErrorCodes.none, {"axis": "x", "counts": 7}), ErrorCodes.none)
 
@@ -597,6 +595,7 @@ def test_move_sends_the_value_untouched_and_names_its_unit(dispatched):
             value=7,
             mode="relative",
             units=Units.counts,
+            ctx=ctx,
         )
     )
 
@@ -613,13 +612,13 @@ def test_move_sends_the_value_untouched_and_names_its_unit(dispatched):
     print("test_move_sends_the_value_untouched_and_names_its_unit PASS")
 
 
-def test_move_passes_an_enum_by_value(dispatched):
+def test_move_passes_an_enum_by_value(dispatched, ctx):
     calls, reply = dispatched
     reply["value"] = ((ErrorCodes.none, {}), ErrorCodes.none)
 
     asyncio.run(
         move_axis(
-            "MOTOR", "127.0.0.1", 8003, axis="x", value=1.0, units=Units.mm, speed=5
+            "MOTOR", "127.0.0.1", 8003, axis="x", value=1.0, units=Units.mm, speed=5, ctx=ctx
         )
     )
 
@@ -641,12 +640,12 @@ def test_stop_takes_no_axis_and_reports_what_it_halted(dispatched):
     print("test_stop_takes_no_axis_and_reports_what_it_halted PASS")
 
 
-def test_a_failed_command_reports_its_code_rather_than_swallowing_it(dispatched):
+def test_a_failed_command_reports_its_code_rather_than_swallowing_it(dispatched, ctx):
     _, reply = dispatched
     reply["value"] = ((ErrorCodes.motor, {}), ErrorCodes.motor)
 
     error_code, payload = asyncio.run(
-        move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=1.0)
+        move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=1.0, ctx=ctx)
     )
 
     assert error_code == ErrorCodes.motor
@@ -654,11 +653,11 @@ def test_a_failed_command_reports_its_code_rather_than_swallowing_it(dispatched)
     print("test_a_failed_command_reports_its_code_rather_than_swallowing_it PASS")
 
 
-def test_an_unreachable_server_reports_a_code_not_an_exception(dispatched):
+def test_an_unreachable_server_reports_a_code_not_an_exception(dispatched, ctx):
     _, reply = dispatched
     reply["value"] = RuntimeError("connection refused")
 
-    assert asyncio.run(move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=1.0)) == (
+    assert asyncio.run(move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=1.0, ctx=ctx)) == (
         ErrorCodes.unspecified,
         {},
     )
@@ -691,12 +690,12 @@ def test_the_refusal_names_the_remedy_not_just_the_cause():
     print("test_the_refusal_names_the_remedy_not_just_the_cause PASS")
 
 
-def test_a_refused_move_is_reported_as_refused(dispatched):
+def test_a_refused_move_is_reported_as_refused(dispatched, ctx):
     _, reply = dispatched
     reply["value"] = ((ErrorCodes.in_progress, {}), ErrorCodes.in_progress)
 
     error_code, _ = asyncio.run(
-        move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=1.0)
+        move_axis("MOTOR", "127.0.0.1", 8003, axis="x", value=1.0, ctx=ctx)
     )
 
     assert outcome_status(error_code) == REFUSED_STATUS
