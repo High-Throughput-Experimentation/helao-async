@@ -149,3 +149,23 @@ def base_payload(
             {**file_commit(server_module_file)} if server_module_file else dict(_NONE)
         ),
     }
+
+
+def versions_snapshot_path(states_dir: str, server_key: str) -> str:
+    return os.path.join(states_dir, f"versions_{server_key}.json")
+
+
+def write_versions_snapshot(
+    states_dir: str, server_key: str, group: str, server_module_file: Optional[str]
+) -> Optional[str]:
+    """Persist this process's /versions payload for servers with no FastAPI
+    route (Bokeh, Reflex). Every such server is spawned locally by the
+    launcher, so the Reflex /versions page can read it from the same STATES."""
+    try:
+        os.makedirs(states_dir, exist_ok=True)
+        path = versions_snapshot_path(states_dir, server_key)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(base_payload(server_key, group, server_module_file), f)
+        return path
+    except Exception:
+        return None

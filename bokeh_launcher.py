@@ -112,9 +112,8 @@ if __name__ == "__main__":
     else:
         CONFIG["deployment_version"] = hlo_version
 
-    makeApp = import_module(
-        app_module_path(app_deployment, server_config["bokeh"])
-    ).makeBokehApp
+    app_module = import_module(app_module_path(app_deployment, server_config["bokeh"]))
+    makeApp = app_module.makeBokehApp
     root = CONFIG.get("root", None)
     if root is not None:
         log_root = os.path.join(root, "LOGS")
@@ -135,6 +134,19 @@ if __name__ == "__main__":
             LOGGER.info(f"wrote loaded-modules snapshot: {snap_path}")
         else:
             LOGGER.warning("failed to write loaded-modules snapshot")
+
+        from helao.helpers.version_info import write_versions_snapshot
+
+        if (
+            write_versions_snapshot(
+                os.path.join(root, "STATES"),
+                server_key,
+                server_config.get("group", ""),
+                app_module.__file__,
+            )
+            is None
+        ):
+            LOGGER.warning("failed to write versions snapshot")
 
     LOGGER.info(f" ---- starting  {server_key} ----")
     from helao.helpers.tls import startup_banner

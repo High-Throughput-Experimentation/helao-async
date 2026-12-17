@@ -96,3 +96,22 @@ def test_file_commit_through_symlinked_repo(repo, tmp_path):
     os.symlink(repo, link)
     vi.file_commit.cache_clear()
     assert vi.file_commit(str(link / "pkg" / "a.py"))["path"] == "pkg/a.py"
+
+
+def test_write_versions_snapshot(tmp_path):
+    import json
+
+    p = vi.write_versions_snapshot(str(tmp_path), "VIS", "visualizer", __file__)
+    assert os.path.basename(p) == "versions_VIS.json"
+    snap = json.loads(open(p, encoding="utf-8").read())
+    assert snap["server_key"] == "VIS"
+    assert snap["group"] == "visualizer"
+    assert snap["pid"] == os.getpid()
+    assert snap["server_module"]["path"].endswith("test_version_info.py")
+    assert "drivers" not in snap
+
+
+def test_write_versions_snapshot_never_raises(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("", encoding="utf-8")
+    assert vi.write_versions_snapshot(str(blocker), "VIS", "visualizer", None) is None

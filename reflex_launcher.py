@@ -1059,6 +1059,20 @@ if __name__ == "__main__":
         else:
             LOGGER.warning("failed to write loaded-modules snapshot")
 
+        from helao.helpers.version_info import REPO_ROOT, write_versions_snapshot
+
+        reflex_app_file = os.path.join(REPO_ROOT, "helao", "ui", "reflex", "app.py")
+        if (
+            write_versions_snapshot(
+                os.path.join(root, "STATES"),
+                server_key,
+                server_config.get("group", ""),
+                reflex_app_file,
+            )
+            is None
+        ):
+            LOGGER.warning("failed to write versions snapshot")
+
     # Preflight both ports before spawning anything. Without this the backend
     # starts, uvicorn then fails to bind the frontend deep in its own startup,
     # and the finally tears the backend down again -- leaving a browser stuck on
