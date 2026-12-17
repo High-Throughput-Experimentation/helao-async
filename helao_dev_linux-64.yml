@@ -70,6 +70,7 @@ dependencies:
   - sqlalchemy
   - starlette
   - statsmodels
+  - tomli-w
   - tqdm
   - uv
   - uvicorn

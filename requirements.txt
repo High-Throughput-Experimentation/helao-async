@@ -3,7 +3,7 @@ pydasher
 pyft232
 uuid7
 reflex
-xy[reflex]
+xy[reflex]==0.0.8
 # PyPI, not conda-forge: the conda-forge package hard-requires aiohttp
 pymodbus
 # PyPI only: not on conda-forge.

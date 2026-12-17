@@ -64,19 +64,24 @@ def test_same_domain_hosts_match_the_reflex_client():
         / "utils"
         / "state.js"
     )
+    # reflex 0.12 lists "[::]" (URL.hostname spelling), so match up to "];"
     match = re.search(
-        r"SAME_DOMAIN_HOSTNAMES = \[([^\]]*)\]", state_js.read_text(encoding="utf-8")
+        r"SAME_DOMAIN_HOSTNAMES = \[(.*?)\];", state_js.read_text(encoding="utf-8")
     )
     assert match, (
         "reflex moved SAME_DOMAIN_HOSTNAMES; re-check how getBackendURL treats "
         "an https backend URL before trusting tls_host_problem"
     )
-    assert tuple(re.findall(r'"([^"]*)"', match.group(1))) == SAME_DOMAIN_HOSTS
+    hostnames = re.findall(r'"([^"]*)"', match.group(1))
+    assert hostnames
+    # every host the client rewrites must be refused; refusing more is harmless
+    assert [h for h in hostnames if not tls_host_problem(h)] == []
 
 
 def test_tls_refuses_hosts_whose_port_the_browser_drops():
     for host in SAME_DOMAIN_HOSTS:
         assert repr(host) in tls_host_problem(host)
+    assert tls_host_problem("[::]")  # a bracketed IPv6 spelling of "::"
     assert tls_host_problem("127.0.0.1") == ""
     assert tls_host_problem("station5.lab") == ""
 

@@ -36,9 +36,10 @@ LOOPBACK = "127.0.0.1"
 #: Hostnames Reflex's browser client treats as "the page's own host". For these
 #: it swaps in ``window.location.hostname`` and, on an https page, drops the
 #: port, assuming a load balancer on 443, so a TLS frontend on any other port
-#: is never reached. Copied from ``SAME_DOMAIN_HOSTNAMES`` in
-#: ``reflex_base/.templates/web/utils/state.js``; ``test_reflex_urls.py`` fails
-#: when the two drift.
+#: is never reached. Covers ``SAME_DOMAIN_HOSTNAMES`` in
+#: ``reflex_base/.templates/web/utils/state.js`` across reflex versions (0.11
+#: lists "::", 0.12 lists "[::]"); ``test_reflex_urls.py`` fails when reflex
+#: adds a host this does not refuse.
 SAME_DOMAIN_HOSTS = ("localhost", "0.0.0.0", "::", "0:0:0:0:0:0:0:0")
 
 
@@ -126,8 +127,9 @@ def hub_api_url(hub_proxy: str, config_prefix: str, server_key: str) -> str:
 
 def tls_host_problem(host: str) -> str:
     """Explain why a TLS Reflex server cannot use ``host``, or return ``""``."""
-    # Browsers lowercase hostnames, so "Localhost" is the same host.
-    if host.lower() in SAME_DOMAIN_HOSTS:
+    # Browsers lowercase hostnames, so "Localhost" is the same host; reflex
+    # 0.12 matches URL.hostname, which brackets IPv6 ("[::]").
+    if host.lower().strip("[]") in SAME_DOMAIN_HOSTS:
         return (
             f"a TLS Reflex server cannot use host {host!r}: Reflex's browser "
             f"client drops the port of an https backend URL on that host and "

@@ -14,9 +14,7 @@ from ruamel.yaml import YAML
 
 REPO = Path(__file__).resolve().parents[3]
 
-PIXI_ONLY = {
-    "tomli-w": "helao_env.install_pixi writes the composed manifest with it",
-}
+PIXI_ONLY: dict[str, str] = {}
 CONDA_ONLY: dict[str, str] = {}
 PLATFORMS = ("linux-64", "win-64")
 

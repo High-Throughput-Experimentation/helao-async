@@ -113,6 +113,13 @@ def start_authenticator(ctx: zmq.Context) -> None:
         return
     if _AUTH is not None:
         old, _AUTH = _AUTH, None
+        # close() frees the inproc endpoint later, on libzmq's reaper thread,
+        # so the new bind below could hit EADDRINUSE; unbind frees it now
+        if old.zap_socket is not None and not old.zap_socket.closed:
+            try:
+                old.zap_socket.unbind("inproc://zeromq.zap.01")
+            except zmq.ZMQError:
+                pass
         try:
             old.stop()
         except RuntimeError:  # its loop is closed; free the inproc endpoint
