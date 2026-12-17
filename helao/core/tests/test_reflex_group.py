@@ -613,7 +613,7 @@ def test_group_route_nav_and_tint():
         for _, href in items + gated
     )
     assert palette.REFLEX_PAGE_TINTS["/group"] == "pink-50"
-    assert app.NAV_LINKS[0] == ("Group", "/group")
+    assert app.NAV_LINKS[:2] == (("Routes", "/"), ("Group", "/group"))
     assert app.NAV_ICONS["Group"] == "network"
     assert '"/group"' in str(app._nav())
 
@@ -1654,7 +1654,9 @@ def test_config_prefix_tags_nav_heading_and_tab_title(monkeypatch):
 
     from helao.ui.reflex import app
 
-    assert app.config_prefix({"loaded_config_path": "/x/configs/eche10.yml"}) == "eche10"
+    assert (
+        app.config_prefix({"loaded_config_path": "/x/configs/eche10.yml"}) == "eche10"
+    )
     assert app.config_prefix({}) == ""
     monkeypatch.setattr(app, "_CONFIG_PREFIX", "eche10")
     html = str(app._page("Operator", rx.text("body"), "/group"))

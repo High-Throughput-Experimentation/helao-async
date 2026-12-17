@@ -538,6 +538,7 @@ NAV_MENUS = (
 
 #: Top-level nav links, in display order: ``(text, href)``.
 NAV_LINKS = (
+    ("Routes", "/"),
     ("Group", "/group"),
     ("Operator", "/operator"),
     ("Action", "/action"),
@@ -546,6 +547,7 @@ NAV_LINKS = (
 
 #: Lucide icon per nav entry (top-level and menu items), keyed by its label.
 NAV_ICONS = {
+    "Routes": "house",
     "Group": "network",
     "Runners": "play",
     "Operator": "list-checks",
