@@ -166,6 +166,32 @@ def test_git_env(monkeypatch, pair):
     assert vi.git_env(str(work))["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes -i /j"
 
 
+@pytest.mark.parametrize("fail_on", ["symbolic-ref", "@{u}"])
+def test_git_timeout_is_error_not_detached(pair, monkeypatch, fail_on):
+    work, _ = pair
+    real = vi._run
+
+    def fake(cwd, *args, **kw):
+        if fail_on in args:
+            return None
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(vi, "_run", fake)
+    s = state(work)
+    assert s["error"]
+    assert all(v is None for k, v in s.items() if k != "error")
+    assert vi.upstream_warn(s)
+
+
+def test_git_env_leaves_git_ssh_alone(monkeypatch, pair):
+    work, _ = pair
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.setenv("GIT_SSH", "plink")
+    e = vi.git_env(str(work))
+    assert "GIT_SSH_COMMAND" not in e and e["GIT_TERMINAL_PROMPT"] == "0"
+    assert e["GCM_INTERACTIVE"] == "never"
+
+
 def test_local_git_calls_never_prompt(monkeypatch):
     seen = {}
 

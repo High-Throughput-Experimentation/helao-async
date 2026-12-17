@@ -9,6 +9,7 @@ docs/superpowers/specs/2026-12-17-repo-origin-check-design.md.
 
 import json
 import os
+import re
 import subprocess
 from datetime import datetime
 from functools import lru_cache
@@ -34,12 +35,15 @@ _UPSTREAM_KEYS = (
 )
 
 
-def _git(cwd: str, *args: str, input: Optional[str] = None) -> Optional[str]:
-    """stdout of ``git <args>`` run in ``cwd``, or None on any failure.
+def _run(
+    cwd: str, *args: str, input: Optional[str] = None
+) -> Optional[subprocess.CompletedProcess]:
+    """``git <args>`` run in ``cwd``, or None if it could not run (missing git,
+    timeout, crash). A non-zero exit still returns the process.
 
     Never prompts: these calls run inside servers and the launcher."""
     try:
-        out = subprocess.run(
+        return subprocess.run(
             ["git", "--no-optional-locks", *args],
             cwd=cwd,
             input=input,
@@ -51,7 +55,12 @@ def _git(cwd: str, *args: str, input: Optional[str] = None) -> Optional[str]:
         )
     except Exception:
         return None
-    return out.stdout if out.returncode == 0 else None
+
+
+def _git(cwd: str, *args: str, input: Optional[str] = None) -> Optional[str]:
+    """stdout of ``git <args>`` run in ``cwd``, or None on any failure."""
+    p = _run(cwd, *args, input=input)
+    return p.stdout if p is not None and p.returncode == 0 else None
 
 
 def discover_git_repos(helao_repo_root):
@@ -163,6 +172,8 @@ def git_env(repo: Optional[str] = None) -> dict:
     ssh = env.get("GIT_SSH_COMMAND")
     if not ssh and repo:
         ssh = (_git(repo, "config", "--get", "core.sshCommand") or "").strip()
+    if not ssh and env.get("GIT_SSH"):
+        return env  # git ranks GIT_SSH below GIT_SSH_COMMAND: do not mask it
     ssh = ssh or "ssh"
     if "BatchMode" not in ssh:
         ssh += " -o BatchMode=yes"
@@ -194,6 +205,17 @@ def unpushed_commits(
     return None if out is None else out.split()
 
 
+_NO_UPSTREAM = re.compile(
+    r"no upstream|upstream branch|gone|no such branch|unknown revision", re.I
+)
+
+
+def _failed(st: dict, error: str) -> dict:
+    """A git failure: only ``error`` is set, so no half-answer is shown."""
+    st.update(dict.fromkeys(_UPSTREAM_KEYS), error=error)
+    return st
+
+
 def upstream_state(repo: str) -> dict:
     """How the checked-out branch stands against its upstream, from local refs
     only (no network, no index). ``fetched_at`` is the last fetch, so callers
@@ -202,18 +224,24 @@ def upstream_state(repo: str) -> dict:
     try:
         fh = _git(repo, "rev-parse", "--git-path", "FETCH_HEAD")
         if fh is None:
-            st["error"] = "git unavailable or not a repository"
-            return st
+            return _failed(st, "git unavailable or not a repository")
         path = os.path.join(repo, fh.strip())
         if os.path.exists(path):
             st["fetched_at"] = (
                 datetime.fromtimestamp(os.path.getmtime(path)).astimezone().isoformat()
             )
-        branch = _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
-        st["branch"] = (branch or "").strip() or None
+        p = _run(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+        if p is None or (p.returncode and (p.returncode != 1 or p.stderr.strip())):
+            return _failed(st, "git symbolic-ref failed")
+        st["branch"] = p.stdout.strip() or None  # --quiet: exit 1, no output = detached
         if st["branch"] is None:
             return st
-        full = (_git(repo, "rev-parse", "--symbolic-full-name", "@{u}") or "").strip()
+        p = _run(repo, "rev-parse", "--symbolic-full-name", "@{u}")
+        if p is None:
+            return _failed(st, "git rev-parse failed")
+        full = p.stdout.strip() if p.returncode == 0 else ""
+        if p.returncode and not _NO_UPSTREAM.search(p.stderr):
+            return _failed(st, "git rev-parse failed")
         if not full:
             return st
         short = _git(repo, "rev-parse", "--abbrev-ref", "@{u}")
@@ -222,13 +250,12 @@ def upstream_state(repo: str) -> dict:
         not_on = _git(repo, "rev-list", "--count", f"{full}..HEAD")
         ahead = unpushed_commits(repo, "HEAD", full)
         if behind is None or not_on is None or ahead is None:
-            st["error"] = "git rev-list failed"
-            return st
+            return _failed(st, "git rev-list failed")
         st["behind"] = int(behind)
         st["ahead"] = len(ahead)
         st["rewritten"] = int(not_on) - len(ahead)
     except Exception as e:
-        st["error"] = type(e).__name__
+        return _failed(st, type(e).__name__)
     return st
 
 
