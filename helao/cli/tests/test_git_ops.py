@@ -190,3 +190,83 @@ def test_failing_git_status_refuses_even_with_force(station, monkeypatch, capsys
     assert sh(root, "rev-parse", "HEAD") == before
     assert (root / "a.txt").read_text(encoding="utf-8") == "local\n"
     assert "fatal: broken" in capsys.readouterr().err
+
+
+def push_branch(work, bare, branch, rel, text):
+    if "o" not in sh(work, "remote").split():
+        sh(work, "remote", "add", "o", str(bare))
+    sh(work, "checkout", "-q", "-B", branch)
+    (work / rel).write_text(text, encoding="utf-8")
+    sh(work, "add", "-A")
+    sh(work, "commit", "-qm", f"{branch} {rel}")
+    sh(work, "push", "-q", "-f", "o", branch)
+
+
+def current(repo):
+    return sh(repo, "branch", "--show-current")
+
+
+def test_switch_moves_every_repo_and_resets_to_origin(station):
+    root = station["root"]
+    push_branch(station["pwork"], station["pbare"], "unstable", "a.txt", "u1\n")
+    push_branch(station["dwork"], station["dbare"], "unstable", "d.txt", "du\n")
+    assert git_ops.switch(ns(names=["unstable"]), root=root) == 0
+    # upstream force-push: local unstable must follow it
+    sh(station["pwork"], "reset", "-q", "--hard", "HEAD~1")
+    push_branch(station["pwork"], station["pbare"], "unstable", "a.txt", "u2\n")
+    assert git_ops.switch(ns(names=["unstable"]), root=root) == 0
+    assert current(root) == "unstable"
+    assert (root / "a.txt").read_text(encoding="utf-8") == "u2\n"
+    assert current(root / "helao/deploy/nested") == "unstable"
+
+
+def test_switch_refuses_to_drop_local_commits(station, capsys):
+    root = station["root"]
+    push_branch(station["pwork"], station["pbare"], "unstable", "a.txt", "u1\n")
+    git_ops.switch(ns(names=["unstable"]), root=root)
+    (root / "a.txt").write_text("mine\n", encoding="utf-8")
+    sh(root, "commit", "-qam", "unpushed")
+    assert git_ops.switch(ns(names=["unstable"]), root=root) == 1
+    assert (root / "a.txt").read_text(encoding="utf-8") == "mine\n"
+    assert "--force" in capsys.readouterr().err
+    assert git_ops.switch(ns(names=["unstable"], force=True), root=root) == 0
+    assert (root / "a.txt").read_text(encoding="utf-8") == "u1\n"
+
+
+def test_missing_branch_nested_falls_back_parent_fails(station, capsys):
+    root = station["root"]
+    push_branch(station["pwork"], station["pbare"], "feature", "a.txt", "f\n")
+    sh(root / "helao/deploy/nested", "checkout", "-q", "-b", "scratch")
+    assert git_ops.switch(ns(names=["feature"]), root=root) == 0
+    assert current(root) == "feature"
+    assert current(root / "helao/deploy/nested") == "main"
+    assert "'feature' not found; switching to default 'main'" in capsys.readouterr().out
+    assert git_ops.switch(ns(names=["nowhere"]), root=root) == 1
+    assert current(root) == "feature"
+
+
+def test_local_only_branch_switches(station):
+    root = station["root"]
+    sh(root, "branch", "localonly")
+    assert git_ops.switch(ns(names=["localonly"]), root=root) == 0
+    assert current(root) == "localonly"
+
+
+def test_two_names_touch_only_that_deploy_repo(station):
+    root = station["root"]
+    push_branch(station["dwork"], station["dbare"], "unstable", "d.txt", "du\n")
+    assert git_ops.switch(ns(names=["nested", "unstable"]), root=root) == 0
+    assert current(root / "helao/deploy/nested") == "unstable"
+    assert current(root) == "main"
+
+
+def test_two_names_unknown_deploy(station, capsys):
+    assert git_ops.switch(ns(names=["nope", "main"]), root=station["root"]) == 1
+    assert "no nested repo at helao/deploy/nope" in capsys.readouterr().err
+
+
+def test_switch_dirty_refuses(station):
+    root = station["root"]
+    (root / "a.txt").write_text("local\n", encoding="utf-8")
+    assert git_ops.switch(ns(names=["main"]), root=root) == 1
+    assert (root / "a.txt").read_text(encoding="utf-8") == "local\n"

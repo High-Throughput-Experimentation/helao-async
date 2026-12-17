@@ -122,3 +122,92 @@ def update(ns, root=REPO_ROOT):
     if env_changed:
         print("env files changed: run helao env update")
     return 1 if failed else 0
+
+
+def has_ref(repo, ref):
+    return git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 0
+
+
+def default_branch(repo):
+    def origin_head():
+        r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        return r.stdout.strip().removeprefix("origin/") if r.returncode == 0 else ""
+
+    name = origin_head()
+    if not name:
+        git(repo, "remote", "set-head", "origin", "-a")
+        name = origin_head()
+    for candidate in ("main", "master"):
+        if not name and has_ref(repo, f"refs/remotes/origin/{candidate}"):
+            name = candidate
+    if not name:
+        refs = git(
+            repo, "for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin/"
+        ).stdout.split()
+        name = next((r for r in refs if r != "HEAD"), "")
+    return name or None
+
+
+def switch_repo(repo, branch, force, fallback, root):
+    name = label(repo, root)
+    # origin/<branch> as it was before this fetch: a commit it held is not
+    # "unpushed" even if a force-push has since dropped it (unstable is force-pushed).
+    before = git(
+        repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"
+    ).stdout.strip()
+    git(repo, "fetch", "--all", "--quiet")
+    if has_ref(repo, f"refs/remotes/origin/{branch}"):
+        if has_ref(repo, f"refs/heads/{branch}"):
+            ahead = git(
+                repo,
+                "rev-list",
+                branch,
+                "--not",
+                f"origin/{branch}",
+                *([before] if before else []),
+            ).stdout.split()
+            if ahead and not force:
+                print(
+                    f"{name}: {len(ahead)} local commit(s) on {branch} are not on origin; "
+                    "push them, or rerun with --force to drop them",
+                    file=sys.stderr,
+                )
+                return False
+        r = git(repo, "switch", "-C", branch, f"origin/{branch}")
+    elif has_ref(repo, f"refs/heads/{branch}"):
+        r = git(repo, "switch", branch)
+    elif fallback:
+        default = default_branch(repo)
+        if not default:
+            print(f"{name}: cannot resolve default branch; leaving as-is")
+            return True
+        print(f"{name}: '{branch}' not found; switching to default '{default}'")
+        return switch_repo(repo, default, force, False, root)
+    else:
+        print(f"{name}: no branch '{branch}' locally or on origin", file=sys.stderr)
+        return False
+    if r.returncode:
+        print(f"{name}: git switch failed:\n{r.stderr.strip()}", file=sys.stderr)
+        return False
+    print(f"{name}: on {branch}")
+    return True
+
+
+def switch(ns, root=REPO_ROOT):
+    if len(ns.names) > 2:
+        print("usage: helao switch [<deploy>] <branch>", file=sys.stderr)
+        return 2
+    if len(ns.names) == 2:
+        deploy, branch = ns.names
+        repo = root / "helao" / "deploy" / deploy
+        if not (repo / ".git").exists():
+            print(f"no nested repo at helao/deploy/{deploy}", file=sys.stderr)
+            return 1
+        targets = [(repo, True)]
+    else:
+        branch = ns.names[0]
+        targets = [(root, False)] + [(p, True) for p in repos(root)[1:]]
+    if refuse_dirty([p for p, _ in targets], ns.force, root):
+        return 1
+    results = [switch_repo(p, branch, ns.force, fb, root) for p, fb in targets]
+    return 0 if all(results) else 1
