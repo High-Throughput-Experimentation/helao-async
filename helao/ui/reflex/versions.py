@@ -2,7 +2,8 @@
 
 Fetches on mount and on Refresh only; there is no timer. Logic lives in
 ``helao/ui/shared/versions.py``. Spec:
-docs/superpowers/specs/2026-12-17-versions-page-design.md.
+docs/superpowers/specs/2026-12-17-versions-page-design.md and
+docs/superpowers/specs/2026-12-17-repo-origin-check-design.md.
 """
 
 from datetime import datetime
@@ -30,6 +31,7 @@ class VersionsState(rx.State):
     servers: list[list[str]] = []
     code: list[list[str]] = []
     repos: list[list[str]] = []
+    remote: list[list[str]] = []
     prefix: str = ""
     launched_at: str = ""
     launch_hlo: str = ""
@@ -55,6 +57,7 @@ class VersionsState(rx.State):
             self.servers = V.server_rows(view)
             self.code = V.code_rows(view)
             self.repos = V.repo_rows(view)
+            self.remote = V.remote_rows(view)
             self.prefix = V.config_prefix(world)
             self.launched_at = launch.get("launched_at") or ""
             self.launch_hlo = launch.get("hlo_version") or ""
@@ -86,12 +89,46 @@ def _flag(value, cls: str) -> rx.Component:
     return rx.cond(value != "", rx.text(value, class_name=cls), "")
 
 
+def _status(text, warn) -> rx.Component:
+    """Upstream status, amber when it needs action."""
+    return rx.cond(
+        warn != "",
+        rx.text(text, class_name=REFLEX_WARNING_TEXT_CLASS),
+        rx.text(text),
+    )
+
+
+def _as_of(value, stale) -> rx.Component:
+    """Last fetch time, amber when the fetch thread is overdue."""
+    return rx.cond(
+        stale != "",
+        rx.box(_when(value), class_name=REFLEX_WARNING_TEXT_CLASS),
+        _when(value),
+    )
+
+
 def _repo_row(r: list[str]) -> rx.Component:
+    # repo, HEAD, date, dirty, branch, upstream, status, as of, warn, stale
     return rx.table.row(
         rx.table.cell(r[0]),
         rx.table.cell(r[1]),
         rx.table.cell(_when(r[2])),
         rx.table.cell(r[3]),
+        rx.table.cell(r[4]),
+        rx.table.cell(r[5]),
+        rx.table.cell(_status(r[6], r[8])),
+        rx.table.cell(_as_of(r[7], r[9])),
+    )
+
+
+def _remote_row(r: list[str]) -> rx.Component:
+    # host, repo, branch, upstream, status, as of, warn, stale
+    return rx.table.row(
+        rx.table.cell(r[0]),
+        rx.table.cell(r[1]),
+        rx.table.cell(r[2]),
+        rx.table.cell(_status(r[4], r[6])),
+        rx.table.cell(_as_of(r[5], r[7])),
     )
 
 
@@ -135,7 +172,22 @@ def versions_page() -> rx.Component:
             rx.text("hlo_version ", VersionsState.launch_hlo),
             spacing="3",
         ),
-        _table(("repo", "HEAD", "date", "dirty"), VersionsState.repos, _repo_row),
+        _table(
+            ("repo", "HEAD", "date", "dirty", "branch", "upstream", "status", "as of"),
+            VersionsState.repos,
+            _repo_row,
+        ),
+        rx.cond(
+            VersionsState.remote.length() > 0,
+            rx.vstack(
+                rx.heading("Remote hosts", size="4"),
+                _table(
+                    ("host", "repo", "branch", "status", "as of"),
+                    VersionsState.remote,
+                    _remote_row,
+                ),
+            ),
+        ),
         rx.heading("Servers", size="4"),
         _table(
             ("server", "host:port", "group", "status", "hlo_version", "", "started"),
