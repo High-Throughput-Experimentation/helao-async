@@ -659,3 +659,56 @@ def test_path_launcher_repo_override(repo, tmp_path):
         tmp_path,
     )
     assert (tmp_path / "other.txt").read_text().strip() == "list"
+
+
+def test_helao_sh_ignores_a_decoy_helao_package_in_cwd(repo, tmp_path):
+    _workspace(repo)
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, tmp_path / "pixi.log")
+    decoy = tmp_path / "decoy"
+    (decoy / "helao/cli").mkdir(parents=True)
+    (decoy / "helao/__init__.py").write_text("", encoding="utf-8")
+    (decoy / "helao/cli/__init__.py").write_text("", encoding="utf-8")
+    (decoy / "helao/cli/__main__.py").write_text(
+        "raise SystemExit('decoy ran')\n", encoding="utf-8"
+    )
+    r = _run([str(repo / "helao.sh"), "help"], _env(tmp_path, [bindir]), decoy)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "out.txt").exists()
+
+
+def test_helao_bat_python_line_closes_with_exit_outside_the_if():
+    lines = (REPO / "helao.bat").read_bytes().decode().split("\r\n")
+    py = [ln for ln in lines if ln.startswith("python ")]
+    assert len(py) == 1 and lines[-2:][0] == py[0]  # last statement of the file
+    assert py[0].startswith("python -P -m helao.cli %* & (if ")
+    assert py[0].endswith(")) & exit /b")
+
+
+def test_batch_files_keep_crlf():
+    for f in ("helao.bat", "setup_env.bat", "helao/cli/launchers/helao.cmd.in"):
+        raw = (REPO / f).read_bytes()
+        assert raw.count(b"\n") == raw.count(b"\r\n"), f
+
+
+def test_path_launcher_without_override_runs_the_bound_repo(repo, tmp_path):
+    _workspace(repo)
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, tmp_path / "pixi.log")
+    home = tmp_path / "home"
+    env = _env(tmp_path, [bindir], home=home)
+    _run([str(repo / "setup_env.sh"), "--pixi"], env, repo)
+    r = _run([str(home / ".local/bin/helao"), "status", "x"], env, tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "out.txt").read_text().startswith("(['status', 'x']")
+
+
+def test_path_launcher_repo_flag_needs_a_path(repo, tmp_path):
+    _workspace(repo)
+    bindir = tmp_path / "bin"
+    _stub_pixi(bindir, tmp_path / "pixi.log")
+    home = tmp_path / "home"
+    env = _env(tmp_path, [bindir], home=home)
+    _run([str(repo / "setup_env.sh"), "--pixi"], env, repo)
+    r = _run([str(home / ".local/bin/helao"), "--repo"], env, tmp_path)
+    assert r.returncode == 2 and "--repo needs a path" in r.stderr

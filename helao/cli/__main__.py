@@ -133,7 +133,7 @@ def build_parser():
     s.add_argument("--force", action="store_true")
     env = add("env")
     esub = env.add_subparsers(dest="env_command", required=True)
-    eu = esub.add_parser("update")
+    eu = esub.add_parser("update", allow_abbrev=False)
     eu.add_argument("prefixes", nargs="*")
     eu.add_argument("--force", action="store_true")
     eu.add_argument("--pixi", action="store_true", help=argparse.SUPPRESS)

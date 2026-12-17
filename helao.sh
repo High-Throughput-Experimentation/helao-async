@@ -6,7 +6,7 @@
 HA_DIR=$(dirname "$(readlink -f "$0")")
 source "$HA_DIR/activate_helao.sh" || exit 1
 export PYTHONPATH="$HA_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python -m helao.cli "$@"
+python -P -m helao.cli "$@"
 rc=$?
 if [ "$rc" -eq 100 ] && [ "$1" = env ] && [ "$2" = update ]; then
     args=()

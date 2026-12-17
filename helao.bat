@@ -20,4 +20,4 @@ if /i not "%~1"=="--force" set HELAO_FWD=%HELAO_FWD% %1
 shift
 goto :fwd
 :run
-python -m helao.cli %* & if errorlevel 100 if not errorlevel 101 if defined HELAO_ENVUPD (set "HELAO_ENV_MODE=update" & call "%HA_DIR%\setup_env.bat" %HELAO_FWD%) & exit /b
+python -P -m helao.cli %* & (if errorlevel 100 if not errorlevel 101 if defined HELAO_ENVUPD (set "HELAO_ENV_MODE=update" & call "%HA_DIR%\setup_env.bat" %HELAO_FWD%)) & exit /b

@@ -2,5 +2,8 @@
 # Written by setup_env.sh: the helao command for the checkout set up last.
 # Override with HELAO_REPO=<checkout>, or --repo <checkout> as the first argument.
 repo=${HELAO_REPO:-@HELAO_REPO@}
-if [ "$1" = --repo ]; then repo=$2; shift 2; fi
+if [ "$1" = --repo ]; then
+    [ -n "$2" ] || { echo "helao: --repo needs a path" >&2; exit 2; }
+    repo=$2; shift 2
+fi
 exec "$repo/helao.sh" "$@"

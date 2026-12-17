@@ -106,3 +106,10 @@ def test_cli_modules_import_only_stdlib_at_top():
                 continue
             for n in names:
                 assert ok(n), f"{path.name}: top-level import {n}"
+
+
+def test_env_update_rejects_abbreviated_flags():
+    # the shell wrappers only drop an exact --force
+    with pytest.raises(SystemExit) as e:
+        cli.main(["env", "update", "--for"])
+    assert e.value.code == 2
