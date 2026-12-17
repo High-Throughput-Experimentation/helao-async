@@ -1,6 +1,9 @@
 """list, status, stop and logs."""
 
+import contextlib
+import io
 import os
+import pickle
 import sys
 from collections import Counter
 from pathlib import Path
@@ -35,14 +38,25 @@ def _conf(token):
     from helao.helpers.config_loader import read_config
 
     try:
-        return read_config(str(token))
+        with contextlib.redirect_stdout(io.StringIO()):
+            return read_config(str(token))
     except Exception as exc:  # a broken config must not hide the rest
         print(f"helao: cannot read config {token}: {exc}", file=sys.stderr)
         return {}
 
 
 def config_dir(conf, name, root=REPO_ROOT):
-    return (root / conf.get("root", "")).resolve() / name
+    conf_root = conf.get("root") or ""
+    path = (root / conf_root).resolve() / name
+    if not conf_root:
+        print(f"helao: config has no root:; looking under {path}", file=sys.stderr)
+    elif not Path(conf_root).is_absolute():
+        print(
+            f"helao: relative root: {conf_root} resolved against {REPO_ROOT}; "
+            "launch.py resolves it against the launcher's working directory",
+            file=sys.stderr,
+        )
+    return path
 
 
 def list_configs(ns, root=REPO_ROOT):
@@ -60,7 +74,7 @@ def list_configs(ns, root=REPO_ROOT):
         if p in recorded and not recorded[p]:
             print(f"{mark}{name:<28} missing  {p}")
             continue
-        conf_root = _conf(p).get("root", "")
+        conf_root = _conf(p).get("root") or ""
         print(f"{mark}{name:<28} {p.parents[1].name:<10} {conf_root:<28} {p}")
     return 0
 
@@ -95,20 +109,26 @@ def import_launch():
     return launch
 
 
-def _stale(prefix):
-    """Dead or recycled PIDs recorded in this prefix's pid files."""
+def _stale(token):
+    """Pid-file entries whose pid is not a running server of this prefix."""
     from helao.helpers import group_scan
 
+    prefix = Path(token).stem
     g = group_scan.scan().get(prefix)
-    conf = _conf(g.config if g else prefix)
-    states = config_dir(conf, "STATES")
-    launch = import_launch()
+    live = set(g.servers.values()) if g else set()
+    states = config_dir(_conf(token), "STATES")
     for pck in sorted(states.glob(f"pids_{prefix}_*.pck")):
-        pidd = launch.Pidd(pidFile=pck.name, pidPath=str(states), configPrefix=prefix)
-        live = {k for k, *_ in pidd.list_active()}
-        for key, entry in pidd.d.items():
-            if key not in live:
-                print(f"  stale  {pck.name}: {key} pid {entry.get('pid', '?')}")
+        try:
+            with open(pck, "rb") as f:
+                d = pickle.load(f)
+            entries = list(d.items())
+        except Exception:
+            print(f"  unreadable  {pck.name}")
+            continue
+        for key, entry in entries:
+            pid = entry.get("pid") if isinstance(entry, dict) else None
+            if pid not in live:
+                print(f"  stale  {pck.name}: {key} pid {pid if pid else '?'}")
 
 
 def status(ns):
@@ -125,5 +145,5 @@ def status(ns):
         if not ns.prefix:
             print("helao: --stale needs a prefix", file=sys.stderr)
             return 2
-        _stale(Path(ns.prefix).stem)
+        _stale(ns.prefix)
     return 0 if groups else 1

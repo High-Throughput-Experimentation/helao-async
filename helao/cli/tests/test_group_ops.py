@@ -1,10 +1,13 @@
 import argparse
 import json
+import pickle
 
 import pytest
 
 from helao.cli import group_ops
 from helao.helpers.group_scan import Group
+
+REAL_CONF = group_ops._conf
 
 
 def states(tmp_path, monkeypatch, paths):
@@ -91,4 +94,60 @@ def test_status_exit_codes(monkeypatch, capsys):
     )
     monkeypatch.setattr(group_ops, "_conf", lambda token: {})
     assert group_ops.status(argparse.Namespace(prefix=None, stale=False)) == 0
-    assert "attached" in capsys.readouterr().out
+    assert "monitor: attached" in capsys.readouterr().out
+
+
+def test_real_conf_is_silent(tmp_path, capsys):
+    p = tmp_path / "x.yml"
+    p.write_text("root: /x\nservers: {}\n", encoding="utf-8")
+    assert REAL_CONF(p)["root"] == "/x"
+    assert capsys.readouterr().out == ""
+
+
+def test_config_dir_absolute_root(tmp_path, capsys):
+    assert (
+        group_ops.config_dir({"root": str(tmp_path)}, "STATES") == tmp_path / "STATES"
+    )
+    assert capsys.readouterr().err == ""
+
+
+def test_config_dir_warns(tmp_path, capsys):
+    group_ops.config_dir({}, "STATES", root=tmp_path)
+    assert "config has no root:" in capsys.readouterr().err
+    group_ops.config_dir({"root": "rel"}, "STATES", root=tmp_path)
+    err = capsys.readouterr().err
+    assert "relative root: rel" in err and "launcher's working directory" in err
+
+
+def test_list_empty_root(tmp_path, monkeypatch, capsys):
+    repo = fake_repo(tmp_path)
+    states(
+        tmp_path, monkeypatch, [(repo / "helao/deploy/test/configs/sim.yml").resolve()]
+    )
+    monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": None})
+    assert group_ops.list_configs(argparse.Namespace(all=False), root=repo) == 0
+
+
+def test_stale(tmp_path, monkeypatch, capsys):
+    from helao.helpers import group_scan
+
+    (tmp_path / "STATES").mkdir()
+    (tmp_path / "STATES" / "pids_demo0_x.pck").write_bytes(
+        pickle.dumps(
+            {
+                "A": {"host": "h", "port": 1, "pid": 111},
+                "B": {"host": "h", "port": 2, "pid": 222},
+            }
+        )
+    )
+    bad = tmp_path / "STATES" / "pids_demo0_bad.pck"
+    bad.write_bytes(b"garbage")
+    monkeypatch.setattr(group_ops, "_conf", lambda token: {"root": str(tmp_path)})
+    monkeypatch.setattr(
+        group_scan, "scan", lambda: {"demo0": Group("demo0", "demo0", {"B": 222}, [])}
+    )
+    group_ops._stale("other/demo0")
+    out = capsys.readouterr().out
+    assert "A pid 111" in out and "B pid 222" not in out
+    assert "unreadable  pids_demo0_bad.pck" in out
+    assert bad.read_bytes() == b"garbage"
