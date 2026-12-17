@@ -21,14 +21,22 @@ def test_loads_tls_config(tmp_path):
         {
             "tls": {"ca": "ca.pem"},
             "servers": {
-                "ORCH": {"host": "hte-x.htejcap.caltech.edu", "port": 8001, "group": "orchestrator"},
-                "UI": {"host": "hte-x.htejcap.caltech.edu", "port": 5110, "group": "visualizer"},
+                "ORCH": {
+                    "host": "hte-x.htejcap.caltech.edu",
+                    "port": 8001,
+                    "group": "orchestrator",
+                },
+                "UI": {
+                    "host": "hte-x.htejcap.caltech.edu",
+                    "port": 5110,
+                    "group": "visualizer",
+                },
             },
         },
     )
     out = load_registry(reg)
     assert out["x"]["ORCH"] == Target("hte-x.htejcap.caltech.edu", 8001)
-    assert out["x"]["UI"] == Target("hte-x.htejcap.caltech.edu", 5110)
+    assert out["x"]["UI"] == Target("hte-x.htejcap.caltech.edu", 5110, "ui")
 
 
 def test_rejects_config_without_tls(tmp_path):
@@ -63,19 +71,64 @@ def test_missing_config_file_names_deployment(tmp_path):
         load_registry(str(reg))
 
 
-def test_only_orchestrator_and_ui_are_proxied(tmp_path):
-    """Action servers (and their Swagger) and Bokeh apps stay station-only."""
+def test_kinds_and_fast_servers_excluded(tmp_path):
+    h = "hte-x.htejcap.caltech.edu"
     reg = _setup(
         tmp_path,
         {
             "tls": {},
             "servers": {
-                "ORCH": {"host": "h", "port": 8001, "group": "orchestrator"},
-                "PSTAT": {"host": "h", "port": 8003, "group": "action"},
-                "OPERATOR": {"host": "h", "port": 5002, "group": "operator", "bokeh": "standalone_operator"},
-                "VIS": {"host": "h", "port": 5001, "group": "visualizer", "bokeh": "live_visualizer"},
-                "UI": {"host": "h", "port": 5110, "group": "visualizer", "reflex": "helao_ui"},
+                "ORCH": {
+                    "host": h,
+                    "port": 8001,
+                    "group": "orchestrator",
+                    "fast": "async_orch2",
+                },
+                "UI": {
+                    "host": h,
+                    "port": 5110,
+                    "group": "visualizer",
+                    "reflex": "helao_ui",
+                },
+                "OPERATOR": {
+                    "host": h,
+                    "port": 5002,
+                    "group": "operator",
+                    "bokeh": "standalone_operator",
+                },
+                "VIS": {
+                    "host": h,
+                    "port": 5003,
+                    "group": "visualizer",
+                    "bokeh": "live_visualizer",
+                },
+                "PSTAT": {
+                    "host": h,
+                    "port": 8003,
+                    "group": "action",
+                    "fast": "gamry_server",
+                },
+                "FASTOP": {
+                    "host": h,
+                    "port": 8004,
+                    "group": "operator",
+                    "fast": "some_operator",
+                },
+                "LOOPVIS": {
+                    "host": "127.0.0.1",
+                    "port": 5004,
+                    "bokeh": "live_visualizer",
+                },
             },
         },
     )
-    assert set(load_registry(reg)["x"]) == {"ORCH", "UI"}
+    assert load_registry(reg)["x"] == {
+        "ORCH": Target(h, 8001, "orch"),
+        "UI": Target(h, 5110, "ui"),
+        "OPERATOR": Target(h, 5002, "bokeh"),
+        "VIS": Target(h, 5003, "bokeh"),
+    }
+
+
+def test_target_kind_defaults_to_orch():
+    assert Target("h", 1).kind == "orch"
