@@ -89,3 +89,10 @@ def test_launch_reexports_discover_git_repos():
     import launch
 
     assert launch.discover_git_repos is vi.discover_git_repos
+
+
+def test_file_commit_through_symlinked_repo(repo, tmp_path):
+    link = tmp_path / "link"
+    os.symlink(repo, link)
+    vi.file_commit.cache_clear()
+    assert vi.file_commit(str(link / "pkg" / "a.py"))["path"] == "pkg/a.py"

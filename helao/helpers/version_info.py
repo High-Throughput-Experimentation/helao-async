@@ -63,10 +63,10 @@ def file_commit(path: str) -> dict:
     describes the code this process loaded."""
     path = os.path.abspath(path)
     cwd = os.path.dirname(path)
-    top = _git(cwd, "rev-parse", "--show-toplevel")
-    if top is None:
+    prefix = _git(cwd, "rev-parse", "--show-prefix")
+    if prefix is None:
         return dict(_NONE)
-    rel = os.path.relpath(path, top.strip()).replace(os.sep, "/")
+    rel = prefix.strip() + os.path.basename(path)
     log = (_git(cwd, "log", "-1", "--format=%h|%cI", "--", path) or "").strip()
     status = _git(cwd, "status", "--porcelain", "--", path)
     h, _, d = log.partition("|")
