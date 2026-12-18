@@ -330,6 +330,26 @@ def test_rows_na_and_older_code():
     assert srows["OLD"][4] == "n/a" and srows["OLD"][6] == ""
     code = V.code_rows(view)
     assert code == [["NEW", "server", "n/a", "n/a", "n/a", "", ""]]
+    view["servers"][1]["payload"]["libraries"] = {
+        "experiment": [
+            {
+                "path": "helao/deploy/x/experiments/samples_exp.py",
+                "hash": None,
+                "date": None,
+                "modified": None,
+                "error": "fatal: detected dubious ownership in repository",
+            }
+        ]
+    }
+    assert V.code_rows(view)[-1] == [
+        "NEW",
+        "experiment",
+        "samples_exp.py",
+        "helao/deploy/x/experiments/samples_exp.py",
+        "unknown (fatal: detected dubious ownership in repository)",
+        "",
+        "",
+    ]
     assert V.repo_rows(view) == [["r", "n/a", "", "", "n/a", "n/a", "n/a", "", "", ""]]
 
 

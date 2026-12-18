@@ -198,7 +198,7 @@ def _code(key: str, kind: str, name: str, e: dict) -> list[str]:
         kind,
         _na(name),
         _na(e.get("path")),
-        _na(e.get("hash")),
+        f"unknown ({e['error']})" if e.get("error") else _na(e.get("hash")),
         _s(e.get("date")),
         "modified" if e.get("modified") else "",
     ]

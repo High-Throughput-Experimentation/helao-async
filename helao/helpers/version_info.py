@@ -60,6 +60,14 @@ def _run(
         return None
 
 
+def _stderr_reason(r: subprocess.CompletedProcess) -> str:
+    """The line of a failed git's stderr worth showing: the first ``fatal:``
+    line, else the first non-empty line, else the exit code."""
+    lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+    fatal = next((ln for ln in lines if ln.startswith("fatal:")), None)
+    return fatal or (lines[0] if lines else f"exit {r.returncode}")
+
+
 def _git(cwd: str, *args: str, input: Optional[str] = None) -> Optional[str]:
     """stdout of ``git <args>`` run in ``cwd``, or None on any failure."""
     p = _run(cwd, *args, input=input)
@@ -91,10 +99,19 @@ def file_commit(path: str) -> dict:
     describes the code this process loaded."""
     path = os.path.abspath(path)
     cwd = os.path.dirname(path)
-    prefix = _git(cwd, "rev-parse", "--show-prefix")
-    if prefix is None:
-        return dict(_NONE)
-    rel = prefix.strip() + os.path.basename(path)
+    r = _run(cwd, "rev-parse", "--show-prefix")
+    if r is None or r.returncode != 0:
+        # keep the file's name and git's reason (e.g. "dubious ownership" on a
+        # checkout owned by another account), so the row says what went wrong
+        try:
+            shown = os.path.relpath(path, REPO_ROOT)
+        except ValueError:  # another drive on Windows
+            shown = path
+        if shown.startswith(".."):
+            shown = path
+        why = "git did not run" if r is None else _stderr_reason(r)
+        return {**_NONE, "path": shown, "error": why}
+    rel = r.stdout.strip() + os.path.basename(path)
     log = (_git(cwd, "log", "-1", "--format=%h|%cI", "--", path) or "").strip()
     status = _git(cwd, "status", "--porcelain", "--", path)
     h, _, d = log.partition("|")
@@ -328,9 +345,7 @@ def fetch_repo(repo: str, timeout: float = FETCH_TIMEOUT_S) -> Optional[str]:
         return f"{type(e).__name__}: {e}"
     if r.returncode == 0:
         return None
-    lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
-    fatal = next((ln for ln in lines if ln.startswith("fatal:")), None)
-    return fatal or (lines[0] if lines else f"exit {r.returncode}")
+    return _stderr_reason(r)
 
 
 def fetch_minutes(cfg: dict, log=None) -> float:

@@ -63,7 +63,34 @@ def test_file_commit_outside_git(tmp_path):
     f.write_text("", encoding="utf-8")
     vi.file_commit.cache_clear()
     out = vi.file_commit(str(f))
-    assert out == {"path": None, "hash": None, "date": None, "modified": None}
+    err = out.pop("error")
+    assert out == {"path": str(f), "hash": None, "date": None, "modified": None}
+    assert err.startswith("fatal:") and "not a git repository" in err
+
+
+def test_file_commit_git_refuses_repo(repo, monkeypatch):
+    # what a checkout owned by another account looks like: git exits non-zero
+    real = vi._run
+
+    def refuse(cwd, *args, **kw):
+        if args[:1] == ("rev-parse",):
+            return subprocess.CompletedProcess(
+                args, 128, "", "fatal: detected dubious ownership in repository\n"
+            )
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(vi, "_run", refuse)
+    monkeypatch.setattr(vi, "REPO_ROOT", str(repo))
+    vi.file_commit.cache_clear()
+    out = vi.file_commit(str(repo / "pkg" / "a.py"))
+    vi.file_commit.cache_clear()
+    assert out == {
+        "path": os.path.join("pkg", "a.py"),
+        "hash": None,
+        "date": None,
+        "modified": None,
+        "error": "fatal: detected dubious ownership in repository",
+    }
 
 
 def test_repo_heads_includes_nested_deploy(repo):
