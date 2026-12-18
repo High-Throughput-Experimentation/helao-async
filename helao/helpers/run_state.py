@@ -347,22 +347,15 @@ def top_level_pair(line: str, is_json: bool) -> tuple:
     return key, str(value)
 
 
-def _prg_is_complete(prg_path: Path) -> bool:
-    """Whether a ``.prg`` sidecar reports its record fully shipped.
-
-    ``synced: true`` (finish-hooks) or, for a sidecar without a ``synced`` key,
-    the legacy ``s3: true`` + ``api: true`` pair. Matched as whole top-level
-    lines against what ``Progress`` actually writes (``yml_dumps`` renders a
-    python bool as a bare lowercase ``true``/``false``), so a path inside
-    ``files_s3`` cannot be mistaken for the flag. Read as flat text rather
-    than through ``yml_load`` so that this module stays free of helao imports
-    and a malformed sidecar degrades to "not complete" instead of raising
-    mid-rebuild.
-    """
+def _prg_lines(prg_path: Path):
+    """The sidecar's lines, or ``None`` if it cannot be read."""
     try:
-        lines = prg_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return False
+        return prg_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except (OSError, ValueError):
+        return None
+
+
+def _complete_in(lines: list) -> bool:
     # A record that entered the post-finish chain carries `synced` (the chain
     # runner writes `synced: false` before its first hook), and only that flag
     # decides: `s3`/`api` are set by the s3_upload hook while later hooks may
@@ -375,6 +368,33 @@ def _prg_is_complete(prg_path: Path) -> bool:
     return "s3: true" in lines and "api: true" in lines
 
 
+def _quarantined_in(lines: list) -> bool:
+    for line in lines:
+        # Only the block's own key, indented two spaces under `quarantine:`.
+        # A folded continuation of a long `last_error` is indented further
+        # and may contain the same text.
+        if line.startswith("  quarantined_at:"):
+            value = line.split(":", 1)[1].strip()
+            return value not in ("", "null", "~")
+    return False
+
+
+def _prg_is_complete(prg_path: Path) -> bool:
+    """Whether a ``.prg`` sidecar reports its record fully shipped.
+
+    ``synced: true`` (finish-hooks) or, for a sidecar without a ``synced`` key,
+    the legacy ``s3: true`` + ``api: true`` pair. Matched as whole top-level
+    lines against what ``Progress`` actually writes (``yml_dumps`` renders a
+    python bool as a bare lowercase ``true``/``false``), so a path inside
+    ``files_s3`` cannot be mistaken for the flag. Read as flat text rather
+    than through ``yml_load`` so that this module stays free of helao imports
+    and a malformed sidecar degrades to "not complete" instead of raising
+    mid-rebuild.
+    """
+    lines = _prg_lines(prg_path)
+    return lines is not None and _complete_in(lines)
+
+
 def _prg_is_quarantined(prg_path: Path) -> bool:
     """Whether a ``.prg`` sidecar records its record as quarantined.
 
@@ -385,18 +405,20 @@ def _prg_is_quarantined(prg_path: Path) -> bool:
     degrades to "not quarantined" -- the safe direction, since a wrongly
     unquarantined record is merely retried.
     """
-    try:
-        lines = prg_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except (OSError, ValueError):
-        return False
-    for line in lines:
-        # Only the block's own key, indented two spaces under `quarantine:`.
-        # A folded continuation of a long `last_error` is indented further
-        # and may contain the same text.
-        if line.startswith("  quarantined_at:"):
-            value = line.split(":", 1)[1].strip()
-            return value not in ("", "null", "~")
-    return False
+    lines = _prg_lines(prg_path)
+    return lines is not None and _quarantined_in(lines)
+
+
+def _prg_state(prg_path: Path) -> tuple:
+    """``(complete, quarantined)`` from a single read of the sidecar.
+
+    The startup sweep's scan reads each ``.prg`` once and hands both flags to
+    ``enqueue_yml`` (off-loop IO spec 4.2). Unreadable: ``(False, False)``.
+    """
+    lines = _prg_lines(prg_path)
+    if lines is None:
+        return False, False
+    return _complete_in(lines), _quarantined_in(lines)
 
 
 def _scan_top_level(path: Path, keys: set) -> dict:

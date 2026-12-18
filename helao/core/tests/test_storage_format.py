@@ -615,9 +615,13 @@ def test_helao_yml_walks_a_mixed_json_tree(tmp_path):
 
 def _finish_pending_driver(pending, resets):
     drv = sd.SyncDriver.__new__(sd.SyncDriver)
-    drv.list_pending = lambda *a, **k: pending  # type: ignore[method-assign]
+    drv._sweep_scan = lambda *a, **k: {  # type: ignore[method-assign]
+        "act": [],
+        "exp": [],
+        "seq": [(p, False) for p in pending],
+    }
 
-    async def enqueue(path, rank=0):
+    async def enqueue(path, rank=0, **kw):
         return None
 
     drv.enqueue_yml = enqueue  # type: ignore[method-assign]

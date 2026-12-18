@@ -66,6 +66,7 @@ from helao.helpers.run_state import (
     RunStateJournal,
     _prg_is_complete,
     _prg_is_quarantined,
+    _prg_state,
     identify_record,
     rebuild_from_tree,
     root_relative,
@@ -110,6 +111,12 @@ def _pending_only(paths: list) -> list:
     with ``run_state`` rather than written twice.
     """
     return [p for p in paths if not _prg_is_complete(Path(p).with_suffix(".prg"))]
+
+
+#: Glob depth below a ``<year>/<day>`` folder for each record kind: the
+#: ``list_pending*`` depths minus the two day levels. Insertion order is the
+#: sweep's enqueue order (actions, experiments, sequences).
+_SWEEP_DEPTH = {"act": "*/*/*/*", "exp": "*/*/*", "seq": "*/*"}
 
 
 class AsyncRWLock:
@@ -1876,7 +1883,11 @@ class SyncDriver:
         return prog
 
     async def enqueue_yml(
-        self, upath: Union[Path, str], rank: int = 0, rank_limit: int = -5
+        self,
+        upath: Union[Path, str],
+        rank: int = 0,
+        rank_limit: int = -5,
+        prg_state: Optional[tuple] = None,
     ):
         """Add ``upath`` to the sync queue if it is not already queued/running.
 
@@ -1885,8 +1896,12 @@ class SyncDriver:
             rank: Priority for the queue entry (lower runs sooner).
             rank_limit: Floor below which enqueue requests are dropped to
                 prevent runaway re-queuing.
+            prg_state: ``(complete, quarantined)`` for the sibling ``.prg``,
+                already read by the startup sweep's scan thread. ``None``
+                (every other caller) reads the sidecar here, as before.
         """
         yml_path = Path(upath) if isinstance(upath, str) else upath
+        prg = yml_path.with_suffix(".prg")
         if meta_kind(yml_path) == "prc":
             # A process is an artifact of an experiment's sync, never a record
             # that syncs on its own. It reaches here only by mistake -- most
@@ -1896,7 +1911,7 @@ class SyncDriver:
                 f"{str(yml_path)} is a process artifact, not a syncable record; "
                 "skipping enqueue request."
             )
-        elif _prg_is_quarantined(yml_path.with_suffix(".prg")):
+        elif prg_state[1] if prg_state is not None else _prg_is_quarantined(prg):
             # Sync quarantine: every automatic re-queue (startup sweep,
             # finish_pending, parent re-walks) routes through here, so this one
             # check is the whole gate. /finish_yml releases it first.
@@ -1928,7 +1943,7 @@ class SyncDriver:
             # `has_pending_work()` reads that set, so the hot-reload idle gate
             # would never open again (plan A1). Same predicate as
             # `_pending_only`, not a second copy.
-            if not _prg_is_complete(yml_path.with_suffix(".prg")):
+            if not (prg_state[0] if prg_state is not None else _prg_is_complete(prg)):
                 self._journal(yml_path, UNSYNCED)
             self.task_set.add(yml_path.name)
             await self.task_queue.put((rank, yml_path))
@@ -2817,45 +2832,67 @@ class SyncDriver:
             The list of pending sequence paths that were enqueued.
         """
 
-        async def reset_and_queue(pp, rank: int = 0):
+        async def reset_and_queue(pp: str, rank: int, quarantined: bool) -> None:
             """Reset a stale legacy ``.progress`` sibling, then enqueue ``pp``.
 
             Legacy artifacts only -- see the caller's docstring for why this does
-            not (and must not) look for ``.prg``.
+            not (and must not) look for ``.prg``. The probe and the reset run in
+            a worker thread, and the sweep yields after every record so a long
+            backlog never holds the loop from its first enqueue to its last
+            (off-loop IO spec 4.1).
             """
-            # ``.progress`` sidecars exist only beside legacy ``.yml`` records;
-            # on a ``.json`` record the replace below is a no-op and the probe
-            # would test the record itself.
-            if pp.endswith(".yml") and os.path.exists(
-                pp.replace(RunDir.FINISHED.value, RunDir.SYNCED.value).replace(
-                    ".yml", ".progress"
-                )
-            ):
-                self.reset_sync(
-                    os.path.dirname(pp).replace(
-                        RunDir.FINISHED.value, RunDir.SYNCED.value
-                    )
-                )
-            await self.enqueue_yml(pp, rank)
+            # ``.progress`` sidecars exist only beside legacy ``.yml`` records.
+            if pp.endswith(".yml"):
+                await asyncio.to_thread(self._reset_legacy_progress, pp)
+            await self.enqueue_yml(pp, rank, prg_state=(False, quarantined))
+            await asyncio.sleep(0)
 
-        if actions_first:
-            pending_acts = self.list_pending_acts(omit_manual_exps)
-            LOGGER.info(f"Enqueueing {len(pending_acts)} pending actions.")
-            for pp in pending_acts:
-                await reset_and_queue(pp, rank=0)
+        found = await asyncio.to_thread(self._sweep_scan, omit_manual_exps)
+        order = (("act", 0), ("exp", 1), ("seq", 2)) if actions_first else (("seq", 2),)
+        for kind, rank in order:
+            LOGGER.info(f"Enqueueing {len(found[kind])} pending {ABR_MAP[kind]}s.")
+            for pp, quarantined in found[kind]:
+                await reset_and_queue(pp, rank, quarantined)
+        return [pp for pp, _ in found["seq"]]
 
-            pending_exps = self.list_pending_exps(omit_manual_exps)
-            LOGGER.info(f"Enqueueing {len(pending_exps)} pending experiments.")
-            for pp in pending_exps:
-                await reset_and_queue(pp, rank=1)
+    def _reset_legacy_progress(self, pp: str) -> None:
+        """Blocking half of ``finish_pending``'s legacy ``.progress`` reset."""
+        if os.path.exists(
+            pp.replace(RunDir.FINISHED.value, RunDir.SYNCED.value).replace(
+                ".yml", ".progress"
+            )
+        ):
+            self.reset_sync(
+                os.path.dirname(pp).replace(RunDir.FINISHED.value, RunDir.SYNCED.value)
+            )
 
-        pending_seqs = self.list_pending(omit_manual_exps)
-        LOGGER.info(f"Enqueueing {len(pending_seqs)} pending sequences.")
+    def _sweep_scan(self, omit_manual_exps: bool = True) -> dict:
+        """Find every pending record for the startup sweep. Blocking.
 
-        for pp in pending_seqs:
-            await reset_and_queue(pp, rank=2)
-
-        return pending_seqs
+        ``finish_pending`` runs this through ``asyncio.to_thread``. It walks the
+        ``<year>/<day>`` folders under the run root and reads each record's
+        ``.prg`` once (``_prg_state``). It returns
+        ``{"act"|"exp"|"seq": [(path, quarantined), ...]}`` for the records that
+        are not complete, each list sorted. ``enqueue_yml`` takes the flag
+        instead of reading the sidecar again.
+        """
+        runs = Path(
+            str(self.helaodirs.save_root).replace(
+                RunDir.ACTIVE.value, RunDir.FINISHED.value
+            )
+        )
+        found: dict = {kind: [] for kind in _SWEEP_DEPTH}
+        for day in sorted(p for p in runs.glob("*/*") if p.is_dir()):
+            for kind, pattern in _SWEEP_DEPTH.items():
+                for p in meta_glob(day, kind, pattern):
+                    if omit_manual_exps and "manual_orch_seq" in str(p):
+                        continue
+                    complete, quarantined = _prg_state(p.with_suffix(".prg"))
+                    if not complete:
+                        found[kind].append((str(p), quarantined))
+        for kind, recs in found.items():
+            LOGGER.info(f"Found {len(recs)} pending {ABR_MAP[kind]}s.")
+        return found
 
     def reset_sync(self, sync_path: str) -> bool:
         """Revert a synced sequence (zip or directory) back to ``RUNS_FINISHED``.
