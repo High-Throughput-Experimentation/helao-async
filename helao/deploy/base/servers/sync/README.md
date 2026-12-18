@@ -8,7 +8,7 @@ No vendor software beyond the env files. S3 credentials come from an INI file na
 ## Params
 Host-level keys every server accepts: see `docs/config-schema.md` ("Group conventions for `params:`").
 
-The `SYNC` params table (`aws_profile`, `aws_config_path`, `aws_bucket`, `max_tasks`, `sync_pending_on_startup`, `quarantine_strikes`, `quarantine_hours`, `testing`) is in `docs/config-schema.md`, section "Group conventions for `params:`" under `group: action`. Not repeated here. Post-finish hooks are a server-level `postfinish_hooks` key, not a param (see "Finish hooks" in the same file).
+The `SYNC` params table (`aws_profile`, `aws_config_path`, `aws_bucket`, `max_tasks`, `sync_pending_on_startup`, `sync_day_index_min_age_days`, `quarantine_strikes`, `quarantine_hours`, `testing`) is in `docs/config-schema.md`, section "Group conventions for `params:`" under `group: action`. Not repeated here. Post-finish hooks are a server-level `postfinish_hooks` key, not a param (see "Finish hooks" in the same file).
 
 Keys that table does not list:
 

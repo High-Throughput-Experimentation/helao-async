@@ -29,6 +29,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import traceback
 from collections import defaultdict
 from configparser import ConfigParser
@@ -59,6 +60,7 @@ from helao.core.models.run_dir import (
 # from filelock import FileLock
 from helao.helpers import helao_logging as logging
 from helao.helpers.artifact_hash import log_artifact_hashes
+from helao.helpers.file_utils import staging_path
 from helao.helpers.run_state import (
     DONE,
     QUARANTINED,
@@ -117,6 +119,48 @@ def _pending_only(paths: list) -> list:
 #: ``list_pending*`` depths minus the two day levels. Insertion order is the
 #: sweep's enqueue order (actions, experiments, sequences).
 _SWEEP_DEPTH = {"act": "*/*/*/*", "exp": "*/*/*", "seq": "*/*"}
+
+
+def _day_signature(day: Path) -> Optional[list]:
+    """``[day mtime, sorted [[sequence folder, mtime], ...]]``; ``None`` if unreadable.
+
+    Adding or removing a sequence folder changes the day's mtime; adding or
+    removing an experiment folder changes its sequence folder's mtime.
+    """
+    try:
+        return [
+            day.stat().st_mtime,
+            sorted([p.name, p.stat().st_mtime] for p in day.iterdir() if p.is_dir()),
+        ]
+    except OSError:
+        return None
+
+
+def _load_day_index(path: Optional[Path]) -> dict:
+    """The day-complete index, or ``{}`` (missing or unreadable: full scan)."""
+    if path is None:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        LOGGER.warning(f"SYNC day index {path} is unreadable; scanning every day.")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_day_index(path: Path, index: dict) -> None:
+    """Atomically replace the index. A failure only costs a full scan next time."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = staging_path(path)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(index, f)
+        os.replace(tmp, path)
+    except OSError:
+        LOGGER.warning(f"Could not write the SYNC day index {path}", exc_info=True)
 
 
 class AsyncRWLock:
@@ -1230,6 +1274,11 @@ class SyncDriver:
 
     progress: dict[str, Progress]
     running_tasks: dict
+    #: Day-complete index file (off-loop IO spec 4.3). Set by the SYNC server
+    #: only; ``None`` means every sweep scans every day.
+    day_index_path: Optional[Path] = None
+    #: A complete day is indexed only once its folder is this old.
+    day_index_min_age_days: float = 2.0
 
     def __init__(
         self,
@@ -1279,6 +1328,9 @@ class SyncDriver:
         #: ``quarantine_strikes: 0`` disables parking; strikes still record.
         self.quarantine_strikes = int(self._sync_cfg.get("quarantine_strikes", 5))
         self.quarantine_hours = float(self._sync_cfg.get("quarantine_hours", 24))
+        self.day_index_min_age_days = float(
+            self._sync_cfg.get("sync_day_index_min_age_days", 2)
+        )
         LOGGER.info("checking for aws_config_path")
         if "aws_config_path" in self._sync_cfg:
             os.environ["AWS_CONFIG_PATH"] = self._sync_cfg["aws_config_path"]
@@ -2875,21 +2927,47 @@ class SyncDriver:
         ``{"act"|"exp"|"seq": [(path, quarantined), ...]}`` for the records that
         are not complete, each list sorted. ``enqueue_yml`` takes the flag
         instead of reading the sidecar again.
+
+        Day-complete index (spec 4.3). It is used when ``day_index_path`` is set
+        and ``omit_manual_exps`` is true:
+        - A day whose signature matches its index entry is skipped unread.
+        - A day is indexed when this scan found no pending record in it
+          (quarantined ones included) and its folder is older than
+          ``day_index_min_age_days``.
+        - The index is rewritten after every such scan, so a missing or
+          corrupt one is rebuilt.
         """
         runs = Path(
             str(self.helaodirs.save_root).replace(
                 RunDir.ACTIVE.value, RunDir.FINISHED.value
             )
         )
+        use_index = self.day_index_path is not None and omit_manual_exps
+        index = _load_day_index(self.day_index_path) if use_index else {}
+        new_index: dict = {}
+        floor = time.time() - self.day_index_min_age_days * 86400
         found: dict = {kind: [] for kind in _SWEEP_DEPTH}
         for day in sorted(p for p in runs.glob("*/*") if p.is_dir()):
+            key = day.relative_to(runs).as_posix()
+            # Taken before the scan: a folder added mid-scan leaves a stale
+            # signature, which only forces a rescan next time.
+            sig = _day_signature(day) if use_index else None
+            if sig is not None and index.get(key) == sig:
+                new_index[key] = sig
+                continue
+            day_pending = False
             for kind, pattern in _SWEEP_DEPTH.items():
                 for p in meta_glob(day, kind, pattern):
                     if omit_manual_exps and "manual_orch_seq" in str(p):
                         continue
                     complete, quarantined = _prg_state(p.with_suffix(".prg"))
                     if not complete:
+                        day_pending = True
                         found[kind].append((str(p), quarantined))
+            if sig is not None and not day_pending and sig[0] < floor:
+                new_index[key] = sig
+        if use_index:
+            _write_day_index(self.day_index_path, new_index)
         for kind, recs in found.items():
             LOGGER.info(f"Found {len(recs)} pending {ABR_MAP[kind]}s.")
         return found

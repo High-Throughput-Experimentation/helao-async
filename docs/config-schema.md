@@ -639,6 +639,7 @@ entry:
 | `aws_bucket` | — | Required, from `params` or the profile. A missing bucket raises at startup. |
 | `max_tasks` | `1` | Concurrent sync tasks. |
 | `sync_pending_on_startup` | `True` | Sweep and enqueue unsynced records at startup. `False` leaves them for `/finish_pending`. |
+| `sync_day_index_min_age_days` | `2` | The startup sweep skips a day folder (`RUNS/<year>/<day>`) it found fully synced once the folder is this many days old, until a sequence or experiment folder is added or removed there. Index: `STATES/sync_days_<server key>.json`; delete it to force a full scan. |
 | `quarantine_strikes` | `5` | See [Sync quarantine](#sync-quarantine). `0` disables parking. |
 | `quarantine_hours` | `24` | See [Sync quarantine](#sync-quarantine). |
 | `testing` | — | **Nothing reads it.** |

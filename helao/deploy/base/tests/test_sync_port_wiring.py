@@ -422,3 +422,16 @@ async def test_orchestrator_does_not_bind_the_port_without_a_sync_server(monkeyp
         await task  # type: ignore[misc]
 
     assert host.hexagon_wiring.sync is None
+
+
+@pytest.mark.asyncio
+async def test_sync_server_points_the_driver_at_its_day_index(tmp_path, monkeypatch):
+    app = _make_hte(tmp_path, monkeypatch)
+    await _started(app)
+    try:
+        states = app.driver.helaodirs.states_root
+        assert states is not None
+        assert app.driver.day_index_path == Path(states) / "sync_days_SYNC.json"
+    finally:
+        app.hexagon_wiring.sync = None
+        await _teardown(app)

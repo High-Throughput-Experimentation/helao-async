@@ -16,6 +16,7 @@ __all__ = ["makeApp", "sweep_pending", "wait_until_listening", "SWEEP_PARAM"]
 import asyncio
 import contextlib
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 from helao.hexagon.adapters.native.native_syncer import NativeSyncer
@@ -135,12 +136,13 @@ async def sweep_pending(driver: Any, enabled: bool = True, logger: Any = None) -
             # cannot sync before its actions, so queueing actions ahead of
             # sequences is what stops the sequences from bouncing off
             # incomplete children.
+            t0 = time.monotonic()
             pending = await driver.finish_pending(actions_first=True)
             summary["ran"] = True
             summary["enqueued"] = len(pending)
             log.info(
                 f"startup sync sweep enqueued {len(pending)} pending "
-                "sequence(s) from RUNS_FINISHED"
+                f"sequence(s) from RUNS_FINISHED in {time.monotonic() - t0:.1f} s"
             )
         except asyncio.CancelledError:
             raise
@@ -310,6 +312,13 @@ def makeApp(server_key) -> ActionHost:
     def _bind_sync_port():
         if app.driver is not None:
             app.hexagon_wiring.sync = NativeSyncAdapter(app.driver)
+            # Only this server sweeps, so only it keeps a day-complete index
+            # (off-loop IO spec 4.3). No STATES dir: every sweep scans in full.
+            states = app.driver.helaodirs.states_root
+            if states:
+                app.driver.day_index_path = (
+                    Path(states) / f"sync_days_{app.server_key}.json"
+                )
 
     # Hot-reload safety: defer restart while the syncer has queued or running
     # tasks. Wired from a startup handler for the same ordering reason; the
