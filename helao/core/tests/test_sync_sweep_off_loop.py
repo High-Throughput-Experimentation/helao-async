@@ -214,9 +214,11 @@ async def test_enqueue_waits_for_journal_recovery(tmp_path, monkeypatch):
     try:
         # Shutdown cancels the workers while they wait on recovery; that must
         # not cancel the shared future (Review Focus 5).
+        await asyncio.sleep(0.05)  # let every worker reach the recovery await
         for t in drv.syncer_loops.values():
             t.cancel()
         await asyncio.sleep(0)
+        assert not drv._journal_ready.cancelled()
         exp_yml = make_exp_tree(tmp_path, "RUNS", mk_uuid(1), ext=".json")
         act = make_action(exp_yml, 0, ext=".json")
         at_journal = []
@@ -224,5 +226,42 @@ async def test_enqueue_waits_for_journal_recovery(tmp_path, monkeypatch):
         await drv.enqueue_yml(act, 0)
         assert at_journal == [True]
         assert not drv._journal_ready.cancelled()
+    finally:
+        await teardown_driver(drv)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_enqueue_leaves_recovery_running(tmp_path, monkeypatch):
+    def slow_recover(self):
+        time.sleep(0.3)
+
+    monkeypatch.setattr(sd.SyncDriver, "_recover_run_journal", slow_recover)
+    drv = sd.SyncDriver(dict(CFG), _journal_dirs(tmp_path))
+    try:
+        exp_yml = make_exp_tree(tmp_path, "RUNS", mk_uuid(1), ext=".json")
+        act = make_action(exp_yml, 0, ext=".json")
+        waiter = asyncio.create_task(drv.enqueue_yml(act, 0))
+        await asyncio.sleep(0.05)
+        waiter.cancel()
+        await asyncio.sleep(0)
+        assert not drv._journal_ready.cancelled()
+    finally:
+        await teardown_driver(drv)
+
+
+@pytest.mark.asyncio
+async def test_already_synced_record_leaves_the_working_set(tmp_path):
+    """A record enqueued after it shipped (stale sweep state) must not stay
+    UNSYNCED in the journal: the "already synced" return closes it out."""
+    drv = sd.SyncDriver(dict(CFG), _journal_dirs(tmp_path))
+    try:
+        await drv._journal_ready
+        exp_yml = make_exp_tree(tmp_path, "RUNS", mk_uuid(1), ext=".json")
+        act = make_action(exp_yml, 0, ext=".json")
+        act.with_suffix(".prg").write_text("synced: true\n", encoding="utf-8")
+        drv._journal(act, sd.UNSYNCED)
+        assert drv.run_journal.working_set()
+        assert await drv.sync_yml(act) is True
+        assert drv.run_journal.working_set() == {}
     finally:
         await teardown_driver(drv)

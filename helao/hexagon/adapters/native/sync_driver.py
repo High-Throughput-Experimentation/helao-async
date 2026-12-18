@@ -2023,8 +2023,9 @@ class SyncDriver:
             # action of every experiment stuck unsynced with a complete .prg,
             # and the journal reported it pending for good. (`has_pending_work()`
             # reads task_queue/running_tasks, not the journal, so the hot-reload
-            # gate is unaffected.) Same predicate as `_pending_only`, not a
-            # second copy.
+            # gate is unaffected.) A sweep passes the complete flag it read
+            # before yielding, which can be stale by now; sync_yml's "already
+            # synced" return journals DONE to close that gap.
             if not (prg_state[0] if prg_state is not None else _prg_is_complete(prg)):
                 self._journal(yml_path, UNSYNCED)
             self.task_set.add(yml_path.name)
@@ -2124,6 +2125,11 @@ class SyncDriver:
             LOGGER.debug(
                 f"Cannot sync {str(prog.yml.target)}, status is already 'synced'."
             )
+            # The enqueue may have journaled UNSYNCED from stale state (a sweep
+            # scans before workers ship what it found, or a /finish_pending
+            # races a worker). Close it out here, once for every caller; a
+            # repeat DONE is a no-op that compaction drops.
+            self._journal(yml_path, DONE)
             return True
 
         LOGGER.debug(
