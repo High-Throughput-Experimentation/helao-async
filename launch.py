@@ -1597,6 +1597,21 @@ def guarded_restart(teardown_started, servername, stop_old, start_new) -> bool:
     return True
 
 
+def group_restart_complete(restarted: set, servername: str, active) -> bool:
+    """Note one server restart; True once every active server has restarted.
+
+    ``restarted`` holds the servers restarted since the launch record was last
+    written. When it covers every name in ``active``, the whole group now runs
+    code loaded after that record, so the caller rewrites it; the set is
+    cleared for the next round.
+    """
+    restarted.add(servername)
+    if set(active) <= restarted:
+        restarted.clear()
+        return True
+    return False
+
+
 def launcher(
     confArg,
     confDict,
@@ -2602,6 +2617,37 @@ def main():
                     collector.stop()
         return True
 
+    # Servers restarted (CTRL-r or hot-reload) since the launch record was
+    # written. Once all of them have restarted, the record is rewritten so the
+    # /versions drift check compares against the code the group now runs.
+    restarted_since_record: set = set()
+    launch_record_lock = threading.Lock()
+
+    def _write_launch_record(why: str) -> None:
+        try:
+            from helao.helpers.version_info import write_launch_record
+
+            with launch_record_lock:
+                ok = write_launch_record(str(helaodirs.states_root), confPrefix)
+            if ok is None:
+                LAUNCH_LOGGER.warning("could not rewrite the launch record")
+            else:
+                LAUNCH_LOGGER.info(f"Launch record rewritten: {why}.")
+        except Exception:
+            LAUNCH_LOGGER.warning("could not rewrite the launch record", exc_info=True)
+
+    def rewrite_launch_record(why: str) -> None:
+        """Rewrite the record on a daemon thread: its git calls (up to 10 s each)
+        must not run under pidd_lock, where they would delay a CTRL-x teardown."""
+        if extraopt in ("liveonly", "gpvis"):
+            return  # these launchers never own the record (see launcher())
+        try:
+            threading.Thread(
+                target=_write_launch_record, args=(why,), daemon=True
+            ).start()
+        except Exception:
+            LAUNCH_LOGGER.warning("could not rewrite the launch record", exc_info=True)
+
     def restart_server(groupname, servername, restore=False):
         """Gracefully stop, kill, and relaunch a single server, re-registering
         action servers with every orchestrator afterward.
@@ -2694,6 +2740,20 @@ def main():
                                 timeout=10,
                                 **requests_kwargs(),
                             )
+                    # Bookkeeping only: the server is already relaunched, so a
+                    # failure here must not make restart_server report a failed
+                    # restart (hot-reload would then restart it again).
+                    try:
+                        if group_restart_complete(
+                            restarted_since_record,
+                            servername,
+                            [k for k, *_ in pidd.list_active()],
+                        ):
+                            rewrite_launch_record("every server has restarted")
+                    except Exception:
+                        LAUNCH_LOGGER.warning(
+                            "launch record bookkeeping failed", exc_info=True
+                        )
 
                 return guarded_restart(
                     teardown_started, servername, stop_old, start_new
@@ -2794,6 +2854,8 @@ def main():
                 )
                 return False
             LAUNCH_LOGGER.info("Full relaunch complete.")
+            restarted_since_record.clear()
+            rewrite_launch_record("full relaunch")
             return True
 
     # Runtime on/off switch for the hot-reload watcher, flipped by the CTRL-t

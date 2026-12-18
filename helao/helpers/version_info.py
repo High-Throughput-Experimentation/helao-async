@@ -161,10 +161,14 @@ def write_launch_record(
     """
     from helao.core.version import get_hlo_version
 
+    # Not get_hlo_version first: its git lookup is cached for the life of the
+    # process, and a rewrite after a pull must name the new HEAD. Same command,
+    # so the hash matches what servers report; _git has a timeout.
+    commit = (_git(repo_root, "rev-parse", "--short", "HEAD") or "").strip()
     record = {
         "config_prefix": config_prefix,
         "launched_at": datetime.now().astimezone().isoformat(),
-        "hlo_version": get_hlo_version(repo_root),
+        "hlo_version": commit or get_hlo_version(repo_root),
         "repos": repo_heads(repo_root),
     }
     try:

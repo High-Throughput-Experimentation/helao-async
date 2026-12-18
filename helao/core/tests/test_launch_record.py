@@ -1,4 +1,5 @@
-"""launch.py writes STATES/launch_<prefix>.json on fresh launches only."""
+"""launch.py writes STATES/launch_<prefix>.json on fresh launches, and again once
+the whole group has restarted (every server via CTRL-r/hot-reload, or a full relaunch)."""
 
 import json
 import logging
@@ -62,3 +63,48 @@ def test_liveonly_launcher_does_not_write(stub_launch):
     calls, conf, rec = stub_launch
     launch.launcher("cfgx", conf, vi.REPO_ROOT, extraopt="liveonly")
     assert not rec.exists()
+
+
+def test_group_restart_complete_after_every_active_server():
+    restarted = set()
+    active = ["ORCH", "UI", "SYNC"]
+    assert not launch.group_restart_complete(restarted, "UI", active)
+    assert not launch.group_restart_complete(restarted, "UI", active)  # repeat
+    assert not launch.group_restart_complete(restarted, "ORCH", active)
+    assert launch.group_restart_complete(restarted, "SYNC", active)
+    assert restarted == set()  # next round starts empty
+    assert not launch.group_restart_complete(restarted, "ORCH", active)
+
+
+def test_group_restart_complete_ignores_servers_no_longer_active():
+    restarted = {"GONE"}
+    assert launch.group_restart_complete(restarted, "ORCH", ["ORCH"])
+
+
+def test_rewrite_names_the_new_head_after_a_pull(tmp_path):
+    # get_branch_commithash is cached per process; a record rewritten after a
+    # pull must still name the new HEAD (else every server keeps showing drift).
+    import subprocess
+
+    from helao.core.version import get_branch_commithash
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def commit(msg):
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty",
+                        "-m", msg], check=True, env=env)
+        return subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    h0 = commit("a")
+    assert get_branch_commithash(str(repo))[1] == h0  # warm the cache at h0
+    states = tmp_path / "STATES"
+    first = json.loads(open(vi.write_launch_record(str(states), "p", str(repo))).read())
+    h1 = commit("b")
+    second = json.loads(open(vi.write_launch_record(str(states), "p", str(repo))).read())
+    assert (first["hlo_version"], second["hlo_version"]) == (h0, h1)
+    assert get_branch_commithash(str(repo))[1] == h0  # shared cache left alone
