@@ -14,7 +14,8 @@
 
 - Reflex only. "The Bokeh stack stays light." No change to `helao/ui/bokeh/`, `bokeh_theme`/`theme.py`, `PAGE_BG`, `PANEL_BG`, or any Bokeh-only constant.
 - "`palette.py` stays the single source of every colour; nothing outside it gains a colour literal, and the AST sweep stays as it is." The exemption list stays at exactly two paths. Never `black` or edit `helao/core/tests/fixtures/sweeper_calibration/`.
-- Floors: "body text 4.5, headings 3.0, controls 3.0, traces 2.0 with CIE76 ΔE ≥ 15 between adjacent `SERIES`, surfaces 1.20." Each measured ratio is pinned to 2 dp through `_check`. "`ACCEPTED_CONTRAST_EXCEPTIONS` stays empty. The existing light tables are not changed."
+- Floors: "body text 4.5, headings 3.0, controls 3.0, traces 2.0 with CIE76 ΔE ≥ 15 between adjacent `SERIES`, surfaces 1.20." Each measured ratio is pinned to 2 dp through `_check`. "`ACCEPTED_CONTRAST_EXCEPTIONS` stays empty. The existing light tables are not changed." Owner exception (2026-12-17): the Reflex error and warning text light halves move to red-700 / amber-800 in Task 3, because red-600 / amber-700 measured under 4.5 on `/logs`.
+- Owner rulings (2026-12-17): the gridjs table stays light in dark mode; the /group graph estop colour moves to rose-800; `AVERAGE_SPECTRUM` stays slate-300; execution is native (superpowers:executing-plans).
 - Page tints: "light `X-50` pairs with dark `X-950`."
 - `rxconfig.py` sets `default_color_mode="system"` explicitly. Toggle: `system` / `light` / `dark`, Lucide `monitor` / `sun` / `moon`, size `"1"`, "at the right end of the nav bar, after Admin". The bar height does not change.
 - Colormaps (`PLATEMAP_COLORMAP`, `TOTALS_COLORMAP`, `WINDOW_COLORMAP`, spectra ramp) and the plate-photo underlay are not changed. No server-side preference.
@@ -924,6 +925,22 @@ def test_reflex_error_text_dark_half_is_measured() -> None:
     assert (dark, _worst_dark_tint(dark)) in DARK_TEXT_WORST_ROWS
 
 
+#: Owner ruling 2026-12-17: the light halves were under 4.5 on /logs (red-600
+#: 4.32, amber-700 4.49 on indigo-50). Worst light tint per status text shade.
+LIGHT_STATUS_TEXT_WORST_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("red-700", "indigo-50"): 5.79,
+    ("amber-800", "indigo-50"): 6.34,
+}
+
+
+def test_reflex_status_text_light_halves_clear_every_light_tint() -> None:
+    for classes in (palette.REFLEX_ERROR_TEXT_CLASS, palette.REFLEX_WARNING_TEXT_CLASS):
+        light, _ = _shades(classes, "text")
+        tints = set(palette.REFLEX_PAGE_TINTS.values())
+        worst = min(tints, key=lambda t: contrast_ratio(TW[light], TW[t]))
+        _check((light, worst), LIGHT_STATUS_TEXT_WORST_ROWS[(light, worst)], FLOOR_BODY_TEXT)
+
+
 #: The Reflex stack tracked in this repo. The hte and private deployments fix
 #: their own panels in their own repositories.
 DARK_GUARD_GLOBS: Final[tuple[str, ...]] = (
@@ -972,6 +989,10 @@ def test_the_dark_guard_globs_match_files() -> None:
 
 Append `palette.REFLEX_ERROR_TEXT_CLASS` to the list `_dark_status_text_classes()` returns.
 
+In `test_group_standalone_roles_clear_their_floors`, delete the line `assert TW[warn] == palette.WARNING_TEXT`: the Reflex warning text now diverges from the Bokeh `WARNING_TEXT` (amber-700), which stays as it is.
+
+In the same Step 3 below, also change the light half of `REFLEX_WARNING_TEXT_CLASS` (set in Task 1) from `text-amber-700` to `text-amber-800`, so it reads `"text-amber-800 dark:text-amber-400"`, and update any test that pins the old string (`grep -rn "text-amber-700 dark:text-amber-400" helao/core/tests`). Before running Step 2, `grep -rn "text-red-600\|text-amber-700" helao/core/tests/*.py` and update expectations that pin the Reflex error/warning class strings.
+
 - [ ] **Step 2: Run them and confirm they fail**
 
 Run: `PYTHONPATH=. .helao-env/.pixi/envs/default/bin/python -m pytest helao/core/tests/test_palette.py -q -p no:cacheprovider -k "dark or estop or unpaired or guard"`
@@ -980,9 +1001,10 @@ Expected: FAIL. `AttributeError: ... no attribute 'REFLEX_TABLE_BODY_CLASS'` (an
 - [ ] **Step 3: Add the constants to `palette.py`** after `REFLEX_WARNING_TEXT_CLASS`:
 
 ```python
-#: Error text on any Reflex page tint or card. Light is red-600, as the sites
-#: hand-wrote it; dark red-400 is 4.84 on its weakest tint (cyan-950).
-REFLEX_ERROR_TEXT_CLASS: Final[str] = "text-red-600 dark:text-red-400"
+#: Error text on any Reflex page tint or card. Light red-700 (5.79 on its
+#: weakest tint, indigo-50; the hand-written red-600 was 4.32 there); dark
+#: red-400 is 4.84 on its weakest tint (cyan-950).
+REFLEX_ERROR_TEXT_CLASS: Final[str] = "text-red-700 dark:text-red-400"
 #: A painted table body (/logs, /runners): white in light mode, so the page tint
 #: does not show through Radix's transparent rows; a recessed slate-950 in dark
 #: mode. No slate lighter than the dark canvases clears 1.20 against all of them.
@@ -1759,4 +1781,3 @@ EOF
 ## Follow-ups (not in this plan)
 
 - The `hte` repo's Reflex panels (cloned at `helao/deploy/hte`) and private deployments' panels: replace their hand-written colour literals with the palette constants, in their own repositories.
-- Light mode, already true before this plan: `text-red-600` error text measures 4.32 on `indigo-50` (`/logs`) and `text-amber-700` 4.49. Both are under 4.5. Not changed here, because the spec keeps the light tables as they are.
