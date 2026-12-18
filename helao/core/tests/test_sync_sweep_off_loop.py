@@ -162,3 +162,67 @@ def test_prg_state_matches_the_two_predicates(tmp_path):
         p.write_text(text, encoding="utf-8")
         assert _prg_state(p) == (_prg_is_complete(p), _prg_is_quarantined(p)), name
     assert _prg_state(tmp_path / "missing.prg") == (False, False)
+
+
+def _journal_dirs(tmp_path):
+    from helao.core.models.helaodirs import HelaoDirs
+
+    return HelaoDirs(
+        root=tmp_path,
+        save_root=tmp_path / "RUNS",
+        process_root=tmp_path / "PROCESSES",
+        states_root=tmp_path / "STATES",
+    )
+
+
+CFG = {"aws_bucket": "b", "max_tasks": 1}
+
+
+@pytest.mark.asyncio
+async def test_journal_recovery_runs_off_the_event_loop(tmp_path, monkeypatch):
+    seen = []
+
+    def slow_recover(self):
+        time.sleep(0.3)  # a rebuild walks the whole run tree
+        seen.append(threading.get_ident())
+
+    monkeypatch.setattr(sd.SyncDriver, "_recover_run_journal", slow_recover)
+
+    async def build():
+        drv = sd.SyncDriver(dict(CFG), _journal_dirs(tmp_path))
+        await drv._journal_ready
+        return drv
+
+    drv, ticks = await _ticks_during(build())
+    try:
+        assert seen and threading.get_ident() not in seen
+        assert ticks >= 10, f"event loop ran only {ticks} ticks during recovery"
+    finally:
+        await teardown_driver(drv)
+
+
+@pytest.mark.asyncio
+async def test_enqueue_waits_for_journal_recovery(tmp_path, monkeypatch):
+    state = {"recovered": False}
+
+    def slow_recover(self):
+        time.sleep(0.3)
+        state["recovered"] = True
+
+    monkeypatch.setattr(sd.SyncDriver, "_recover_run_journal", slow_recover)
+    drv = sd.SyncDriver(dict(CFG), _journal_dirs(tmp_path))
+    try:
+        # Shutdown cancels the workers while they wait on recovery; that must
+        # not cancel the shared future (Review Focus 5).
+        for t in drv.syncer_loops.values():
+            t.cancel()
+        await asyncio.sleep(0)
+        exp_yml = make_exp_tree(tmp_path, "RUNS", mk_uuid(1), ext=".json")
+        act = make_action(exp_yml, 0, ext=".json")
+        at_journal = []
+        drv._journal = lambda p, s: at_journal.append(state["recovered"])  # type: ignore[method-assign]
+        await drv.enqueue_yml(act, 0)
+        assert at_journal == [True]
+        assert not drv._journal_ready.cancelled()
+    finally:
+        await teardown_driver(drv)

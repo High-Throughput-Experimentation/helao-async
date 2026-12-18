@@ -1,6 +1,7 @@
 """Colocated -prc.yml: type, guard, globs, write location, move set."""
 
 import asyncio
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,8 @@ class _StubSyncer:
         self.task_set = set()
         self.running_tasks = {}
         self.run_journal = None
+        # No root, so no STATES dir: the SYNC server binds no day index.
+        self.helaodirs = SimpleNamespace(states_root=None)
 
     from helao.hexagon.adapters.native.sync_driver import SyncDriver
 

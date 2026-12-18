@@ -1279,6 +1279,9 @@ class SyncDriver:
     day_index_path: Optional[Path] = None
     #: A complete day is indexed only once its folder is this old.
     day_index_min_age_days: float = 2.0
+    #: Off-loop journal replay started by ``__init__``; ``None`` when this
+    #: driver keeps no journal. Always awaited through ``asyncio.shield``.
+    _journal_ready: Optional[asyncio.Future] = None
 
     def __init__(
         self,
@@ -1354,7 +1357,13 @@ class SyncDriver:
             if self.helaodirs.states_root
             else None
         )
-        self._recover_run_journal()
+        # Replay (and, if corrupt, rebuild) the journal in a worker thread: a
+        # rebuild walks the whole run tree (off-loop IO spec 4.1). syncer() and
+        # enqueue_yml() wait for it before their first append.
+        if self.run_journal is not None:
+            self._journal_ready = asyncio.ensure_future(
+                asyncio.to_thread(self._recover_run_journal_logged)
+            )
 
         # self.progress = {}
         self.sequence_objs = {}
@@ -1415,6 +1424,20 @@ class SyncDriver:
                 "Records under them are MISSING from the journal, which reads "
                 "as done: they will never sync. Fix the permissions and POST "
                 "/finish_pending, or delete the journal to force another rebuild."
+            )
+
+    def _recover_run_journal_logged(self) -> None:
+        """``_recover_run_journal`` for the worker thread: log, never raise.
+
+        In ``__init__`` an exception used to abort startup; in a thread there is
+        no caller to raise to, and every journal append awaits this future.
+        """
+        try:
+            self._recover_run_journal()
+        except Exception:
+            LOGGER.error(
+                "SYNC journal recovery failed; the journal is left as found.",
+                exc_info=True,
             )
 
     def _journal(self, yml_path: Path, state: str) -> None:
@@ -1882,6 +1905,8 @@ class SyncDriver:
         a record against its ancestors and descendants while still letting
         unrelated subtrees sync in parallel.
         """
+        if self._journal_ready is not None:
+            await asyncio.shield(self._journal_ready)
         while True:
             rank, yml_path = await self.task_queue.get()
             LOGGER.debug(f"Acquired {yml_path.name} with priority {rank}.")
@@ -1952,6 +1977,10 @@ class SyncDriver:
                 already read by the startup sweep's scan thread. ``None``
                 (every other caller) reads the sidecar here, as before.
         """
+        # Wait for the startup journal replay before any check, so no other
+        # enqueue can interleave between the dedup check and the put.
+        if self.run_journal is not None and self._journal_ready is not None:
+            await asyncio.shield(self._journal_ready)
         yml_path = Path(upath) if isinstance(upath, str) else upath
         prg = yml_path.with_suffix(".prg")
         if meta_kind(yml_path) == "prc":

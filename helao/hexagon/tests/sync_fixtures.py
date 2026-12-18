@@ -40,6 +40,9 @@ async def teardown_driver(drv) -> None:
     for task in drv.syncer_loops.values():
         task.cancel()
     await asyncio.gather(*drv.syncer_loops.values(), return_exceptions=True)
+    ready = getattr(drv, "_journal_ready", None)
+    if ready is not None:
+        await ready
 
 
 async def drain(drv, timeout: float = 120.0) -> None:
