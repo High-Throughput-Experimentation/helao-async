@@ -2,6 +2,7 @@
 
 __all__ = ["write_plan_once"]
 
+import asyncio
 from pathlib import Path
 
 from helao.helpers.artifact_hash import log_artifact_hashes
@@ -21,6 +22,8 @@ async def write_plan_once(
     if target.exists():
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
-    await write_atomic(str(target), dumps_meta(payload, target))
+    # Serialised in a worker: off-loop IO spec section 6.
+    text = await asyncio.to_thread(dumps_meta, payload, target)
+    await write_atomic(str(target), text)
     await log_artifact_hashes([target], kind=kind, owner_uuid=owner_uuid)
     return True

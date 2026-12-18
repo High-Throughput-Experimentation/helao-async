@@ -474,12 +474,13 @@ class ActionHost(HelaoFastAPI):
     async def _write_meta_atomic(self, output_file: str, output_str: str) -> None:
         """Atomically write ``output_str`` to ``output_file``.
 
-        Underscore-prefixed but NOT internal: ``meta_writer`` calls back
-        through ``self.base._write_meta_atomic`` for all three writes (and
-        ``posthoc_writer`` mirrors the same indirection), so this is part of
-        the host's contract with its own collaborator. Its absence made every
-        ``write_act`` raise AttributeError inside a caught block -- the action
-        returned 200 and left no meta file at all.
+        Underscore-prefixed but NOT internal: it is part of the host's
+        contract (``posthoc_writer`` mirrors it, and the orchestrator member
+        contract counts it). Its absence once made every ``write_act`` raise
+        AttributeError inside a caught block -- the action returned 200 and
+        left no meta file. The writer's own record writes call
+        ``meta_writer._write_meta_atomic`` directly, passing the record dict so
+        it is serialised off the loop (off-loop IO spec section 6).
         """
         await self.meta_writer._write_meta_atomic(output_file, output_str)
 

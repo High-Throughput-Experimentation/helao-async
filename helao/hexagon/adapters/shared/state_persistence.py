@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Optional
 
 from helao.helpers import helao_logging as logging
+from helao.helpers.file_utils import staging_path
 
 __all__ = [
     "QueuePckStore",
@@ -111,8 +112,16 @@ class QueuePckStore:
             pck_name = "queues.pck"
         states_dir = os.path.join(self._root, "STATES")
         save_path = os.path.join(states_dir, pck_name)
-        with open(save_path, "wb") as f:
-            pickle.dump(payload, f)
+        # Staged then renamed: two export threads must not tear queues.pck.
+        tmp_path = staging_path(save_path)
+        try:
+            with open(tmp_path, "wb") as f:
+                pickle.dump(payload, f)
+            os.replace(tmp_path, save_path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
         if timestamp_pck:
             prune_timestamped_exports(states_dir)
         return save_path

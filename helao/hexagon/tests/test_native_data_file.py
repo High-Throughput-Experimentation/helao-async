@@ -5,6 +5,7 @@ format, one-shot a+ header+%%+payload, save_data gate, posix
 PureWindowsPath+.strip("\\\\") path quirk, FileInfo recording."""
 
 import os
+import threading
 
 import pytest
 
@@ -289,3 +290,31 @@ async def test_write_file_records_the_file_only_after_the_header_wrote(tmp_path)
             header={"k": object()},
         )
     assert len(active.action.files) == before
+
+
+@pytest.mark.asyncio
+async def test_data_headers_are_written_off_the_event_loop(tmp_path, monkeypatch):
+    """Spec 6: the X.meta.json header write ran on the action host's loop."""
+    from helao.hexagon.adapters.native import data_file
+
+    seen = []
+    real = data_file.write_meta
+
+    def rec(path, d):
+        seen.append(threading.get_ident())
+        return real(path, d)
+
+    monkeypatch.setattr(data_file, "write_meta", rec)
+    _, active, dflt = _native_active(tmp_path)
+    active.file_conn_dict[dflt].params.hloheader.epoch_ns = 1
+    await active.log_data_set_output_file(file_conn_key=dflt)
+    await active.file_conn_dict[dflt].file.close()
+    await active.write_file(
+        output_str='{"a": 1}',
+        file_type="x_helao__file",
+        filename="one.jsonl",
+        file_group=HloFileGroup.helao_files,
+        header={"k": 1},
+    )
+    assert len(seen) == 2
+    assert threading.get_ident() not in seen, "data header written on the loop"

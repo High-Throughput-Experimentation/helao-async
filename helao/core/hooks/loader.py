@@ -53,8 +53,11 @@ class HloPostProcessorHook(FinishHook):
         # redirects a manual action to DIAG, exactly as the finalizer's
         # ``hpp(action, save_root)`` call did.
         save_root = str(ctx.server.helaodirs.save_root)
-        processor = self.cls(ctx.record, save_root)
-        ctx.record.files = await asyncio.to_thread(processor.process)
+        # The constructor globs the experiment and sequence dirs (meta_glob),
+        # so it runs in the worker with process() (off-loop IO spec 8).
+        ctx.record.files = await asyncio.to_thread(
+            lambda: self.cls(ctx.record, save_root).process()
+        )
 
 
 class MetaProcessorHook(FinishHook):
@@ -66,7 +69,7 @@ class MetaProcessorHook(FinishHook):
         self.cls = cls
 
     async def run(self, ctx: PrefinishContext) -> None:
-        await asyncio.to_thread(self.cls(ctx.record, ctx.server).process)
+        await asyncio.to_thread(lambda: self.cls(ctx.record, ctx.server).process())
 
 
 def _resolve_path(name: str) -> Optional[str]:

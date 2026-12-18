@@ -29,6 +29,7 @@ Per-Active collaborator: holds only the ``active`` back-reference and reads
 # rather than fixed in the bodies.
 # pyright: reportOptionalMemberAccess=false, reportCallIssue=false, reportArgumentType=false
 
+import asyncio
 import os
 import pathlib
 from typing import Optional, Union
@@ -292,7 +293,11 @@ class NativeDataFileWriter:
             # helao_files: the header is its own file, X.meta.json, written
             # atomically before the rows file exists. No header, no file.
             if header:
-                write_meta(data_sibling(output_file, HEADER_SUFFIX), header)
+                # Off the loop (off-loop IO spec section 6); the header dict is
+                # hloheader.clean_dict(), a fresh copy.
+                await asyncio.to_thread(
+                    write_meta, data_sibling(output_file, HEADER_SUFFIX), header
+                )
             header = ""
 
         LOGGER.info(f"writing data to: {output_file}")
@@ -389,7 +394,9 @@ class NativeDataFileWriter:
         if isinstance(header, dict):
             # helao_files: header overwritten atomically, rows appended (spec §2).
             if header:
-                write_meta(data_sibling(output_file, HEADER_SUFFIX), header)
+                await asyncio.to_thread(
+                    write_meta, data_sibling(output_file, HEADER_SUFFIX), header
+                )
             async with aiofiles.open(output_file, mode="a+", encoding="utf-8") as f:
                 await f.write(_rows(output_str))
         else:

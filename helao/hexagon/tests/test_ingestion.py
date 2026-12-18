@@ -422,7 +422,7 @@ class _MonitorOrch(_IngestOrch):
         while not self.globalstatusmodel.actions_idle():
             await self.interrupt_q.get()
 
-    def export_queues(self, timestamp_pck: bool = False):
+    async def aexport_queues(self, timestamp_pck: bool = False):
         return None  # finalization's ExportQueuesCmd lands here
 
     async def estop_actions(self, switch: bool):

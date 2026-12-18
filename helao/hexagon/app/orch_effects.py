@@ -343,7 +343,7 @@ class OrchCommandRunner:
                 len(x) > 0
                 for x in (orch.sequence_dq, orch.experiment_dq, orch.action_dq)
             ):
-                orch.export_queues(timestamp_pck=cmd.timestamped)
+                await orch.aexport_queues(timestamp_pck=cmd.timestamped)
             return None
 
         if isinstance(cmd, DropStaleEstopped):

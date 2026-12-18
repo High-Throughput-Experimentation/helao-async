@@ -27,6 +27,7 @@ instance or any other collaborator -- so a ``queues.pck`` written before this
 stage still imports cleanly after it, and vice versa.
 """
 
+import asyncio
 from copy import deepcopy
 from typing import Optional
 
@@ -101,6 +102,21 @@ _EXPERIMENT_LINK_FIELDS = (
     "experiment_status",
 )
 
+# Payload values that are live objects the loop keeps mutating. ``seq``/``exp``
+# /``act`` come from ``list(zdeque)``, which already yields fresh unpickled
+# copies; the parked head is copied in ``_payload``. Everything here is copied
+# on the loop before the pickle runs in a worker (off-loop IO spec 3, 6).
+_LIVE_PAYLOAD_KEYS = (
+    "active_exp",
+    "last_exp",
+    "active_seq",
+    "last_seq",
+    "globalstatusmodel",
+    "action_history",
+    "experiment_history",
+    "sequence_history",
+)
+
 
 def _backfill_model_fields(obj) -> None:
     """Give an unpickled model the fields added since it was pickled.
@@ -126,24 +142,14 @@ class QueuePersister:
     def __init__(self, orch):
         self.orch = orch
 
-    def export_queues(self, timestamp_pck: bool = False) -> str:
-        """Pickle the deques, active/last sequence and experiment, and histories under ``STATES/``.
-
-        Stamps :data:`QUEUE_PCK_SCHEMA` into the payload so :meth:`import_queues`
-        can decline a layout it cannot restore. The port writes the file; when
-        ``timestamp_pck`` is set it also prunes the timestamped series to
-        :data:`TIMESTAMPED_EXPORT_RETENTION` files.
-
-        Args:
-            timestamp_pck: When True, embed a timestamp in the pickle filename.
-
-        Returns:
-            Filesystem path of the written pickle file.
-        """
+    def _payload(self) -> dict:
+        """The ``queues.pck`` payload, built on the loop from live state."""
         orch = self.orch
         acts = list(orch.action_dq)
         if orch.parked_head_action is not None:
-            acts.insert(0, orch.parked_head_action)
+            # A live object (the head parked on its start condition); copied
+            # so an off-loop pickle never reads it mid-mutation.
+            acts.insert(0, deepcopy(orch.parked_head_action))
         queue_dict = {
             "schema": QUEUE_PCK_SCHEMA,
             "seq": list(orch.sequence_dq),
@@ -163,9 +169,38 @@ class QueuePersister:
         }
         if orch.active_run_id is not None:
             queue_dict["active_run_id"] = orch.active_run_id
+        return queue_dict
+
+    def export_queues(self, timestamp_pck: bool = False) -> str:
+        """Pickle the deques, active/last sequence and experiment, and histories under ``STATES/``.
+
+        Blocking. A server calls :meth:`aexport_queues`; this stays for tests
+        and tools. Stamps :data:`QUEUE_PCK_SCHEMA` into the payload so
+        :meth:`import_queues` can decline a layout it cannot restore. The port
+        writes the file; when ``timestamp_pck`` is set it also prunes the
+        timestamped series to :data:`TIMESTAMPED_EXPORT_RETENTION` files.
+
+        Args:
+            timestamp_pck: When True, embed a timestamp in the pickle filename.
+
+        Returns:
+            Filesystem path of the written pickle file.
+        """
         return self.orch.hexagon_wiring.state_persistence.export_queues(
-            queue_dict, timestamp_pck
+            self._payload(), timestamp_pck
         )
+
+    async def aexport_queues(self, timestamp_pck: bool = False) -> str:
+        """:meth:`export_queues` with the pickle, file write and prune in a worker.
+
+        The payload is built and its live objects deep-copied here, on the
+        loop; only the copy crosses into the thread (off-loop IO spec 3, 6).
+        """
+        payload = self._payload()
+        for key in _LIVE_PAYLOAD_KEYS:
+            payload[key] = deepcopy(payload[key])
+        store = self.orch.hexagon_wiring.state_persistence
+        return await asyncio.to_thread(store.export_queues, payload, timestamp_pck)
 
     def _requeue_inflight_actions(self) -> None:
         """Re-run, under a fresh uuid, every action that was in flight at export.
@@ -260,6 +295,9 @@ class QueuePersister:
     def import_queues(self, pck_path: Optional[str] = None) -> str:
         """Restore deques/active/last state from a previously exported pickle.
 
+        Blocking. A server calls :meth:`aimport_queues`; this stays for tests
+        and tools.
+
         Args:
             pck_path: Optional explicit path to the pickle; defaults to
                 ``<root>/STATES/queues.pck``.
@@ -267,9 +305,24 @@ class QueuePersister:
         Returns:
             The path that was loaded (or attempted).
         """
-        orch = self.orch
-        store = orch.hexagon_wiring.state_persistence
+        store = self.orch.hexagon_wiring.state_persistence
         save_path, queue_dict = store.load_queues(pck_path)
+        return self._apply_loaded(save_path, queue_dict, pck_path)
+
+    async def aimport_queues(self, pck_path: Optional[str] = None) -> str:
+        """:meth:`import_queues` with the file read and unpickle in a worker.
+
+        Re-appending into the deques stays on the loop (off-loop IO spec 6).
+        """
+        store = self.orch.hexagon_wiring.state_persistence
+        save_path, queue_dict = await asyncio.to_thread(store.load_queues, pck_path)
+        return self._apply_loaded(save_path, queue_dict, pck_path)
+
+    def _apply_loaded(
+        self, save_path: str, queue_dict: Optional[dict], pck_path: Optional[str]
+    ) -> str:
+        """Apply a loaded payload to the live orchestrator, on the loop."""
+        orch = self.orch
         if queue_dict is None:
             return save_path
         # Layout check. The pickle loaded, so its class references all resolve;
@@ -347,7 +400,7 @@ class QueuePersister:
                     # An explicitly-pathed restore is left untouched (the caller
                     # chose it deliberately); the default file is archived so a
                     # stale one cannot be auto-replayed on a later restart.
-                    store.archive_consumed(save_path)
+                    orch.hexagon_wiring.state_persistence.archive_consumed(save_path)
             except Exception:
                 LOGGER.warning(
                     "Error restoring queues from pck. Check if pck is compatible.",

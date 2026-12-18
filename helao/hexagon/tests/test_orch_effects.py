@@ -125,7 +125,7 @@ class _StubOrch:
     async def stop(self, reset_run_id: bool = False):
         self.calls.append("stop")
 
-    def export_queues(self, timestamp_pck: bool = False):
+    async def aexport_queues(self, timestamp_pck: bool = False):
         self.calls.append(f"export_queues:{timestamp_pck}")
         return "/tmp/queues.pck"
 

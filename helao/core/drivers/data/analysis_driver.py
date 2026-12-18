@@ -466,6 +466,21 @@ def remove_journal_entry(path: str) -> None:
         LOGGER.warning(f"could not remove analysis journal entry {path}")
 
 
+def _read_journal_pass(journal_dir: str, names: list) -> list:
+    """Read each named entry and check its target. Blocking: run in a thread.
+
+    One worker call per recovery pass (off-loop IO spec 7). Returns
+    ``(name, path, entry, target_exists)`` per name, in order.
+    """
+    out = []
+    for name in names:
+        path = journal_entry_path(journal_dir, name)
+        entry = read_journal_entry(path)
+        target = str((entry or {}).get("target") or "")
+        out.append((name, path, entry, bool(target) and os.path.exists(target)))
+    return out
+
+
 class AnalysisSyncer(NativeSyncer):
     """Queue-based worker that runs analyses and syncs outputs to S3.
 
@@ -796,7 +811,7 @@ class AnalysisSyncer(NativeSyncer):
             return summary
 
         by_name = {cls.__name__: cls for cls in (analysis_classes or {}).values()}
-        names = list_journal_entries(self.journal_dir)
+        names = await asyncio.to_thread(list_journal_entries, self.journal_dir)
         summary["pending"] = len(names)
         if not names:
             LOGGER.info("Analysis journal is empty; nothing to recover.")
@@ -808,7 +823,11 @@ class AnalysisSyncer(NativeSyncer):
         # micro-optimisation on a plate with dozens of processes.
         loaders: dict = {}
         prepared: set = set()
-        for index, name in enumerate(names):
+        # Every entry is read and its target checked in one worker call; the
+        # loop only classifies (off-loop IO spec 7). Open question 8.
+        reads = await asyncio.to_thread(_read_journal_pass, self.journal_dir, names)
+        to_remove: list = []
+        for index, (name, path, entry, target_exists) in enumerate(reads):
             if limit and summary["recovered"] >= limit:
                 # Counted, not swept. Only re-enqueues are capped: dropping an
                 # unrunnable entry and reporting an unreadable one are cheap and
@@ -816,8 +835,6 @@ class AnalysisSyncer(NativeSyncer):
                 # the backlog and be re-examined at every restart forever.
                 summary["deferred"] = len(names) - index
                 break
-            path = journal_entry_path(self.journal_dir, name)
-            entry = read_journal_entry(path)
             if entry is None:
                 summary["failed"] += 1
                 continue
@@ -854,14 +871,14 @@ class AnalysisSyncer(NativeSyncer):
                 summary["unconfigured"] += 1
                 continue
 
-            if not os.path.exists(target):
+            if not target_exists:
                 _alert(
                     f"Analysis journal entry {name} cannot be recovered: its data "
                     f"path {target} no longer exists. The analysis requested for "
                     f"process {entry.get('process_uuid')} will never run; removing "
                     "the entry."
                 )
-                remove_journal_entry(path)
+                to_remove.append(path)
                 summary["dropped"] += 1
                 continue
 
@@ -901,6 +918,10 @@ class AnalysisSyncer(NativeSyncer):
             )
             summary["recovered"] += 1
 
+        if to_remove:
+            await asyncio.to_thread(
+                lambda: [remove_journal_entry(p) for p in to_remove]
+            )
         message = (
             f"Analysis journal recovery: {summary['pending']} entr(ies) on disk, "
             f"{summary['recovered']} re-enqueued, {summary['dropped']} dropped as "
@@ -998,7 +1019,7 @@ class AnalysisSyncer(NativeSyncer):
                 sweep = self.recovery_task
                 if sweep is not None and not sweep.done():
                     continue
-                names = self._journal_signature()
+                names = await asyncio.to_thread(self._journal_signature)
                 if not names or names == self._barren_journal:
                     continue
                 summary = await self.recover_journal(
@@ -1010,7 +1031,9 @@ class AnalysisSyncer(NativeSyncer):
                     # Re-read after the sweep, not before: it may have dropped
                     # unrunnable entries, and the signature has to describe what
                     # is actually left.
-                    self._barren_journal = self._journal_signature()
+                    self._barren_journal = await asyncio.to_thread(
+                        self._journal_signature
+                    )
                     LOGGER.info(
                         f"Analysis journal idle drain re-enqueued nothing; the "
                         f"{len(self._barren_journal)} remaining entr(ies) are not "
@@ -1269,8 +1292,15 @@ class AnalysisSyncer(NativeSyncer):
         """
         if params is None:
             params = {}
-        local_loader = LocalLoader(sequence_path)
-        for puuid in analysis_class.select_process_uuids(local_loader):
+
+        def _index_and_select():
+            # Indexing the zip and selecting processes read the whole record:
+            # one worker call, as recover_journal does (off-loop IO spec 7).
+            loader = LocalLoader(sequence_path)
+            return loader, list(analysis_class.select_process_uuids(loader))
+
+        local_loader, puuids = await asyncio.to_thread(_index_and_select)
+        for puuid in puuids:
             await self.enqueue_calc(
                 (
                     puuid,

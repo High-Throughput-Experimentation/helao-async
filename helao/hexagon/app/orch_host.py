@@ -470,6 +470,14 @@ class OrchHost(ActionHost):
         """Restore all three queues from a pickle. Returns the path read."""
         return self.queue_persister.import_queues(pck_path)
 
+    async def aexport_queues(self, timestamp_pck: bool = False) -> str:
+        """``export_queues`` with the pickle and file write in a worker thread."""
+        return await self.queue_persister.aexport_queues(timestamp_pck=timestamp_pck)
+
+    async def aimport_queues(self, pck_path: Optional[str] = None) -> str:
+        """``import_queues`` with the file read and unpickle in a worker thread."""
+        return await self.queue_persister.aimport_queues(pck_path)
+
     # -- route registration ---------------------------------------------
 
     def _register_orch_routes(self) -> None:
@@ -492,15 +500,17 @@ class OrchHost(ActionHost):
             """Return the orchestrator's global status model as JSON."""
             return self.globalstatusmodel.as_json()
 
+        # async def: a plain def runs in Starlette's threadpool, where it read
+        # and (import) replaced live queue state with no lock (spec 6).
         @self.post("/export_queues", tags=["private"])
-        def export_queues(timestamp_pck: bool = False):
+        async def export_queues(timestamp_pck: bool = False):
             """Pickle all three queues to STATES."""
-            return self.export_queues(timestamp_pck)
+            return await self.aexport_queues(timestamp_pck)
 
         @self.post("/import_queues", tags=["private"])
-        def import_queues(pck_path: _Optional[str] = None):
+        async def import_queues(pck_path: _Optional[str] = None):
             """Restore all three queues from a pickle."""
-            return self.import_queues(pck_path)
+            return await self.aimport_queues(pck_path)
 
         @self.post("/append_sequence", tags=["private"])
         async def append_sequence(sequence: Sequence = Body({}, embed=True)):
@@ -630,13 +640,14 @@ class OrchHost(ActionHost):
             _queue_object_payload,
         )
 
+        # async def: read live queues/histories on the loop, never from a worker (spec 6).
         @self.post("/get_queue_object", tags=["private"])
-        def get_queue_object(kind: str, idx: int):
+        async def get_queue_object(kind: str, idx: int):
             """Return one queued object. ``idx`` is ABSOLUTE."""
             return _queue_object_payload(self, kind, idx)
 
         @self.post("/get_histories", tags=["private"])
-        def get_histories():
+        async def get_histories():
             """Return all three history containers whole.
 
             Kept beside the paged /get_history_page rather than replaced by
@@ -645,7 +656,9 @@ class OrchHost(ActionHost):
             return _histories_payload(self)
 
         @self.post("/get_history_page", tags=["private"])
-        def get_history_page(kind: str, limit: _Optional[int] = None, offset: int = 0):
+        async def get_history_page(
+            kind: str, limit: _Optional[int] = None, offset: int = 0
+        ):
             """Page one history container, newest first, with a total.
 
             History indices are page-local and must NOT have an offset
@@ -1500,7 +1513,7 @@ class OrchHost(ActionHost):
                     "restore_queues_on_startup is set; importing saved queues "
                     "from STATES/queues.pck."
                 )
-                self.import_queues()
+                await self.aimport_queues()
 
         @self.on_event("shutdown")
         async def _orch_shutdown():
@@ -1549,5 +1562,5 @@ class OrchHost(ActionHost):
         if self.parked_head_action is not None or any(
             len(x) > 0 for x in (self.sequence_dq, self.experiment_dq, self.action_dq)
         ):
-            export_path = self.export_queues(timestamp_pck=False)
+            export_path = await self.aexport_queues(timestamp_pck=False)
             LOGGER.info(f"Orch queues are not empty, exported queues to {export_path}")

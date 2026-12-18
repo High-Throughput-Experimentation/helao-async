@@ -244,3 +244,22 @@ def test_restore_backfills_fields_added_since_the_pickle(tmp_path):
         assert "prefinish_hooks" in rec.__dict__
         asyncio.run(run_prefinish(hs, rec, "n", tmp_path, server=object()))
         assert rec.prefinish_hooks == ["h"]
+
+
+class _Unpicklable:
+    def __reduce__(self):
+        raise RuntimeError("dump fails midway")
+
+
+def test_failed_export_leaves_previous_queues_pck_intact(tmp_path):
+    """A dump that dies midway must not tear queues.pck or leave staging."""
+    store = QueuePckStore(str(tmp_path))
+    states = _states(tmp_path)
+    store.export_queues({"v": 1, "pad": "x" * 100000})
+    before = (states / "queues.pck").read_bytes()
+    try:
+        store.export_queues({"v": 2, "pad": "x" * 100000, "bad": _Unpicklable()})
+    except RuntimeError:
+        pass
+    assert (states / "queues.pck").read_bytes() == before
+    assert sorted(p.name for p in states.iterdir()) == ["queues.pck"]

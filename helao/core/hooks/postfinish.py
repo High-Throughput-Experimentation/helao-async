@@ -14,10 +14,16 @@ when every blocking hook in it is ``done``.
 ``_prg_is_complete`` (helao.helpers.run_state) judges this record by
 ``synced`` and never by the legacy ``s3``/``api`` pair the s3_upload hook
 sets mid-chain (settled decision A5).
+
+Each ``.prg`` write runs in a worker thread and is awaited before the next
+step, so the chain keeps its order (off-loop IO spec 8). ``prog`` is local to
+one ``sync_yml`` pass and nothing mutates it while a write is in flight, so
+no snapshot is taken (a deep copy of ruamel containers is quadratic).
 """
 
 __all__ = ["run_postfinish_chain"]
 
+import asyncio
 from datetime import datetime
 
 from helao.core.hooks import PostfinishContext
@@ -41,7 +47,7 @@ async def run_postfinish_chain(syncer, prog, opts: dict) -> bool:
     prog.dict["hooks"] = states
     if "synced" not in prog.dict:
         prog.dict["synced"] = False
-    prog.write_dict()
+    await asyncio.to_thread(prog.write_dict)
 
     for hook_name, hook, args in chain:
         entry = states.get(hook_name) or {}
@@ -61,7 +67,7 @@ async def run_postfinish_chain(syncer, prog, opts: dict) -> bool:
                 "ts": _ts(),
                 "error": f"{type(exc).__name__}: {exc}",
             }
-            prog.write_dict()
+            await asyncio.to_thread(prog.write_dict)
             if hook.blocking:
                 LOGGER.error(
                     f"blocking post-finish hook {hook_name!r} failed for {level} "
@@ -70,7 +76,7 @@ async def run_postfinish_chain(syncer, prog, opts: dict) -> bool:
                     exc_info=True,
                 )
                 prog.dict["synced"] = False
-                prog.write_dict()
+                await asyncio.to_thread(prog.write_dict)
                 return False
             LOGGER.error(
                 f"non-blocking post-finish hook {hook_name!r} failed for {level} {name}",
@@ -84,7 +90,7 @@ async def run_postfinish_chain(syncer, prog, opts: dict) -> bool:
             )
             continue
         states[hook_name] = {"state": "done", "ts": _ts()}
-        prog.write_dict()
+        await asyncio.to_thread(prog.write_dict)
 
     synced = all(
         states.get(hook_name, {}).get("state") == "done"
@@ -92,5 +98,5 @@ async def run_postfinish_chain(syncer, prog, opts: dict) -> bool:
         if hook.blocking
     )
     prog.dict["synced"] = synced
-    prog.write_dict()
+    await asyncio.to_thread(prog.write_dict)
     return synced

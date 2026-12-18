@@ -25,3 +25,10 @@
 - The sweep misses a record changed inside an indexed day without a folder-level mtime change. The hand-back tools re-sync through `/finish_yml` for that reason. To force a full scan, delete the index file.
 - Journal replay and rebuild also run in a thread (`_journal_ready`). `syncer()` and `enqueue_yml` await it through `asyncio.shield`, because cancelling a waiting worker must not cancel the shared future.
 - Spec: `docs/superpowers/specs/2026-12-18-off-loop-io-design.md`.
+
+**Record writes run off the loop, one at a time per file.**
+- `NativeMetaFileWriter._write_meta_atomic` takes the text or the record dict. The JSON/YAML dump, the staging write and the rename run in one `asyncio.to_thread` call. The rename is retried for up to 30 s while Windows holds the target open.
+- A per-path `asyncio.Lock` (`_PATH_LOCKS`) is held across that call, so overlapping writes to one record land in snapshot order, not thread-finish order.
+- The snapshot (`get_act().clean_dict()`, `record_dict()`) is taken on the loop and shares no container with the live model, so it is not copied again.
+- Data headers (`X.meta.json`) and the post-finish chain's `.prg` writes also run in threads. `write_file_nowait` stays synchronous by contract.
+- Spec: `docs/superpowers/specs/2026-12-18-off-loop-io-design.md`.

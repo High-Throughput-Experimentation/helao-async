@@ -40,7 +40,7 @@ class _Probe(OrchHost):
         self.graph_feed_task = None
         self.orch_graph_q = MultisubscriberQueue()
 
-    def export_queues(self, timestamp_pck=False):
+    async def aexport_queues(self, timestamp_pck=False):
         self.exports += 1
         return "queues.pck"
 
@@ -114,7 +114,7 @@ async def test_shutdown_exports_a_parked_head_when_every_deque_is_empty(
     head = "the parked head action"
 
     class _Exporting(_Probe):
-        def export_queues(self, timestamp_pck=False):
+        async def aexport_queues(self, timestamp_pck=False):
             self.exports += 1
             fields = dict.fromkeys(
                 (
@@ -143,7 +143,7 @@ async def test_shutdown_exports_a_parked_head_when_every_deque_is_empty(
                 sequence_history={},
                 **fields,
             )
-            return QueuePersister(orch).export_queues(timestamp_pck)
+            return await QueuePersister(orch).aexport_queues(timestamp_pck)
 
     probe = _Exporting()
     probe.sequence_dq = []

@@ -11,7 +11,7 @@ import ast
 import subprocess
 from pathlib import Path
 
-WRITERS = {"write_meta", "dumps_meta", "yml_dumps", "writestr"}
+WRITERS = {"write_meta", "_write_meta_atomic", "dumps_meta", "yml_dumps", "writestr"}
 HASHERS = {"log_artifact_hashes", "log_artifact_hashes_sync"}
 # (file, scope) -> why no rehash is needed there. Every entry must still match
 # a real hit (test_allowlist_has_no_stale_entries).
@@ -28,6 +28,30 @@ ALLOW = {
         "helao/helpers/meta_io.py",
         "write_meta",
     ): "the writer itself; each caller rehashes or is listed here",
+    (
+        "helao/hexagon/adapters/native/meta_writer.py",
+        "_write_atomic_blocking",
+    ): "the writer thread body; write_act/write_exp/write_seq and the plan writers rehash",
+    (
+        "helao/hexagon/app/action_host.py",
+        "_write_meta_atomic",
+    ): "forwards to meta_writer._write_meta_atomic; write_act/exp/seq rehash",
+    (
+        "helao/hexagon/adapters/native/posthoc_writer.py",
+        "_write_meta_atomic",
+    ): "forwards to meta_writer._write_meta_atomic; its callers rehash",
+    (
+        "helao/hexagon/adapters/native/meta_writer.py",
+        "write_seq_plan",
+    ): "write_plan_once hashes the plan it writes",
+    (
+        "helao/hexagon/adapters/native/meta_writer.py",
+        "write_exp_plan",
+    ): "write_plan_once hashes the plan it writes",
+    (
+        "helao/core/runners/micro_orch.py",
+        "_write_plan",
+    ): "write_plan_once hashes the plan it writes",
     (
         "helao/core/runners/micro_orch.py",
         "zip_runs",
@@ -166,6 +190,7 @@ def test_gate_catches_planted_sites():
         "class body": "class C:\n    write_meta('x', {})\n",
         "partial": "def f(p):\n    return functools.partial(write_meta, p)\n",
         "to_thread": "async def f(p, d):\n    await asyncio.to_thread(write_meta, p, d)\n",
+        "write_meta_atomic": "async def f(self, p, d):\n    await self._write_meta_atomic(p, d)\n",
         "yml_dumps": "def f(p, d):\n    open(p, 'w').write(yml_dumps(d))\n",
         "dumps_meta": "def f(p, d):\n    open(p, 'w').write(dumps_meta(d, p))\n",
         "writestr": "def f(z, n, b):\n    z.writestr(n, b)\n",

@@ -23,20 +23,20 @@ it at call time (cache-nothing rule). ``ActionHost`` constructs it as its
 # suppressed at file scope rather than fixed in the bodies.
 # pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
 
+import asyncio
 import os
+import weakref
 from typing import Optional
 from uuid import UUID
-
-import aiofiles
 
 from helao.core.models.hlostatus import is_terminal
 from helao.core.models.plan import experiment_plan, plan_name, sequence_plan
 from helao.core.models.run_dir import redirect_manual_dir
 from helao.helpers import helao_logging as logging
 from helao.helpers.artifact_hash import log_artifact_hashes
-from helao.helpers.file_utils import replace_when_free, staging_path
+from helao.helpers.file_utils import staging_path
 from helao.helpers.premodels import Action, Experiment, Sequence
-from helao.helpers.meta_io import dumps_meta, resolve_meta_path
+from helao.helpers.meta_io import _replace_when_free, dumps_meta, resolve_meta_path
 from helao.helpers.plan_io import write_plan_once
 from helao.hexagon.domain.naming import (
     DATA_SUFFIX,
@@ -69,6 +69,38 @@ def _action_files(output_path: str, action) -> list:
     return paths
 
 
+#: One lock per record path, held across the worker-thread write, so two
+#: writes to one file land in the order they were snapshotted (off-loop IO
+#: spec section 3). Weak values: a lock lives only while a write holds or
+#: waits on it.
+_PATH_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _write_atomic_blocking(output_file: str, output) -> None:
+    """Serialise ``output`` (text, or a record dict) and stage-then-replace it.
+
+    Runs in a worker thread, so a large record's JSON/YAML dump, the staging
+    write and the rename stay off the event loop (off-loop IO spec section 6).
+    The rename is retried for up to 30 s while Windows holds the target open
+    (the syncer reading a record mid-rewrite, uvis4 2026-09-28).
+    """
+    text = output if isinstance(output, str) else dumps_meta(output, output_file)
+    if not text.endswith("\n"):
+        text += "\n"
+    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    tmp_file = staging_path(output_file)
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            f.write(text)
+        _replace_when_free(tmp_file, output_file, timeout=30.0)
+    except BaseException:
+        if os.path.exists(tmp_file):
+            os.remove(tmp_file)
+        raise
+
+
 class NativeMetaFileWriter:
     """Native drop-in for ``base.meta_writer`` (legacy surface, native body).
 
@@ -79,28 +111,34 @@ class NativeMetaFileWriter:
     def __init__(self, base):
         self.base = base
 
-    async def _write_meta_atomic(self, output_file: str, output_str: str):
-        """Atomically write ``output_str`` to ``output_file``.
+    async def _write_meta_atomic(self, output_file: str, output) -> None:
+        """Atomically write ``output`` (text, or a dict to serialise) to ``output_file``.
 
         Meta writers (``write_act``/``write_exp``/``write_seq``) can be driven
         concurrently for the same file -- e.g. a driver polling loop and the
         action loop both reaching ``finish()``, or a manual action's ``myinit``
         racing its ``finish_manual_action``. A plain ``"w+"`` truncate-then-write
         from two coroutines interleaves at the same offset and yields a torn
-        meta file (e.g. a partially copied ``samples_in`` block), and a reader
-        (syncer/move_dir) or a crash mid-write can also observe a truncated
-        file. Writing to a unique temp file in the same directory and
-        ``os.replace()``-ing it in makes the swap atomic: readers only ever see
-        a complete file and the last writer wins cleanly.
+        meta file, and a reader (syncer/move_dir) or a crash mid-write can also
+        observe a truncated file. Writing to a unique temp file in the same
+        directory and ``os.replace()``-ing it in makes the swap atomic.
+
+        The serialisation, staging write and rename run in one worker thread,
+        under a per-path lock held across it, so the last *snapshot* wins, not
+        the last thread to finish (off-loop IO spec sections 3 and 6).
         """
-        if not output_str.endswith("\n"):
-            output_str += "\n"
-        output_path = os.path.dirname(output_file)
-        os.makedirs(output_path, exist_ok=True)
-        tmp_file = staging_path(output_file)
-        async with aiofiles.open(tmp_file, mode="w", encoding="utf-8") as f:
-            await f.write(output_str)
-        await replace_when_free(tmp_file, output_file)
+        lock = _PATH_LOCKS.setdefault(output_file, asyncio.Lock())
+        async with lock:
+            fut = asyncio.ensure_future(
+                asyncio.to_thread(_write_atomic_blocking, output_file, output)
+            )
+            try:
+                await asyncio.shield(fut)
+            except asyncio.CancelledError:
+                # A thread cannot be cancelled: keep the lock until it ends, so
+                # a stale snapshot cannot land after a newer write.
+                await asyncio.wait({fut})
+                raise
 
     async def write_act(self, action: Action, reason: Optional[str] = None):
         """Write ``<output_dir>/<timestamp>-act.json`` (or the existing ``-act.yml`` it rewrites in place) if ``save_act``.
@@ -125,9 +163,7 @@ class NativeMetaFileWriter:
             output_dict = {"file_type": "action"}
             output_dict.update(act_dict)
             target = resolve_meta_path(output_file)
-            await self.base._write_meta_atomic(
-                str(target), dumps_meta(output_dict, target)
-            )
+            await self._write_meta_atomic(str(target), output_dict)
             if is_terminal(action.action_status):
                 await log_artifact_hashes(
                     [target],
@@ -186,7 +222,7 @@ class NativeMetaFileWriter:
         output_dict = {"file_type": "experiment"}
         output_dict.update(exp_dict)
         target = resolve_meta_path(output_file)
-        await self.base._write_meta_atomic(str(target), dumps_meta(output_dict, target))
+        await self._write_meta_atomic(str(target), output_dict)
         if is_terminal(experiment.experiment_status):
             await log_artifact_hashes(
                 [target],
@@ -209,7 +245,7 @@ class NativeMetaFileWriter:
         output_dict = {"file_type": "sequence"}
         output_dict.update(seq_dict)
         target = resolve_meta_path(output_file)
-        await self.base._write_meta_atomic(str(target), dumps_meta(output_dict, target))
+        await self._write_meta_atomic(str(target), output_dict)
         if is_terminal(sequence.sequence_status):
             await log_artifact_hashes(
                 [target],
@@ -226,7 +262,7 @@ class NativeMetaFileWriter:
         await write_plan_once(
             target,
             sequence_plan(sequence.sequence_uuid, sequence.planned_experiments),
-            self.base._write_meta_atomic,
+            self._write_meta_atomic,
             kind="seq_plan",
             owner_uuid=sequence.sequence_uuid,
         )
@@ -239,7 +275,7 @@ class NativeMetaFileWriter:
         await write_plan_once(
             target,
             experiment_plan(experiment.experiment_uuid, actions),
-            self.base._write_meta_atomic,
+            self._write_meta_atomic,
             kind="exp_plan",
             owner_uuid=experiment.experiment_uuid,
         )
