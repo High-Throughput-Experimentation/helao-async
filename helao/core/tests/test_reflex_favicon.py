@@ -40,3 +40,9 @@ def test_nav_ends_with_the_colour_mode_toggle():
         assert f'value:"{value}"' in toggle
         assert f"Lucide{icon.capitalize()}" in toggle
         assert label in toggle
+
+
+def test_browser_check_clicks_the_labels_the_nav_renders():
+    from helao.core.tests import browser_check_dark_mode as check
+
+    assert check.MODE_LABELS == {v: label for v, _, label in app.COLOR_MODES}
