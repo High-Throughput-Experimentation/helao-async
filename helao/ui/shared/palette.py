@@ -108,6 +108,39 @@ TW: Final[Mapping[str, str]] = {
     # reason as rose-50 above: red-700 upward carries danger, this is a
     # page background.
     "orange-50": "#fff7ed",
+    # Reflex dark mode (spec 2026-12-17). The -950s are the dark page canvases,
+    # one per light -50 tint; 900/200/400 are the dark table header, header
+    # text and border; the 400s are also the dark-mode button fills.
+    "amber-400": "#fbbf24",
+    "amber-950": "#451a03",
+    "blue-200": "#bfdbfe",
+    "blue-400": "#60a5fa",
+    "blue-900": "#1e3a8a",
+    "blue-950": "#172554",
+    "cyan-200": "#a5f3fc",
+    "cyan-900": "#164e63",
+    "cyan-950": "#083344",
+    "emerald-200": "#a7f3d0",
+    "emerald-400": "#34d399",
+    "emerald-900": "#064e3b",
+    "emerald-950": "#022c22",
+    "indigo-950": "#1e1b4b",
+    "lime-950": "#1a2e05",
+    "orange-950": "#431407",
+    "pink-950": "#500724",
+    "purple-950": "#3b0764",
+    "rose-800": "#9f1239",
+    "rose-950": "#4c0519",
+    "sky-300": "#7dd3fc",
+    "sky-400": "#38bdf8",
+    "sky-950": "#082f49",
+    "slate-200": "#e2e8f0",
+    "teal-950": "#042f2e",
+    "violet-200": "#ddd6fe",
+    "violet-400": "#a78bfa",
+    "violet-900": "#4c1d95",
+    "violet-950": "#2e1065",
+    "yellow-950": "#422006",
 }
 
 WHITE: Final[str] = "#ffffff"
@@ -238,6 +271,16 @@ surface unchanged. ``indigo-50`` fails both: ΔE 2.25 to ``violet-50``, and it
 becomes the worst surface for all five borders.
 """
 
+REFLEX_PAGE_TINTS_DARK: Final[Mapping[str, str]] = {
+    route: shade.removesuffix("-50") + "-950"
+    for route, shade in REFLEX_PAGE_TINTS.items()
+}
+"""Dark-mode canvas per route: the ``-950`` of each light ``-50`` tint.
+
+The route keeps its hue as a dark canvas, so "which page am I on" survives the
+switch (spec 2026-12-17, owner decision 1). Measured in ``test_palette.py``.
+"""
+
 REFLEX_TABLE_HUES: Final[Mapping[str, tuple[str, str, str]]] = {
     "sequence": ("violet-100", "violet-700", "violet-600"),
     "experiment": ("blue-100", "blue-700", "blue-600"),
@@ -261,6 +304,21 @@ entry in :data:`REFLEX_PAGE_TINTS`, worst case ``cyan-600`` at 3.29 on
 ``indigo-50``.
 """
 
+REFLEX_TABLE_HUES_DARK: Final[Mapping[str, tuple[str, str, str]]] = {
+    "sequence": ("violet-900", "violet-200", "violet-400"),
+    "experiment": ("blue-900", "blue-200", "blue-400"),
+    "action": ("cyan-900", "cyan-200", "cyan-400"),
+    "server": ("slate-900", "slate-200", "slate-400"),
+    "browser": ("emerald-900", "emerald-200", "emerald-400"),
+}
+"""Dark-mode ``(header background, header text, border)`` per table kind.
+
+Same family as the light triple. Header text measures 7.29-14.48 on its 900.
+The border is the 400 rather than an 800, because the border has to stand off
+a *dark* canvas: worst case ``violet-400`` at 4.92 on ``cyan-950``. Table bodies
+stay transparent; the two that paint a body use ``REFLEX_TABLE_BODY_CLASS``.
+"""
+
 REFLEX_MUTED_TEXT: Final[str] = "slate-600"
 """Muted text throughout the Reflex stack, as a TW shade name.
 
@@ -272,6 +330,9 @@ Bokeh split, and it is deliberately not what this is: it would mean a caption
 changing shade as you navigate, to buy back a step of lightness on three
 surfaces. One shade that clears the floor on all five is the better trade.
 """
+
+REFLEX_MUTED_TEXT_DARK: Final[str] = "slate-400"
+"""Muted text on every dark tint: 5.23 (``cyan-950``) to 7.87 (``slate-950``)."""
 
 # ---------------------------------------------------------------------------
 # Typefaces
@@ -417,7 +478,10 @@ def reflex_page_class(route: str) -> str:
         KeyError: For an unknown route — loudly, at build time, rather than
             rendering an untinted page that looks merely unfinished.
     """
-    return f"bg-{REFLEX_PAGE_TINTS[route]} min-h-screen"
+    return (
+        f"bg-{REFLEX_PAGE_TINTS[route]} dark:bg-{REFLEX_PAGE_TINTS_DARK[route]}"
+        " min-h-screen"
+    )
 
 
 #: Tailwind utilities for a digital-output control, by the state it reports.
@@ -434,13 +498,23 @@ def reflex_page_class(route: str) -> str:
 #: the same hairline every section carries, so an off control reads as an empty
 #: box rather than as a fourth colour.
 REFLEX_CONTROL_STATE_CLASSES: Final[Mapping[str, str]] = {
-    "on": "bg-emerald-700 text-white",
-    "off": "bg-white text-slate-900 border border-slate-400",
-    "unknown": "bg-amber-700 text-white",
+    "on": "bg-emerald-700 text-white dark:bg-emerald-400 dark:text-slate-950",
+    "off": (
+        "bg-white text-slate-900 border border-slate-400"
+        " dark:bg-slate-950 dark:text-slate-100 dark:border-slate-400"
+    ),
+    "unknown": "bg-amber-700 text-white dark:bg-amber-400 dark:text-slate-950",
 }
-"""Per-state control-button utilities; see the comment above."""
+"""Per-state control-button utilities; see the comment above.
 
-REFLEX_CONTROL_READ_CLASS: Final[str] = "bg-sky-700 text-white"
+Dark mode: an ``X-400`` fill with a ``slate-950`` label, because the 700s
+fall under the 3.0 control floor on the dark canvases (2.42-3.11 on
+``rose-950``).
+"""
+
+REFLEX_CONTROL_READ_CLASS: Final[str] = (
+    "bg-sky-700 text-white dark:bg-sky-400 dark:text-slate-950"
+)
 """Utilities for the control panel's "read state" button.
 
 Deliberately *not* an entry in :data:`REFLEX_CONTROL_STATE_CLASSES`: that map is
@@ -452,6 +526,10 @@ can ever be in.
 in both UI stacks — the Bokeh half gets it from ``button_type="primary"``.
 White on it is 5.93, and it is 5.40 against the ``/control`` canvas, so it is
 legible as a control and distinct from all three state colours.
+
+Dark mode: an ``X-400`` fill with a ``slate-950`` label, because the 700s
+fall under the 3.0 control floor on the dark canvases (2.42-3.11 on
+``rose-950``).
 """
 
 
@@ -494,12 +572,19 @@ def reflex_control_button_class(state: str) -> str:
 #: *disabled* rather than recoloured, so Radix's own disabled treatment carries
 #: it and no colour has to mean "you cannot press this".
 REFLEX_MOTION_MOVE_CLASSES: Final[Mapping[str, str]] = {
-    "ready": "bg-sky-700 text-white",
-    "armed": "bg-amber-700 text-white",
+    "ready": "bg-sky-700 text-white dark:bg-sky-400 dark:text-slate-950",
+    "armed": "bg-amber-700 text-white dark:bg-amber-400 dark:text-slate-950",
 }
-"""Per-arm-state move-button utilities; see the comment above."""
+"""Per-arm-state move-button utilities; see the comment above.
 
-REFLEX_MOTION_STOP_CLASS: Final[str] = "bg-red-700 text-white"
+Dark mode: an ``X-400`` fill with a ``slate-950`` label, because the 700s
+fall under the 3.0 control floor on the dark canvases (2.42-3.11 on
+``rose-950``).
+"""
+
+REFLEX_MOTION_STOP_CLASS: Final[str] = (
+    "bg-red-700 text-white dark:bg-red-400 dark:text-slate-950"
+)
 """Utilities for a motion server's stop button.
 
 ``red-700`` is :data:`BUTTON_DANGER_BG` exactly, which is what the Bokeh half
@@ -511,10 +596,15 @@ it does not have.
 White on it is 6.47, and it is 5.89 against the ``/control`` canvas — the
 strongest of the three buttons on the page against both, which is the right
 place for the emphasis to land.
+
+Dark mode: an ``X-400`` fill with a ``slate-950`` label, because the 700s
+fall under the 3.0 control floor on the dark canvases (2.42-3.11 on
+``rose-950``).
 """
 
 REFLEX_MOTION_INPUT_CLASS: Final[str] = (
     "bg-white text-slate-900 border border-slate-500"
+    " dark:bg-slate-950 dark:text-slate-100 dark:border-slate-400"
 )
 """Utilities for a motion axis's move-value field.
 
@@ -527,7 +617,7 @@ both the field (``slate-500`` on white, 4.76) and the canvas around it
 for body text on these tints and only ever appears here as an edge.
 """
 
-REFLEX_MOTION_READOUT_CLASS: Final[str] = "font-mono text-slate-900"
+REFLEX_MOTION_READOUT_CLASS: Final[str] = "font-mono text-slate-900 dark:text-slate-100"
 """Utilities for the dual-unit coordinate readout.
 
 Monospaced because the readout is two numbers that change together and a
@@ -552,7 +642,9 @@ def reflex_motion_move_class(state: str) -> str:
     return REFLEX_MOTION_MOVE_CLASSES[state]
 
 
-REFLEX_PSTAT_STOP_CLASS: Final[str] = "bg-red-700 text-white"
+REFLEX_PSTAT_STOP_CLASS: Final[str] = (
+    "bg-red-700 text-white dark:bg-red-400 dark:text-slate-950"
+)
 """Utilities for a potentiostat panel's stop-measurement button.
 
 ``red-700`` is :data:`BUTTON_DANGER_BG`, which is exactly what the Bokeh
@@ -570,6 +662,10 @@ an authority it does not have.
 White on it is 6.47, and it is 5.90 against the ``/action`` canvas
 (``violet-50``) and 6.07 against ``/live``'s ``sky-50`` — clear of the 3.0
 control floor on either page a potentiostat panel can be mounted on.
+
+Dark mode: an ``X-400`` fill with a ``slate-950`` label, because the 700s
+fall under the 3.0 control floor on the dark canvases (2.42-3.11 on
+``rose-950``).
 """
 
 
@@ -587,7 +683,11 @@ def reflex_header_class(kind: str) -> str:
         kind: A key of :data:`REFLEX_TABLE_HUES`.
     """
     background, text, _ = REFLEX_TABLE_HUES[kind]
-    return f"bg-{background} text-{text} {REFLEX_HEADER_TRIM}"
+    dark_background, dark_text, _ = REFLEX_TABLE_HUES_DARK[kind]
+    return (
+        f"bg-{background} text-{text} dark:bg-{dark_background}"
+        f" dark:text-{dark_text} {REFLEX_HEADER_TRIM}"
+    )
 
 
 def reflex_table_class(kind: str) -> str:
@@ -599,13 +699,15 @@ def reflex_table_class(kind: str) -> str:
     Args:
         kind: A key of :data:`REFLEX_TABLE_HUES`.
     """
-    _, _, border = REFLEX_TABLE_HUES[kind]
-    return f"border-l-[3px] border-{border}"
+    return (
+        f"border-l-[3px] border-{REFLEX_TABLE_HUES[kind][2]}"
+        f" dark:border-{REFLEX_TABLE_HUES_DARK[kind][2]}"
+    )
 
 
 def reflex_muted_text_class() -> str:
     """Return the Tailwind utility for muted text on any Reflex page tint."""
-    return f"text-{REFLEX_MUTED_TEXT}"
+    return f"text-{REFLEX_MUTED_TEXT} dark:text-{REFLEX_MUTED_TEXT_DARK}"
 
 
 def reflex_gridjs_header_css() -> str:
@@ -1020,9 +1122,14 @@ GROUP_BADGE_CLASSES: Final[Mapping[str, str]] = {
     "queued": "bg-slate-300 text-slate-900",
 }
 #: Text on the page/card white (SURFACE_WHITE).
-GROUP_ERROR_TEXT_CLASS: Final[str] = "text-red-700"
+GROUP_ERROR_TEXT_CLASS: Final[str] = "text-red-700 dark:text-red-400"
 #: Warning text on white; the class form of :data:`WARNING_TEXT`.
-REFLEX_WARNING_TEXT_CLASS: Final[str] = "text-amber-700"
+REFLEX_WARNING_TEXT_CLASS: Final[str] = "text-amber-700 dark:text-amber-400"
+#: Class strings that read the same in both modes and so carry no ``dark:``
+#: utilities: the /group badges, whose label sits on its own saturated fill.
+REFLEX_MODE_INVARIANT_CLASSES: Final[frozenset[str]] = frozenset(
+    GROUP_BADGE_CLASSES.values()
+)
 
 
 def _rgba(hex_color: str, alpha: float) -> str:

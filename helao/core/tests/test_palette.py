@@ -131,6 +131,35 @@ CANONICAL_TAILWIND: Final[dict[str, str]] = {
     "red-50": "#fef2f2",
     "indigo-50": "#eef2ff",
     "purple-50": "#faf5ff",
+    # Reflex dark mode (2026-12-17)
+    "amber-950": "#451a03",
+    "blue-200": "#bfdbfe",
+    "blue-400": "#60a5fa",
+    "blue-900": "#1e3a8a",
+    "blue-950": "#172554",
+    "cyan-200": "#a5f3fc",
+    "cyan-900": "#164e63",
+    "cyan-950": "#083344",
+    "emerald-200": "#a7f3d0",
+    "emerald-400": "#34d399",
+    "emerald-900": "#064e3b",
+    "emerald-950": "#022c22",
+    "indigo-950": "#1e1b4b",
+    "lime-950": "#1a2e05",
+    "orange-950": "#431407",
+    "pink-950": "#500724",
+    "purple-950": "#3b0764",
+    "rose-800": "#9f1239",
+    "rose-950": "#4c0519",
+    "sky-300": "#7dd3fc",
+    "sky-400": "#38bdf8",
+    "sky-950": "#082f49",
+    "teal-950": "#042f2e",
+    "violet-200": "#ddd6fe",
+    "violet-400": "#a78bfa",
+    "violet-900": "#4c1d95",
+    "violet-950": "#2e1065",
+    "yellow-950": "#422006",
 }
 
 TW_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z]+-(50|[1-9]00|950)$")
@@ -1059,14 +1088,22 @@ def test_reflex_page_tint_is_not_the_bokeh_page_bg_constant() -> None:
 
 
 def test_reflex_class_helpers_emit_the_declared_utilities() -> None:
-    assert palette.reflex_page_class("/live") == "bg-sky-50 min-h-screen"
-    assert palette.reflex_page_class("/operator") == "bg-amber-50 min-h-screen"
+    assert (
+        palette.reflex_page_class("/live") == "bg-sky-50 dark:bg-sky-950 min-h-screen"
+    )
+    assert (
+        palette.reflex_page_class("/operator")
+        == "bg-amber-50 dark:bg-amber-950 min-h-screen"
+    )
     assert (
         palette.reflex_header_class("action")
-        == "bg-cyan-100 text-cyan-700 py-1! h-auto!"
+        == "bg-cyan-100 text-cyan-700 dark:bg-cyan-900 dark:text-cyan-200 py-1! h-auto!"
     )
-    assert palette.reflex_table_class("action") == "border-l-[3px] border-cyan-600"
-    assert palette.reflex_muted_text_class() == "text-slate-600"
+    assert (
+        palette.reflex_table_class("action")
+        == "border-l-[3px] border-cyan-600 dark:border-cyan-400"
+    )
+    assert palette.reflex_muted_text_class() == "text-slate-600 dark:text-slate-400"
 
 
 def test_reflex_page_class_carries_min_h_screen_for_every_route() -> None:
@@ -2112,9 +2149,9 @@ def test_group_standalone_roles_clear_their_floors() -> None:
     assert contrast_ratio(palette.GROUP_PULSE_DISPATCH, white) >= FLOOR_CONTROL
     busy = palette.GROUP_STATE_COLORS["busy"]
     assert contrast_ratio(palette.GROUP_PROGRESS, busy) >= FLOOR_CONTROL
-    shade = palette.GROUP_ERROR_TEXT_CLASS.removeprefix("text-")
+    shade, _ = _shades(palette.GROUP_ERROR_TEXT_CLASS, "text")
     assert contrast_ratio(TW[shade], white) >= FLOOR_BODY_TEXT
-    warn = palette.REFLEX_WARNING_TEXT_CLASS.removeprefix("text-")
+    warn, _ = _shades(palette.REFLEX_WARNING_TEXT_CLASS, "text")
     assert TW[warn] == palette.WARNING_TEXT
     assert contrast_ratio(TW[warn], white) >= FLOOR_BODY_TEXT
 
@@ -2128,3 +2165,289 @@ def test_group_named_constants_follow_the_map() -> None:
     assert palette.GROUP_UNREACHABLE == palette.GROUP_STATE_COLORS["unreachable"]
     assert palette.GROUP_QUEUED == palette.GROUP_STATE_COLORS["queued"]
     assert palette.GROUP_PULSE_DISPATCH == TW["violet-600"]
+
+
+# ===========================================================================
+# Reflex dark mode (docs/superpowers/specs/2026-12-17-reflex-dark-mode-design.md)
+# ===========================================================================
+_SHADE_RE: Final[str] = r"(?P<shade>white|black|[a-z]+-(?:50|[1-9]00|950))(?![\w\-])"
+_COLOUR_UTILITY: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w:\-\[])(?P<variant>(?:hover:)?)(?P<kind>bg|text|border)-" + _SHADE_RE
+)
+_DARK_UTILITY: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w\-\[])dark:(?P<variant>(?:hover:)?)(?P<kind>bg|text|border)-" + _SHADE_RE
+)
+
+
+def unpaired_utilities(classes: str) -> list[str]:
+    """Colour utilities in *classes* with no ``dark:`` utility of the same kind."""
+    dark = {(m["variant"], m["kind"]) for m in _DARK_UTILITY.finditer(classes)}
+    return [
+        m.group(0)
+        for m in _COLOUR_UTILITY.finditer(classes)
+        if (m["variant"], m["kind"]) not in dark
+    ]
+
+
+def _shades(classes: str, kind: str) -> tuple[str, str | None]:
+    """``(light, dark)`` shade of the resting *kind* utility in *classes*."""
+    light = next(
+        m["shade"]
+        for m in _COLOUR_UTILITY.finditer(classes)
+        if m["kind"] == kind and not m["variant"]
+    )
+    dark = next(
+        (
+            m["shade"]
+            for m in _DARK_UTILITY.finditer(classes)
+            if m["kind"] == kind and not m["variant"]
+        ),
+        None,
+    )
+    return light, dark
+
+
+def _dark_tints() -> list[str]:
+    return sorted(set(palette.REFLEX_PAGE_TINTS_DARK.values()))
+
+
+def _worst_dark_tint(shade: str, tints=None) -> str:
+    return min(tints or _dark_tints(), key=lambda t: contrast_ratio(TW[shade], TW[t]))
+
+
+# Radix's dark body text is its own gray-12, measured rgb(237, 238, 240) -- not a
+# palette colour. slate-200 is darker than it, so a row that clears with the
+# proxy clears with the real text.
+DARK_BODY_PROXY: Final[str] = "slate-200"
+
+DARK_PAGE_TINT_TEXT_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("slate-200", "slate-950"): 16.36,  # /
+    ("slate-400", "slate-950"): 7.87,
+    ("slate-200", "sky-950"): 11.26,  # /live
+    ("slate-400", "sky-950"): 5.41,
+    ("slate-200", "violet-950"): 12.36,  # /action
+    ("slate-400", "violet-950"): 5.94,
+    ("slate-200", "amber-950"): 12.15,  # /operator
+    ("slate-400", "amber-950"): 5.84,
+    ("slate-200", "emerald-950"): 12.29,  # /browser
+    ("slate-400", "emerald-950"): 5.91,
+    ("slate-200", "rose-950"): 12.68,  # /control
+    ("slate-400", "rose-950"): 6.10,
+    ("slate-200", "lime-950"): 11.86,  # /composition
+    ("slate-400", "lime-950"): 5.70,
+    ("slate-200", "cyan-950"): 10.87,  # /uvvis
+    ("slate-400", "cyan-950"): 5.23,
+    ("slate-200", "teal-950"): 11.74,  # /xafs
+    ("slate-400", "teal-950"): 5.64,
+    ("slate-200", "yellow-950"): 11.82,  # /xrds
+    ("slate-400", "yellow-950"): 5.68,
+    ("slate-200", "orange-950"): 12.70,  # /retire
+    ("slate-400", "orange-950"): 6.10,
+    ("slate-200", "red-950"): 13.10,  # /quarantine
+    ("slate-400", "red-950"): 6.30,
+    ("slate-200", "indigo-950"): 12.97,  # /logs
+    ("slate-400", "indigo-950"): 6.24,
+    ("slate-200", "pink-950"): 12.19,  # /group
+    ("slate-400", "pink-950"): 5.86,
+    ("slate-200", "blue-950"): 11.92,  # /runners
+    ("slate-400", "blue-950"): 5.73,
+    ("slate-200", "purple-950"): 12.16,  # /versions
+    ("slate-400", "purple-950"): 5.85,
+}
+
+# Error and warning text, each at the dark tint it is weakest on.
+DARK_TEXT_WORST_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("red-400", "cyan-950"): 4.84,
+    ("amber-400", "cyan-950"): 8.03,
+}
+
+DARK_REFLEX_HEADER_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("violet-200", "violet-900"): 7.89,
+    ("blue-200", "blue-900"): 7.29,
+    ("cyan-200", "cyan-900"): 7.30,
+    ("slate-200", "slate-900"): 14.48,
+    ("emerald-200", "emerald-900"): 7.58,
+}
+
+# 3px table borders at their worst dark tint. X-800 would sit under 3.0 here.
+DARK_REFLEX_BORDER_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("violet-400", "cyan-950"): 4.92,
+    ("blue-400", "cyan-950"): 5.27,
+    ("cyan-400", "cyan-950"): 7.41,
+    ("slate-400", "cyan-950"): 5.23,
+    ("emerald-400", "cyan-950"): 6.97,
+}
+
+# Dark button labels on their fills (body floor), and the off control's text on
+# its slate-950 fill and the readout on /control's canvas.
+DARK_CONTROL_LABEL_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("slate-950", "emerald-400"): 10.49,
+    ("slate-950", "amber-400"): 12.08,
+    ("slate-950", "sky-400"): 9.42,
+    ("slate-950", "red-400"): 7.29,
+    ("slate-100", "slate-950"): 18.41,
+    ("slate-100", "rose-950"): 14.27,
+}
+
+# Dark button fills at their worst dark tint (control floor), and the off
+# control's / move input's slate-400 edge on its own slate-950 fill.
+DARK_CONTROL_SURFACE_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("emerald-400", "cyan-950"): 6.97,
+    ("amber-400", "cyan-950"): 8.03,
+    ("sky-400", "cyan-950"): 6.25,
+    ("red-400", "cyan-950"): 4.84,
+    ("slate-400", "slate-950"): 7.87,
+}
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_PAGE_TINT_TEXT_ROWS))
+def test_dark_page_tint_text_contrast(pair: tuple[str, str]) -> None:
+    _check(pair, DARK_PAGE_TINT_TEXT_ROWS[pair], FLOOR_BODY_TEXT)
+
+
+def test_dark_page_tint_rows_cover_every_route_twice() -> None:
+    tints = set(palette.REFLEX_PAGE_TINTS_DARK.values())
+    assert {bg for _, bg in DARK_PAGE_TINT_TEXT_ROWS} == tints
+    for tint in tints:
+        assert (DARK_BODY_PROXY, tint) in DARK_PAGE_TINT_TEXT_ROWS
+        assert (palette.REFLEX_MUTED_TEXT_DARK, tint) in DARK_PAGE_TINT_TEXT_ROWS
+
+
+def test_dark_body_proxy_is_darker_than_radix_dark_text() -> None:
+    assert _luminance(TW[DARK_BODY_PROXY]) < _luminance("#edeef0")
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_TEXT_WORST_ROWS))
+def test_dark_status_text_contrast(pair: tuple[str, str]) -> None:
+    _check(pair, DARK_TEXT_WORST_ROWS[pair], FLOOR_BODY_TEXT)
+
+
+def _dark_status_text_classes() -> list[str]:
+    return [palette.GROUP_ERROR_TEXT_CLASS, palette.REFLEX_WARNING_TEXT_CLASS]
+
+
+def test_dark_status_text_is_declared_at_its_worst_tint() -> None:
+    for classes in _dark_status_text_classes():
+        _, dark = _shades(classes, "text")
+        assert (dark, _worst_dark_tint(dark)) in DARK_TEXT_WORST_ROWS, classes
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_REFLEX_HEADER_ROWS))
+def test_dark_reflex_table_header_contrast(pair: tuple[str, str]) -> None:
+    _check(pair, DARK_REFLEX_HEADER_ROWS[pair], FLOOR_BODY_TEXT)
+
+
+def test_dark_header_rows_cover_every_table_hue() -> None:
+    declared = {(t, b) for b, t, _ in palette.REFLEX_TABLE_HUES_DARK.values()}
+    assert declared == set(DARK_REFLEX_HEADER_ROWS)
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_REFLEX_BORDER_ROWS))
+def test_dark_reflex_table_border_contrast(pair: tuple[str, str]) -> None:
+    _check(pair, DARK_REFLEX_BORDER_ROWS[pair], FLOOR_CONTROL)
+
+
+def test_dark_border_rows_sit_at_each_border_s_worst_tint() -> None:
+    for _, _, border in palette.REFLEX_TABLE_HUES_DARK.values():
+        assert (border, _worst_dark_tint(border)) in DARK_REFLEX_BORDER_ROWS
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_CONTROL_LABEL_ROWS))
+def test_dark_control_label_contrast(pair: tuple[str, str]) -> None:
+    _check(pair, DARK_CONTROL_LABEL_ROWS[pair], FLOOR_BODY_TEXT)
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_CONTROL_SURFACE_ROWS))
+def test_dark_control_surface_contrast(pair: tuple[str, str]) -> None:
+    _check(pair, DARK_CONTROL_SURFACE_ROWS[pair], FLOOR_CONTROL)
+
+
+def _dark_button_classes() -> list[str]:
+    return [
+        *palette.REFLEX_CONTROL_STATE_CLASSES.values(),
+        palette.REFLEX_CONTROL_READ_CLASS,
+        *palette.REFLEX_MOTION_MOVE_CLASSES.values(),
+        palette.REFLEX_MOTION_STOP_CLASS,
+        palette.REFLEX_PSTAT_STOP_CLASS,
+    ]
+
+
+def test_every_dark_button_is_measured() -> None:
+    """Label on fill, and fill (or, for the off control, its edge) on canvas."""
+    for classes in _dark_button_classes():
+        _, fill = _shades(classes, "bg")
+        _, label = _shades(classes, "text")
+        assert (label, fill) in DARK_CONTROL_LABEL_ROWS, classes
+        if fill == "slate-950":
+            _, edge = _shades(classes, "border")
+            assert (edge, fill) in DARK_CONTROL_SURFACE_ROWS, classes
+        else:
+            assert (fill, _worst_dark_tint(fill)) in DARK_CONTROL_SURFACE_ROWS, classes
+
+
+def test_every_light_reflex_role_has_a_dark_counterpart() -> None:
+    assert set(palette.REFLEX_PAGE_TINTS_DARK) == set(palette.REFLEX_PAGE_TINTS)
+    assert set(palette.REFLEX_TABLE_HUES_DARK) == set(palette.REFLEX_TABLE_HUES)
+    assert palette.REFLEX_MUTED_TEXT_DARK in TW
+    for route, light in palette.REFLEX_PAGE_TINTS.items():
+        assert palette.REFLEX_PAGE_TINTS_DARK[route] == (
+            light.removesuffix("-50") + "-950"
+        ), route
+    for kind, light in palette.REFLEX_TABLE_HUES.items():
+        dark = palette.REFLEX_TABLE_HUES_DARK[kind]
+        assert {n.split("-")[0] for n in (*light, *dark)} == {
+            light[0].split("-")[0]
+        }, kind
+        assert all(n in TW for n in dark), kind
+
+
+def _reflex_class_strings() -> dict[str, str]:
+    """Every Reflex class constant (found by name) and every helper's output."""
+    out: dict[str, str] = {}
+    for name, value in vars(palette).items():
+        if not re.fullmatch(r"(REFLEX|GROUP)_\w+_CLASS(ES)?", name):
+            continue
+        if isinstance(value, str):
+            out[name] = value
+        elif isinstance(value, dict):
+            out.update({f"{name}[{k}]": v for k, v in value.items()})
+    for route in palette.REFLEX_PAGE_TINTS:
+        out[f"reflex_page_class({route})"] = palette.reflex_page_class(route)
+    for kind in palette.REFLEX_TABLE_HUES:
+        out[f"reflex_header_class({kind})"] = palette.reflex_header_class(kind)
+        out[f"reflex_table_class({kind})"] = palette.reflex_table_class(kind)
+    out["reflex_muted_text_class()"] = palette.reflex_muted_text_class()
+    return out
+
+
+def test_every_reflex_class_string_pairs_each_colour_utility() -> None:
+    unpaired = {
+        name: unpaired_utilities(classes)
+        for name, classes in _reflex_class_strings().items()
+        if classes not in palette.REFLEX_MODE_INVARIANT_CLASSES
+        and unpaired_utilities(classes)
+    }
+    assert unpaired == {}, f"colour utilities without a dark: partner: {unpaired}"
+
+
+def test_the_class_string_enumeration_reaches_every_role() -> None:
+    names = _reflex_class_strings()
+    assert len(names) >= 47, sorted(names)
+    for expected in (
+        "REFLEX_CONTROL_STATE_CLASSES[off]",
+        "GROUP_BADGE_CLASSES[estop]",
+        "GROUP_ERROR_TEXT_CLASS",
+        "reflex_page_class(/logs)",
+    ):
+        assert expected in names
+
+
+def test_mode_invariant_classes_read_on_their_own_fill() -> None:
+    """Only the /group badges: a status chip carries its label on its own fill."""
+    assert palette.REFLEX_MODE_INVARIANT_CLASSES == frozenset(
+        palette.GROUP_BADGE_CLASSES.values()
+    )
+    for classes in palette.REFLEX_MODE_INVARIANT_CLASSES:
+        fill, _ = _shades(classes, "bg")
+        label, _ = _shades(classes, "text")
+        assert contrast_ratio(_shade(label), _shade(fill)) >= FLOOR_BODY_TEXT, classes

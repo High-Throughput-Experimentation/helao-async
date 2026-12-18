@@ -1259,9 +1259,9 @@ def test_the_cadence_is_the_shared_layer_s_and_not_the_page_s():
     takes; it may not choose a number.
     """
     assert control_mod.FOLLOWUP_TICK_MS == int(FOLLOWUP_INTERVAL_S * 1000)
-    source = (
-        REPO_ROOT / "helao" / "ui" / "reflex" / "control.py"
-    ).read_text(encoding="utf-8")
+    source = (REPO_ROOT / "helao" / "ui" / "reflex" / "control.py").read_text(
+        encoding="utf-8"
+    )
     assert "should_follow_up" in source, "the page must ask the shared policy"
     # The three policy constants are imported, never restated.
     for name in ("FOLLOWUP_INTERVAL_S", "FOLLOWUP_GRACE_S", "FOLLOWUP_CEILING_S"):
@@ -1304,8 +1304,10 @@ def test_stop_button_has_no_disabled_prop_but_move_does(page):
         assert not any(str(p).startswith("disabled") for p in n["props"]), n["props"]
     moves = _find(
         tree,
-        lambda n: any(str(p).startswith("disabled") and "can_command" in str(p)
-                      for p in n.get("props", [])),
+        lambda n: any(
+            str(p).startswith("disabled") and "can_command" in str(p)
+            for p in n.get("props", [])
+        ),
         [],
     )
     assert moves, "command widgets are not gated on can_command"
@@ -1368,9 +1370,9 @@ def test_the_page_never_drives_itself_from_a_loop():
     *narrower* allowance than "no loops", so this stays as it was minus the
     one line that forbade the component.
     """
-    source = (
-        REPO_ROOT / "helao" / "ui" / "reflex" / "control.py"
-    ).read_text(encoding="utf-8")
+    source = (REPO_ROOT / "helao" / "ui" / "reflex" / "control.py").read_text(
+        encoding="utf-8"
+    )
     tree = ast.parse(source)
     # The AST, not a substring sweep: the prose in this module has to be free
     # to say "while the axis is moving", and a grep for "while" cannot tell
@@ -1410,7 +1412,10 @@ def test_the_refresh_is_driven_by_a_component_in_the_page():
 
 def test_the_motion_classes_exist_and_raise_on_an_unknown_key():
     assert set(palette.REFLEX_MOTION_MOVE_CLASSES) == {"ready", "armed"}
-    assert palette.reflex_motion_move_class("armed") == "bg-amber-700 text-white"
+    assert (
+        palette.reflex_motion_move_class("armed")
+        == "bg-amber-700 text-white dark:bg-amber-400 dark:text-slate-950"
+    )
     with pytest.raises(KeyError):
         palette.reflex_motion_move_class("maybe")
     print("test_the_motion_classes_exist_and_raise_on_an_unknown_key PASS")
@@ -1469,9 +1474,9 @@ def test_the_page_holds_no_colour_of_its_own():
     here too because a Tailwind utility written inline is the specific way this
     page would acquire one, and it renders perfectly while being unmeasurable.
     """
-    source = (
-        REPO_ROOT / "helao" / "ui" / "reflex" / "control.py"
-    ).read_text(encoding="utf-8")
+    source = (REPO_ROOT / "helao" / "ui" / "reflex" / "control.py").read_text(
+        encoding="utf-8"
+    )
     for offender in ("bg-", "text-slate", "text-white", "border-slate", "rgb("):
         for lineno, line in enumerate(source.splitlines(), 1):
             if offender in line:
