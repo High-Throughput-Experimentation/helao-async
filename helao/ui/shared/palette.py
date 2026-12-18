@@ -1109,9 +1109,10 @@ GROUP_PULSE_DISPATCH: Final[str] = TW["violet-600"]
 GROUP_LABEL_COLORS: Final[Mapping[str, str]] = {
     state: (TW["slate-900"] if state == "queued" else WHITE) for state in GROUP_SHADES
 }
-GROUP_SELECTED_OUTLINE: Final[str] = TW["slate-500"]
-#: slate-500, not slate-900: the outline is baked into the timeline spec and has
-#: to clear 3.0 on both chart backgrounds (4.76 white, 3.75 slate-900).
+GROUP_SELECTED_OUTLINE: Final[str] = TW["slate-900"]
+#: The outline's two vlines sit on timeline segment fills, never on the chart
+#: background (the strip is filled edge to edge), so one shade serves both
+#: modes: it clears 3.0 on every segment fill (3.01 on active, the lowest).
 #: Drawn as a bar under the segment label, never behind label text.
 GROUP_PROGRESS: Final[str] = TW["sky-200"]
 #: Edge and subtext labels on the /group graph. A CSS var: no shade clears 4.5

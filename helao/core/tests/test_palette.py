@@ -2142,6 +2142,30 @@ def test_group_badges_use_their_state_shade() -> None:
         assert measured >= FLOOR_BODY_TEXT, f"{state}: {measured:.2f}"
 
 
+#: The states a /group timeline segment can take (group.py; anything else
+#: draws as queued), and the measured outline contrast on each fill.
+TIMELINE_OUTLINE_ROWS: Final[dict[str, float]] = {
+    "queued": 12.02,
+    "active": 3.01,
+    "done": 3.26,
+    "error": 3.70,
+}
+
+
+@pytest.mark.parametrize("state", sorted(TIMELINE_OUTLINE_ROWS))
+def test_selected_outline_clears_control_on_every_timeline_fill(state) -> None:
+    """The outline vlines sit on segment fills, never on the chart background.
+
+    The strip is filled edge to edge with bands, so the fill is the backdrop
+    in both colour modes; measuring against the chart background picked
+    slate-500, which measures 1.01 on an error segment.
+    """
+    fill = palette.GROUP_STATE_COLORS[state]
+    measured = contrast_ratio(palette.GROUP_SELECTED_OUTLINE, fill)
+    assert measured >= FLOOR_CONTROL, f"{state}: {measured:.2f}"
+    assert measured == pytest.approx(TIMELINE_OUTLINE_ROWS[state], abs=0.01)
+
+
 def test_group_standalone_roles_clear_their_floors() -> None:
     white = palette.SURFACE_WHITE
     assert contrast_ratio(palette.GROUP_SELECTED_OUTLINE, white) >= FLOOR_CONTROL
@@ -2691,8 +2715,8 @@ SPEC_BAKED_ROWS: Final[dict[str, tuple[str, float, float, float]]] = {
     "AVERAGE_SPECTRUM": ("slate-300", FLOOR_SURFACE, 1.48, 12.02),
     "WINDOW_BAND": ("sky-600", FLOOR_CONTROL, 4.10, 4.36),
     "GROUP_PULSE_DISPATCH": ("violet-600", FLOOR_CONTROL, 5.70, 3.13),
-    "GROUP_SELECTED_OUTLINE": ("slate-500", FLOOR_CONTROL, 4.76, 3.75),
-    # ternary edges and timeline partitions bake CHART_CHROME["--chart-axis"]
+    # ternary edges bake CHART_CHROME["--chart-axis"] (timeline partitions do
+    # too, but they divide two segment fills rather than sit on the background)
     "--chart-axis": ("slate-400", FLOOR_TRACE, 2.56, 6.96),
     # graph edges are stroked in the server state's colour
     "GROUP_STATE_COLORS[idle]": ("slate-600", FLOOR_TRACE, 7.58, 2.36),
