@@ -170,3 +170,49 @@ def test_base_is_the_host() -> None:
     """21 hte modules reach app.base.<member>; both names are the same object."""
     host = _host()
     assert host.base is host
+
+
+def _private_routes(**attrs) -> dict:
+    import types
+
+    from helao.hexagon.app.action_host import ActionHost
+
+    reg: dict = {}
+
+    def post(path, **_):
+        def deco(fn):
+            reg[path] = fn
+            return fn
+
+        return deco
+
+    host = types.SimpleNamespace(post=post, **attrs)
+    ActionHost._register_private_routes(host)  # type: ignore[arg-type]
+    return reg
+
+
+def test_routes_that_read_live_dicts_run_on_the_loop() -> None:
+    """A plain def runs in Starlette's threadpool with no lock against the loop,
+    so iterating ``executors`` could see it resize."""
+    import inspect
+
+    reg = _private_routes()
+    sync = [
+        p
+        for p in ("/list_executors", "/resend_active")
+        if not inspect.iscoroutinefunction(reg[p])
+    ]
+    assert sync == [], f"sync def routes run in Starlette's threadpool: {sync}"
+
+
+def test_live_dict_routes_answer_as_before() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    entry = SimpleNamespace(action=SimpleNamespace(as_dict=lambda: {"a": 1}))
+    reg = _private_routes(executors={"x": 1, "y": 2}, last_10_active=[(0, entry)])
+    assert asyncio.run(reg["/list_executors"]()) == ["x", "y"]
+    assert asyncio.run(reg["/resend_active"]("u")) == {"a": 1}
+    uid = "12345678-1234-5678-1234-567812345678"
+    empty = _private_routes(last_10_active=[])
+    assert asyncio.run(empty["/resend_active"](uid))["action_uuid"] == uid

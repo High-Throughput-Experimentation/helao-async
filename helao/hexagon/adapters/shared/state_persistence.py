@@ -106,6 +106,15 @@ class QueuePckStore:
         When ``timestamp_pck`` is set the timestamped series is pruned to
         :data:`TIMESTAMPED_EXPORT_RETENTION` files afterwards.
         """
+        return self.export_queues_bytes(pickle.dumps(payload), timestamp_pck)
+
+    def export_queues_bytes(self, data: bytes, timestamp_pck: bool = False) -> str:
+        """Write already-pickled queue ``data`` under ``STATES/``; return the path.
+
+        The staged write, rename and prune of :meth:`export_queues`. The async
+        export pickles on the loop (the bytes are the snapshot) and calls this
+        in a worker.
+        """
         if timestamp_pck:
             pck_name = f"queues_{datetime.now().strftime('%y%m%d.%H%M%S')}.pck"
         else:
@@ -116,7 +125,7 @@ class QueuePckStore:
         tmp_path = staging_path(save_path)
         try:
             with open(tmp_path, "wb") as f:
-                pickle.dump(payload, f)
+                f.write(data)
             os.replace(tmp_path, save_path)
         except BaseException:
             if os.path.exists(tmp_path):

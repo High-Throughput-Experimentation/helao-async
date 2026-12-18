@@ -9,6 +9,7 @@ branch on object-vs-JSON. See the method docstrings for the contract.
 """
 
 import asyncio
+import threading
 from typing import Optional
 
 from helao.core.error import ErrorCodes
@@ -44,6 +45,13 @@ def _page(limit: Optional[int], offset: int) -> dict:
     return params
 
 
+#: ``import_autolibs``' cache check is unlocked, so the Bokeh prewarm thread and
+#: the first page load (on the loop) would each miss it and execute every
+#: library module. The factory is synchronous, so a first load that overlaps the
+#: prewarm waits here for the warm cache rather than importing a second time.
+_LIBS_LOCK = threading.Lock()
+
+
 def import_operator_libraries(world_cfg: dict, helaodirs) -> tuple:
     """``(experiment_lib, experiment_codehash, sequence_lib, sequence_codehash)``.
 
@@ -52,18 +60,19 @@ def import_operator_libraries(world_cfg: dict, helaodirs) -> tuple:
     this in a worker thread at startup (``prewarm``) and every later backend
     build hits the cache.
     """
-    exp_lib, exp_hash, _ = import_autolibs(
-        world_config_dict=world_cfg,
-        lib_dir=None,
-        user_lib_dir=helaodirs.user_exp,
-        lib_type="experiment",
-    )
-    seq_lib, seq_hash, _ = import_autolibs(
-        world_config_dict=world_cfg,
-        lib_dir=None,
-        user_lib_dir=helaodirs.user_seq,
-        lib_type="sequence",
-    )
+    with _LIBS_LOCK:
+        exp_lib, exp_hash, _ = import_autolibs(
+            world_config_dict=world_cfg,
+            lib_dir=None,
+            user_lib_dir=helaodirs.user_exp,
+            lib_type="experiment",
+        )
+        seq_lib, seq_hash, _ = import_autolibs(
+            world_config_dict=world_cfg,
+            lib_dir=None,
+            user_lib_dir=helaodirs.user_seq,
+            lib_type="sequence",
+        )
     return exp_lib, exp_hash, seq_lib, seq_hash
 
 

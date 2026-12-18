@@ -38,7 +38,8 @@ async def sweep_pending(driver: Any, enabled: bool = True, logger: Any = None) -
     **Why this is needed at all.** :class:`NativeSyncer` keeps its work queue in
     an in-memory ``asyncio.PriorityQueue``, and action servers get no
     ``--restore``, so the queue dies with the process — ``SyncDriver.shutdown``
-    is a ``pass``, so even a *graceful* stop discards it. Anything queued but
+    only ends a running sweep scan and does not drain the queue, so even a
+    *graceful* stop discards it. Anything queued but
     not yet uploaded is then simply forgotten: the ymls stay in
     ``RUNS_FINISHED`` and nothing ever looks at them again. The durable half of
     the mechanism has always worked (an unsynced yml stays in ``RUNS_FINISHED``,
@@ -275,6 +276,8 @@ def makeApp(server_key) -> ActionHost:
         set, so a new route needs an entry in ``checklists/_additions.json``.
 
         ``quarantined`` lists records the syncer has stopped retrying (sync quarantine spec); POST ``/finish_yml`` with a listed ``yml`` to release one.
+        ``journal_recovering`` is true while the journal replays at startup;
+        ``quarantined`` is then empty because it is unknown, not because nothing is parked.
         """
         sync = app.hexagon_wiring.sync
         return {
@@ -282,6 +285,7 @@ def makeApp(server_key) -> ActionHost:
             "num_queued": sync.n_queue(),  # type: ignore[union-attr]
             "last_startup_sweep": app.last_startup_sweep,  # type: ignore[attr-defined]
             "quarantined": await asyncio.to_thread(sync.quarantined),  # type: ignore[union-attr]
+            "journal_recovering": sync.journal_recovering(),  # type: ignore[union-attr]
         }
 
     @app.post("/list_exceptions", tags=["private"])

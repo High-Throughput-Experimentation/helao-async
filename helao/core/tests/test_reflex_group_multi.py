@@ -300,13 +300,13 @@ def _bound(**kw):
 def test_backend_picks_a_backend_per_orchestrator(monkeypatch):
     seen = []
 
-    def fake(token, orch_key=None):
+    async def fake(token, orch_key=None):
         seen.append(orch_key)
         return SimpleNamespace(orch_key=orch_key or "ORCH")
 
-    monkeypatch.setattr(group, "session_backend", fake)
-    assert group._backend("t", "ORCH").orch_key == "ORCH"
-    assert group._backend("t", "ORCH2").orch_key == "ORCH2"
+    monkeypatch.setattr(group, "asession_backend", fake)
+    assert asyncio.run(group._backend("t", "ORCH")).orch_key == "ORCH"
+    assert asyncio.run(group._backend("t", "ORCH2")).orch_key == "ORCH2"
     assert seen == [None, "ORCH2"]  # the first keeps the operator's own backend
 
 

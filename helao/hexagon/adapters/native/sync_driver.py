@@ -33,7 +33,7 @@ import time
 import traceback
 from collections import defaultdict
 from configparser import ConfigParser
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from copy import copy
 from datetime import datetime, timedelta
 from glob import glob
@@ -153,14 +153,16 @@ def _load_day_index(path: Optional[Path]) -> dict:
 
 def _write_day_index(path: Path, index: dict) -> None:
     """Atomically replace the index. A failure only costs a full scan next time."""
+    tmp = staging_path(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = staging_path(path)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(index, f)
         os.replace(tmp, path)
     except OSError:
         LOGGER.warning(f"Could not write the SYNC day index {path}", exc_info=True)
+        with suppress(OSError):
+            os.unlink(tmp)
 
 
 class AsyncRWLock:
@@ -1360,6 +1362,10 @@ class SyncDriver:
         # Replay (and, if corrupt, rebuild) the journal in a worker thread: a
         # rebuild walks the whole run tree (off-loop IO spec 4.1). syncer() and
         # enqueue_yml() wait for it before their first append.
+        self._sweep_lock = asyncio.Lock()
+        self._scans_running = 0
+        self._scans_lock = threading.Lock()  # += / -= run in worker threads
+        self._shutdown_event = threading.Event()
         if self.run_journal is not None:
             self._journal_ready = asyncio.ensure_future(
                 asyncio.to_thread(self._recover_run_journal_logged)
@@ -1440,6 +1446,11 @@ class SyncDriver:
                 exc_info=True,
             )
 
+    @property
+    def journal_recovering(self) -> bool:
+        """True while the journal replays; ``quarantined()`` is empty until then."""
+        return self._journal_ready is not None and not self._journal_ready.done()
+
     def _journal(self, yml_path: Path, state: str) -> None:
         """Append ``state`` for the record at ``yml_path`` to the SYNC journal.
 
@@ -1471,7 +1482,13 @@ class SyncDriver:
         watcher will not restart the syncer mid-flight -- action servers get no
         ``--restore``, so a restart would drop the in-memory ``task_queue``.
         """
-        return self.task_queue.qsize() > 0 or bool(self.running_tasks)
+        return (
+            self.task_queue.qsize() > 0
+            or bool(self.running_tasks)
+            or self._sweep_lock.locked()
+            or self._scans_running > 0
+            or self.journal_recovering
+        )
 
     def _add_strike(
         self, yml_path: Path, error: str, immediate: bool = False
@@ -1720,7 +1737,7 @@ class SyncDriver:
         suffix inside the journalled record directory; ``yml`` is ``None`` if
         it is gone.
         """
-        if self.run_journal is None:
+        if self.run_journal is None or self.journal_recovering:
             return []
         kind_abbr = {"action": "act", "experiment": "exp", "sequence": "seq"}
         out = []
@@ -2079,9 +2096,20 @@ class SyncDriver:
                 f"{str(yml_path)} does not exist, assume yml has moved to synced."
             )
             return True
-        # if yml_path.name in self.task_set:
-        #     async with self.aiolock:
-        #         self.task_set.remove(yml_path.name)
+        # A worker may have parked this record after the sweep scanned it, so
+        # the sweep's flag can be stale. Skip it before any strike-adding work.
+        if await asyncio.to_thread(
+            _prg_is_quarantined, yml_path.with_suffix(".prg")
+        ):
+            LOGGER.info(f"{str(yml_path)} is in sync quarantine; not syncing.")
+            # A stale sweep enqueue may have journalled UNSYNCED after
+            # QUARANTINED; re-assert it so quarantined() still lists the record.
+            self._journal(yml_path, QUARANTINED)
+            if yml_path.name in self.running_tasks:
+                async with self.aiolock:
+                    self.running_tasks.pop(yml_path.name, None)
+            self.task_set.discard(yml_path.name)
+            return False
 
         # A parent with a child still queued or running cannot sync this pass.
         # Re-queue it one rank lower, as the full child check below would, but
@@ -2935,7 +2963,24 @@ class SyncDriver:
             await self.enqueue_yml(pp, rank, prg_state=(False, quarantined))
             await asyncio.sleep(0)
 
-        found = await asyncio.to_thread(self._sweep_scan, omit_manual_exps)
+        # One sweep at a time: a second caller waits, then scans afresh.
+        async with self._sweep_lock:
+            stop = threading.Event()
+            try:
+                found = await asyncio.to_thread(
+                    self._sweep_scan, omit_manual_exps, stop
+                )
+            except asyncio.CancelledError:
+                stop.set()  # the thread outlives the task; tell it to quit
+                raise
+            if stop.is_set() or self._shutdown_event.is_set():
+                return []
+            return await self._enqueue_found(
+                found, actions_first, reset_and_queue
+            )
+
+    async def _enqueue_found(self, found, actions_first, reset_and_queue) -> list:
+        """Enqueue the records a sweep scan found; return the pending sequences."""
         order = (("act", 0), ("exp", 1), ("seq", 2)) if actions_first else (("seq", 2),)
         for kind, rank in order:
             LOGGER.info(f"Enqueueing {len(found[kind])} pending {ABR_MAP[kind]}s.")
@@ -2954,7 +2999,9 @@ class SyncDriver:
                 os.path.dirname(pp).replace(RunDir.FINISHED.value, RunDir.SYNCED.value)
             )
 
-    def _sweep_scan(self, omit_manual_exps: bool = True) -> dict:
+    def _sweep_scan(
+        self, omit_manual_exps: bool = True, stop: Optional[threading.Event] = None
+    ) -> dict:
         """Find every pending record for the startup sweep. Blocking.
 
         ``finish_pending`` runs this through ``asyncio.to_thread``. It walks the
@@ -2972,7 +3019,26 @@ class SyncDriver:
           ``day_index_min_age_days``.
         - The index is rewritten after every such scan, so a missing or
           corrupt one is rebuilt.
+
+        ``stop`` (or driver shutdown) ends the scan between days and records;
+        the partial result is then discarded by the caller.
         """
+        with self._scans_lock:
+            self._scans_running += 1
+        try:
+            return self._sweep_scan_body(omit_manual_exps, stop)
+        finally:
+            with self._scans_lock:
+                self._scans_running -= 1
+
+    def _sweep_scan_body(
+        self, omit_manual_exps: bool, stop: Optional[threading.Event]
+    ) -> dict:
+        def stopped() -> bool:
+            return (stop is not None and stop.is_set()) or (
+                self._shutdown_event.is_set()
+            )
+
         runs = Path(
             str(self.helaodirs.save_root).replace(
                 RunDir.ACTIVE.value, RunDir.FINISHED.value
@@ -2983,7 +3049,13 @@ class SyncDriver:
         new_index: dict = {}
         floor = time.time() - self.day_index_min_age_days * 86400
         found: dict = {kind: [] for kind in _SWEEP_DEPTH}
-        for day in sorted(p for p in runs.glob("*/*") if p.is_dir()):
+        for day in sorted(
+            p
+            for p in runs.glob("*/*")
+            if p.is_dir() and not any(x.startswith(".") for x in p.relative_to(runs).parts)
+        ):
+            if stopped():
+                return found
             key = day.relative_to(runs).as_posix()
             # Taken before the scan: a folder added mid-scan leaves a stale
             # signature, which only forces a rescan next time.
@@ -2994,6 +3066,8 @@ class SyncDriver:
             day_pending = False
             for kind, pattern in _SWEEP_DEPTH.items():
                 for p in meta_glob(day, kind, pattern):
+                    if stopped():
+                        return found
                     if omit_manual_exps and "manual_orch_seq" in str(p):
                         continue
                     complete, quarantined = _prg_state(p.with_suffix(".prg"))
@@ -3130,8 +3204,8 @@ class SyncDriver:
         return False
 
     def shutdown(self):
-        """Hook for graceful shutdown; currently a no-op."""
-        pass
+        """Hook for graceful shutdown: ends any running sweep scan."""
+        self._shutdown_event.set()
 
     def unsync_dir(self, sync_dir: str):
         """Delete progress/lock files and move the rest from ``sync_dir`` to ``RUNS_FINISHED``.

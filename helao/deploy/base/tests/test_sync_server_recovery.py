@@ -472,6 +472,7 @@ async def test_tasks_reports_the_sweep_beside_the_queue_it_already_reported(
         running_tasks={"job-1": None},
         task_queue=SimpleNamespace(qsize=lambda: 4),
         quarantined=lambda: [],
+        journal_recovering=False,
     )
     app.hexagon_wiring.sync = NativeSyncAdapter(app.driver)  # type: ignore[arg-type]
     endpoint = next(
@@ -549,6 +550,8 @@ def _route(app, path):
 class _QuarantineDriver:
     """Records the order of release and enqueue calls."""
 
+    journal_recovering = False
+
     def __init__(self, quarantined):
         self.calls = []
         self._quarantined = quarantined
@@ -590,7 +593,23 @@ async def test_tasks_lists_quarantined_records(installed_config):
     _prime(app, _QuarantineDriver(quarantined=False))
     body = await _route(app, "/tasks")()
     assert body["quarantined"] == [{"yml": "/x/a-act.yml", "strikes": 5}]
-    assert set(body) == {"running", "num_queued", "last_startup_sweep", "quarantined"}
+    assert set(body) == {
+        "running",
+        "num_queued",
+        "last_startup_sweep",
+        "quarantined",
+        "journal_recovering",
+    }
+    assert body["journal_recovering"] is False
+
+
+@pytest.mark.asyncio
+async def test_tasks_reports_a_recovering_journal(installed_config):
+    app = _make_app(installed_config)
+    drv = _QuarantineDriver(quarantined=False)
+    drv.journal_recovering = True
+    _prime(app, drv)
+    assert (await _route(app, "/tasks")())["journal_recovering"] is True
 
 
 def test_write_off_route_forwards_the_stripped_path(installed_config):

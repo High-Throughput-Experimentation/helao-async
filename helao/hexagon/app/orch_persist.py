@@ -28,6 +28,7 @@ stage still imports cleanly after it, and vice versa.
 """
 
 import asyncio
+import pickle
 from copy import deepcopy
 from typing import Optional
 
@@ -102,21 +103,6 @@ _EXPERIMENT_LINK_FIELDS = (
     "experiment_status",
 )
 
-# Payload values that are live objects the loop keeps mutating. ``seq``/``exp``
-# /``act`` come from ``list(zdeque)``, which already yields fresh unpickled
-# copies; the parked head is copied in ``_payload``. Everything here is copied
-# on the loop before the pickle runs in a worker (off-loop IO spec 3, 6).
-_LIVE_PAYLOAD_KEYS = (
-    "active_exp",
-    "last_exp",
-    "active_seq",
-    "last_seq",
-    "globalstatusmodel",
-    "action_history",
-    "experiment_history",
-    "sequence_history",
-)
-
 
 def _backfill_model_fields(obj) -> None:
     """Give an unpickled model the fields added since it was pickled.
@@ -147,9 +133,7 @@ class QueuePersister:
         orch = self.orch
         acts = list(orch.action_dq)
         if orch.parked_head_action is not None:
-            # A live object (the head parked on its start condition); copied
-            # so an off-loop pickle never reads it mid-mutation.
-            acts.insert(0, deepcopy(orch.parked_head_action))
+            acts.insert(0, orch.parked_head_action)
         queue_dict = {
             "schema": QUEUE_PCK_SCHEMA,
             "seq": list(orch.sequence_dq),
@@ -191,16 +175,14 @@ class QueuePersister:
         )
 
     async def aexport_queues(self, timestamp_pck: bool = False) -> str:
-        """:meth:`export_queues` with the pickle, file write and prune in a worker.
+        """:meth:`export_queues` with the file write and prune in a worker.
 
-        The payload is built and its live objects deep-copied here, on the
-        loop; only the copy crosses into the thread (off-loop IO spec 3, 6).
+        The payload is pickled here, on the loop: the bytes are the snapshot,
+        so no live object crosses into the thread (off-loop IO spec 3, 6).
         """
-        payload = self._payload()
-        for key in _LIVE_PAYLOAD_KEYS:
-            payload[key] = deepcopy(payload[key])
+        data = pickle.dumps(self._payload())
         store = self.orch.hexagon_wiring.state_persistence
-        return await asyncio.to_thread(store.export_queues, payload, timestamp_pck)
+        return await asyncio.to_thread(store.export_queues_bytes, data, timestamp_pck)
 
     def _requeue_inflight_actions(self) -> None:
         """Re-run, under a fresh uuid, every action that was in flight at export.

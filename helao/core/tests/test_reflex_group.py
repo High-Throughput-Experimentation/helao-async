@@ -1,5 +1,6 @@
 """/group page: pure helpers, tick logic, rendering and registration."""
 
+import asyncio
 import collections
 from types import SimpleNamespace
 
@@ -361,16 +362,22 @@ def test_strips_are_60_px_tall_and_ask_xy_for_a_fixed_height(group, monkeypatch)
 def test_backend_is_the_operators_only_when_it_targets_the_streamed_orch(
     group, monkeypatch
 ):
+    def returning(value):
+        async def fake(token, orch_key=None):
+            return value
+
+        return fake
+
     monkeypatch.setattr(
-        group, "session_backend", lambda token: SimpleNamespace(orch_key="ORCH")
+        group, "asession_backend", returning(SimpleNamespace(orch_key="ORCH"))
     )
-    assert group._backend("t", "ORCH").orch_key == "ORCH"
+    assert asyncio.run(group._backend("t", "ORCH")).orch_key == "ORCH"
     monkeypatch.setattr(
-        group, "session_backend", lambda token: SimpleNamespace(orch_key="OTHER")
+        group, "asession_backend", returning(SimpleNamespace(orch_key="OTHER"))
     )
-    assert group._backend("t", "ORCH") is None
-    monkeypatch.setattr(group, "session_backend", lambda token: None)
-    assert group._backend("t", "ORCH") is None
+    assert asyncio.run(group._backend("t", "ORCH")) is None
+    monkeypatch.setattr(group, "asession_backend", returning(None))
+    assert asyncio.run(group._backend("t", "ORCH")) is None
 
 
 def test_group_picks_the_same_orchestrator_as_remote_backend(group):
@@ -739,7 +746,7 @@ def _no_backend(monkeypatch, group):
         raise AssertionError("control built a RemoteBackend")
 
     monkeypatch.setattr(RemoteBackend, "__init__", boom)
-    monkeypatch.setattr(group, "session_backend", boom)
+    monkeypatch.setattr(group, "asession_backend", boom)
     monkeypatch.setattr(group, "_backend", boom)
 
 

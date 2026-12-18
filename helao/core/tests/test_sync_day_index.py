@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +44,9 @@ def _driver(tmp_path: Path):
     drv = sd.SyncDriver.__new__(sd.SyncDriver)
     drv.helaodirs = SimpleNamespace(save_root=tmp_path / "RUNS")  # type: ignore[assignment]
     drv.day_index_path = tmp_path / "STATES" / "sync_days_SYNC.json"
+    drv._scans_running = 0  # __init__ is skipped
+    drv._scans_lock = threading.Lock()
+    drv._shutdown_event = threading.Event()
     return drv
 
 

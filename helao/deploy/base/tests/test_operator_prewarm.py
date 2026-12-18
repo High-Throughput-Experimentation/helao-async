@@ -36,6 +36,26 @@ def test_prewarm_imports_the_libraries_off_the_event_loop(monkeypatch):
     assert seen and loop_thread not in seen, "libraries imported on the loop"
 
 
+def test_prewarm_runs_on_a_daemon_thread_and_survives_systemexit(monkeypatch):
+    op = import_module("helao.deploy.base.servers.operator.standalone_operator")
+    seen = []
+
+    def boom(world_cfg, helaodirs):
+        seen.append(threading.current_thread())
+        raise SystemExit(3)
+
+    monkeypatch.setattr(op, "import_operator_libraries", boom, raising=False)
+    monkeypatch.setattr(
+        op, "helao_dirs", lambda cfg, key: SimpleNamespace(), raising=False
+    )
+
+    async def run():
+        await asyncio.wait_for(op.prewarm({"servers": {}}, "OP"), 3)
+
+    asyncio.run(run())
+    assert seen and seen[0].daemon, "pre-warm must not use the default executor"
+
+
 def test_launcher_schedules_an_app_modules_prewarm():
     spec = importlib.util.spec_from_file_location(
         "_bokeh_launcher_under_test", REPO / "bokeh_launcher.py"
@@ -55,3 +75,34 @@ def test_launcher_schedules_an_app_modules_prewarm():
     # The __main__ block is not importable; pin that it calls the scheduler.
     source = (REPO / "bokeh_launcher.py").read_text(encoding="utf-8")
     assert "schedule_prewarm(app_module, bokehapp.io_loop," in source
+
+
+def test_prewarm_and_first_page_load_import_each_library_once(monkeypatch):
+    """The prewarm thread and the first page load (on the loop) both call
+    ``import_operator_libraries``; ``import_autolibs``' cache is unlocked, so
+    without one shared lock both miss it and execute every library twice."""
+    import time
+
+    from helao.ui.shared.operator import orch_backend
+
+    cache, loads = {}, []
+
+    def cached_autolibs(**kw):
+        key = kw["lib_type"]
+        if key not in cache:  # like import_autolibs: unlocked check, then work
+            loads.append(key)
+            time.sleep(0.1)
+            cache[key] = ({}, {}, {})
+        return cache[key]
+
+    monkeypatch.setattr(orch_backend, "import_autolibs", cached_autolibs)
+    dirs = SimpleNamespace(user_exp=None, user_seq=None)
+    threads = [
+        threading.Thread(target=orch_backend.import_operator_libraries, args=({}, dirs))
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(loads) == ["experiment", "sequence"], loads

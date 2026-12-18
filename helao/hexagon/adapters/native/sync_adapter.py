@@ -51,6 +51,9 @@ class NativeSyncAdapter:
     def quarantined(self) -> list:
         return self._syncer.quarantined()
 
+    def journal_recovering(self) -> bool:
+        return self._syncer.journal_recovering
+
     def running_tasks(self) -> dict:
         return self._syncer.running_tasks
 

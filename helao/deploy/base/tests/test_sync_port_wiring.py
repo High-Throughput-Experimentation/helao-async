@@ -34,6 +34,7 @@ PORT_MEMBERS = {
     "reset_sync",
     "write_off",
     "quarantined",
+    "journal_recovering",
     "running_tasks",
     "n_queue",
     "has_pending_work",
@@ -122,6 +123,8 @@ class _RecordingDriver:
         self.calls.append(("quarantined",))
         return ["q"]
 
+    journal_recovering = True
+
     def has_pending_work(self):
         self.calls.append(("has_pending_work",))
         return True
@@ -148,6 +151,7 @@ async def test_adapter_delegates_every_member():
     assert port.running_tasks() is drv.running_tasks
     assert port.n_queue() == 7
     assert port.has_pending_work() is True
+    assert port.journal_recovering() is True
     assert await port.to_s3({"a": 1}, "k", retries=2, compress=True) is True
 
     assert drv.calls == [

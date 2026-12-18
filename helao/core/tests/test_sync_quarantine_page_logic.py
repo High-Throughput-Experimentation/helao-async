@@ -27,6 +27,20 @@ def dispatched(monkeypatch):
     return calls, reply
 
 
+def test_fetch_while_the_journal_recovers_is_unknown_not_empty(dispatched):
+    _, reply = dispatched
+    reply["value"] = (
+        {"quarantined": [], "journal_recovering": True},
+        ErrorCodes.none,
+    )
+    assert asyncio.run(sq.fetch(T)) is None
+    reply["value"] = (
+        {"quarantined": [], "journal_recovering": False},
+        ErrorCodes.none,
+    )
+    assert asyncio.run(sq.fetch(T)) == []
+
+
 def test_sync_target_resolves_sync_key():
     cfg = {"servers": {"SYNC": {"host": "h", "port": 8010}}}
     assert sq.sync_target(cfg) == ("SYNC", "h", 8010)

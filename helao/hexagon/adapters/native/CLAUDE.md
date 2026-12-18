@@ -19,6 +19,8 @@
 
 **The startup sweep runs off the loop and skips days it already knows are shipped.**
 - `finish_pending` makes one `asyncio.to_thread(_sweep_scan)` call. The scan reads each `.prg` once (`run_state._prg_state`) and hands `(complete, quarantined)` to `enqueue_yml(prg_state=...)`.
+- Sweeps run one at a time (`_sweep_lock`): a second `finish_pending` waits, then scans afresh. The scan skips dot-directories, checks a stop flag between days and records (set when the sweep task is cancelled, or by `SyncDriver.shutdown`), and `has_pending_work()` is true while a scan or the journal recovery runs, so hot-reload does not restart mid-sweep.
+- `quarantined()` is empty until journal recovery finishes. `sync_yml` skips a record whose `.prg` is quarantined at the moment it is popped (the sweep's flag can be stale), without a strike.
 - The sweep yields after every enqueue. A cold-cache sweep held note1's SYNC unresponsive for about five minutes on 2026-12-18.
 - The day index `STATES/sync_days_<KEY>.json` maps `<year>/<day>` to a signature: the day folder's mtime plus its sequence folders' mtimes.
 - A day with no pending record (quarantined records count as pending) whose folder is older than `sync_day_index_min_age_days` (default 2) is skipped unread until its signature changes.

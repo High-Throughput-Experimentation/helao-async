@@ -152,6 +152,10 @@ async def test_release_then_a_later_pass_retries(tmp_path, mod, monkeypatch):
         # still lost: the retry ran and parked it again
         assert mod.Progress(exp_yml).is_quarantined
         assert len(alerts) == 2
+        # Stop the workers before the inline syncs below: syncing act2 re-queues
+        # its parent, and a worker would then sync the experiment at the same
+        # time as the inline call (two writers of one .prg.tmp).
+        await teardown_driver(drv)
         # operator restores the record; the next release lets the experiment ship
         drv.release_quarantine(str(exp_yml))
         act2 = make_action(exp_yml, 2)

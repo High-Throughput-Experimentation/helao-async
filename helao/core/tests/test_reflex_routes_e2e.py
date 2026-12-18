@@ -16,11 +16,17 @@ pytestmark = pytest.mark.usefixtures("reflex_registration")
 @pytest.fixture
 def reflex_cfg():
     """Load goldenreflex.yml and install it as the global config."""
+    from helao.ui.reflex import app
+
     saved = config_loader.CONFIG
+    # build_app tags the nav heading with the config prefix via this module
+    # global; left set it leaks "[goldenreflex]" into every later page title.
+    saved_prefix = app._CONFIG_PREFIX
     cfg, _ = config_loader.read_validated_config("goldenreflex")
     config_loader.install_global_config(cfg)
     yield config_loader.CONFIG
     config_loader.CONFIG = saved
+    app._CONFIG_PREFIX = saved_prefix
 
 
 def test_goldenreflex_config_is_valid(reflex_cfg):

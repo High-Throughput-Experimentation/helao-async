@@ -178,6 +178,10 @@ class _RecordingStore:
         self.calls.append(("export", payload, timestamp_pck))
         return "STUB/queues.pck"
 
+    def export_queues_bytes(self, data, timestamp_pck=False):
+        self.calls.append(("export", pickle.loads(data), timestamp_pck))
+        return "STUB/queues.pck"
+
     def load_queues(self, pck_path=None):
         self.calls.append(("load", pck_path))
         return "STUB/queues.pck", self._payload

@@ -107,6 +107,7 @@ from helao.ui.shared.palette import (
 from helao.ui.reflex import plots
 from helao.ui.reflex.tree_pane import tree_pane as _tree_pane
 from helao.helpers import helao_logging as logging
+from helao.helpers.daemon_thread import run_in_daemon_thread
 from helao.helpers.helao_dirs import helao_dirs
 from helao.helpers.import_autolibs import deployment_from_config_path
 from helao.helpers.import_autolibs import repo_path as _autolib_repo_path
@@ -1003,10 +1004,13 @@ async def prewarm_libraries() -> None:
         with _BUILD_LOCK:
             orch_backend.import_operator_libraries(shim.world_cfg, shim.helaodirs)
 
-    try:
-        await asyncio.to_thread(_work)
-    except Exception:
-        LOGGER.exception("operator library pre-warm failed; first session imports")
+    # A daemon thread, not ``to_thread``: cancelling the task at shutdown must
+    # not leave the loop joining the default executor until the imports end.
+    exc = await run_in_daemon_thread(_work, "operator-prewarm")
+    if exc is not None:
+        LOGGER.error(
+            "operator library pre-warm failed; first session imports", exc_info=exc
+        )
 
 
 def session_poll_interval() -> float:

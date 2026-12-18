@@ -245,6 +245,10 @@ def test_the_prc_stays_beside_its_experiment_through_a_sync(tmp_path):
 
     async def _run():
         driver = make_sync_driver(tmp_path, SyncDriver)
+        # No workers: syncing the action re-queues its experiment, and a worker
+        # would sync it at the same time as the inline call below (two writers
+        # of one .prg.tmp).
+        await teardown_driver(driver)
         try:
             # Sync the action first: sync_yml's own "action contributes
             # processes" branch (sync_driver.py:1747-1749) folds it via

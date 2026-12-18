@@ -1,8 +1,10 @@
 """JSON storage format: meta_io and hlo_data dual-format behaviour (spec §5)."""
 
+import asyncio
 import io
 import json
 import os
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -615,6 +617,8 @@ def test_helao_yml_walks_a_mixed_json_tree(tmp_path):
 
 def _finish_pending_driver(pending, resets):
     drv = sd.SyncDriver.__new__(sd.SyncDriver)
+    drv._sweep_lock = asyncio.Lock()  # __init__ is skipped
+    drv._shutdown_event = threading.Event()
     drv._sweep_scan = lambda *a, **k: {  # type: ignore[method-assign]
         "act": [],
         "exp": [],

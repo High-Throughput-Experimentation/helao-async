@@ -40,7 +40,7 @@ from helao.ui.reflex.node_info import config_info, server_info
 from helao.ui.reflex.operator import (
     BACKENDS,
     TREE_EMPTY_HEADER,
-    session_backend,
+    asession_backend,
     tree_for,
 )
 from helao.ui.reflex.timeline_strip import (
@@ -642,10 +642,18 @@ async def _runner_estop(snap: dict, switch: bool) -> list:
     return [e for e in await asyncio.gather(*(one(r) for r in rows)) if e]
 
 
-def _backend(token: str, key: str):
-    """A ``RemoteBackend`` for orchestrator ``key``; the operator's own for the first."""
+async def _backend(token: str, key: str):
+    """A ``RemoteBackend`` for orchestrator ``key``; the operator's own for the first.
+
+    Async: a first build is blocking and holds the process-wide build lock, so it
+    runs in a worker (``asession_backend``), never on the Reflex loop.
+    """
     first = next(iter(ORCHS), None)
-    backend = session_backend(token) if key == first else session_backend(token, key)
+    backend = (
+        await asession_backend(token)
+        if key == first
+        else await asession_backend(token, key)
+    )
     if backend is not None and getattr(backend, "orch_key", None) != key:
         LOGGER.warning(
             f"/group: backend targets {getattr(backend, 'orch_key', None)}, "
@@ -1056,7 +1064,7 @@ class GroupState(rx.State):
             for k in [k for k in ESTOP_LATCH if k not in feed_keys()]:
                 del ESTOP_LATCH[k]
             if probe and key == default_key():
-                backend = _backend(token, key)
+                backend = await _backend(token, key)
                 state = await backend.get_orch_state() if backend is not None else {}
                 async with self:
                     self._probe_at = time.time()
@@ -1184,7 +1192,7 @@ class GroupState(rx.State):
                         f"/group could not fetch {kind} {ident} from {key}: {exc}"
                     )
         elif request is not None:
-            backend = _backend(token, key)
+            backend = await _backend(token, key)
             if backend is not None:
                 method, k, ident = request
                 try:

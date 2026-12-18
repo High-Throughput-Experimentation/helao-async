@@ -37,15 +37,7 @@ def ledger(tmp_path, monkeypatch):
 def _writer(tmp_path):
     from helao.hexagon.adapters.native.meta_writer import NativeMetaFileWriter
 
-    async def atomic(path, text):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
-
-    base = SimpleNamespace(
-        helaodirs=SimpleNamespace(save_root=str(tmp_path / "RUNS")),
-        _write_meta_atomic=atomic,
-    )
+    base = SimpleNamespace(helaodirs=SimpleNamespace(save_root=str(tmp_path / "RUNS")))
     return NativeMetaFileWriter(base)
 
 

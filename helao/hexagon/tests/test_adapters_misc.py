@@ -80,3 +80,8 @@ async def test_sample_state_flattens_unified_db():
         "update_samples",
         "tray_query_sample",
     ]
+
+
+def test_state_persistence_port_declares_export_queues_bytes():
+    # QueuePersister.aexport_queues calls it through the port.
+    assert hasattr(StatePersistencePort, "export_queues_bytes")

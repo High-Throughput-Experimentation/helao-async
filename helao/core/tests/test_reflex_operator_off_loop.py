@@ -109,6 +109,30 @@ def test_prewarm_imports_the_libraries_off_the_event_loop(monkeypatch, tmp_path)
     assert seen and loop_thread not in seen, "libraries imported on the loop"
 
 
+def test_prewarm_settles_when_an_import_raises_systemexit(monkeypatch, tmp_path):
+    _settings(
+        monkeypatch,
+        {"root": str(tmp_path), "servers": {"ORCH": {"group": "orchestrator"}}},
+    )
+    monkeypatch.setattr(
+        opx,
+        "_VisShim",
+        lambda cfg, key: SimpleNamespace(
+            world_cfg=cfg, helaodirs=SimpleNamespace(user_exp=None, user_seq=None)
+        ),
+    )
+
+    def boom(*a):
+        raise SystemExit(3)
+
+    monkeypatch.setattr(orch_backend, "import_operator_libraries", boom)
+
+    async def run():
+        await asyncio.wait_for(opx.prewarm_libraries(), 3)
+
+    asyncio.run(run())
+
+
 def test_prewarm_and_first_build_import_each_library_once(monkeypatch, tmp_path):
     """The warm-up holds the build lock, so a first session waits for its cache
     instead of racing it (both would miss the unlocked autolib cache)."""
@@ -286,3 +310,75 @@ def test_spec_tab_without_a_parser_says_so(monkeypatch):
     asyncio.run(_loop_thread_of(state.on_mount()))
     assert state.enabled is False
     assert state.status == "no spec parser is configured for this station"
+
+
+def test_shutdown_does_not_wait_for_a_running_warm_up(monkeypatch, tmp_path):
+    """Cancelling the warm-up task must not leave shutdown waiting on a worker
+    thread (``asyncio.run`` joins the default executor); it runs as a daemon."""
+    _settings(
+        monkeypatch,
+        {"root": str(tmp_path), "servers": {"ORCH": {"group": "orchestrator"}}},
+    )
+    monkeypatch.setattr(
+        opx,
+        "_VisShim",
+        lambda cfg, key: SimpleNamespace(
+            world_cfg=cfg, helaodirs=SimpleNamespace(user_exp=None, user_seq=None)
+        ),
+    )
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow(*a):
+        started.set()
+        release.wait(5)
+        return {}, {}, {}, {}
+
+    monkeypatch.setattr(orch_backend, "import_operator_libraries", slow)
+
+    async def run():
+        warm = asyncio.create_task(opx.prewarm_libraries())
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        warm.cancel()
+
+    try:
+        t0 = time.monotonic()
+        asyncio.run(run())
+        assert time.monotonic() - t0 < 1.0, "shutdown waited on the warm-up thread"
+    finally:
+        release.set()
+
+
+def test_group_backend_lookup_keeps_the_loop_ticking_during_a_build(monkeypatch):
+    """``/group`` asks for a backend from the tick on the event loop; a first
+    build (blocking, under the process-wide build lock) must run in a worker."""
+    from helao.ui.reflex import group
+
+    _settings(monkeypatch, {"servers": {}})
+    seen = _recording(
+        monkeypatch,
+        opx,
+        "make_backend",
+        result=lambda *a: SimpleNamespace(orch_key="GROUPX"),
+        delay=0.3,
+    )
+    ticks = []
+
+    async def run():
+        async def ticker():
+            while True:
+                ticks.append(1)
+                await asyncio.sleep(0.02)
+
+        t = asyncio.create_task(ticker())
+        backend = await group._backend(TOKEN, "GROUPX")
+        t.cancel()
+        return backend, threading.get_ident()
+
+    try:
+        backend, loop_thread = asyncio.run(run())
+        assert backend is not None and seen and loop_thread not in seen
+        assert len(ticks) > 5, f"loop starved during the build: {len(ticks)} ticks"
+    finally:
+        opx.BACKENDS.drop(f"{TOKEN}|GROUPX")

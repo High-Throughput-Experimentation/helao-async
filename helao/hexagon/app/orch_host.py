@@ -496,7 +496,7 @@ class OrchHost(ActionHost):
         from fastapi import Body
 
         @self.post("/global_status", tags=["private"])
-        def global_status():
+        async def global_status():
             """Return the orchestrator's global status model as JSON."""
             return self.globalstatusmodel.as_json()
 
@@ -590,27 +590,27 @@ class OrchHost(ActionHost):
             )
 
         @self.post("/list_sequences", tags=["private"])
-        def list_sequences(limit: _Optional[int] = None, offset: int = 0):
+        async def list_sequences(limit: _Optional[int] = None, offset: int = 0):
             """Page the sequence queue. ``limit=None`` means all of it."""
             return self.list_sequences(limit=limit, offset=offset)
 
         @self.post("/list_experiments", tags=["private"])
-        def list_experiments(limit: _Optional[int] = None, offset: int = 0):
+        async def list_experiments(limit: _Optional[int] = None, offset: int = 0):
             """Page the experiment queue. ``limit=None`` means all of it."""
             return self.list_experiments(limit=limit, offset=offset)
 
         @self.post("/list_all_experiments", tags=["private"])
-        def list_all_experiments():
+        async def list_all_experiments():
             """Return every queued experiment, unpaged."""
             return self.list_all_experiments()
 
         @self.post("/list_actions", tags=["private"])
-        def list_actions(limit: _Optional[int] = None, offset: int = 0):
+        async def list_actions(limit: _Optional[int] = None, offset: int = 0):
             """Page the action queue. ``limit=None`` means all of it."""
             return self.list_actions(limit=limit, offset=offset)
 
         @self.post("/drop_experiment_inds", tags=["private"])
-        def drop_experiment_inds(inds: list[int]):
+        async def drop_experiment_inds(inds: list[int]):
             """Drop queued experiments at ABSOLUTE indices."""
             return self.drop_experiment_inds(inds)
 
@@ -673,12 +673,12 @@ class OrchHost(ActionHost):
             return _object_payload(self, kind, uuid)
 
         @self.post("/latest_action_uuids", tags=["private"])
-        def latest_action_uuids():
+        async def latest_action_uuids():
             """Return the 50 most recent action uuids."""
             return list(self.action_history.keys())[-50:]
 
         @self.post("/drop_experiment_range", tags=["private"])
-        def drop_experiment_range(lower: int, upper: int):
+        async def drop_experiment_range(lower: int, upper: int):
             """Drop queued experiments in an INCLUSIVE absolute range."""
             inds = list(range(lower, upper + 1))
             return self.drop_experiment_inds(inds)
@@ -691,12 +691,12 @@ class OrchHost(ActionHost):
             self.global_params.update(params)
 
         @self.post("/get_global_params", tags=["private"])
-        def get_global_params():
+        async def get_global_params():
             """Return the orchestrator's global params."""
             return self.global_params
 
         @self.post("/clear_global_params_private", tags=["private"])
-        def clear_global_params_private():
+        async def clear_global_params_private():
             """Empty the orchestrator's global params."""
             self.global_params = {}
             return self.global_params
@@ -940,7 +940,7 @@ class OrchHost(ActionHost):
         self._replace_inherited_route("/stop_executor")
 
         @self.post("/stop_executor", tags=["private"])
-        def stop_executor(executor_id: str = ""):
+        async def stop_executor(executor_id: str = ""):
             """Stop one executor, or report that none was named.
 
             ``executor_id`` is OPTIONAL here and required on an action
@@ -1285,41 +1285,41 @@ class OrchHost(ActionHost):
             return cleared_actives
 
         @self.post("/get_active_experiment", tags=["private"])
-        def get_active_experiment():
+        async def get_active_experiment():
             """The active experiment as a cleaned dict, or {}."""
             if self.active_experiment is None:
                 return {}
             return self.active_experiment.clean_dict()
 
         @self.post("/get_active_sequence", tags=["private"])
-        def get_active_sequence():
+        async def get_active_sequence():
             """The active sequence as a cleaned dict, or {}."""
             if self.active_sequence is None:
                 return {}
             return self.active_sequence.clean_dict()
 
         @self.post("/active_experiment", tags=["private"])
-        def active_experiment():
+        async def active_experiment():
             """The active experiment object."""
             return self.get_experiment(last=False)
 
         @self.post("/last_experiment", tags=["private"])
-        def last_experiment():
+        async def last_experiment():
             """The most recently finished experiment."""
             return self.get_experiment(last=True)
 
         @self.post("/list_active_actions", tags=["private"])
-        def list_active_actions():
+        async def list_active_actions():
             """The actions currently running across all servers."""
             return self.list_active_actions()
 
         @self.post("/list_nonblocking", tags=["private"])
-        def list_non_blocking():
+        async def list_non_blocking():
             """Tracked non-blocking executor identifiers."""
             return self.nonblocking
 
         @self.post("/get_orch_state", tags=["private"])
-        def get_orch_state() -> dict:
+        async def get_orch_state() -> dict:
             """Loop state plus the active/last sequence and experiment.
 
             The queue DEPTHS come from _queue_counts, not from len() of a
@@ -1344,27 +1344,27 @@ class OrchHost(ActionHost):
             return resp
 
         @self.post("/get_status_summary", tags=["private"])
-        def get_status_summary():
+        async def get_status_summary():
             """The per-server (server_status, driver_status) summary."""
             return _status_summary_payload(self)
 
         @self.post("/get_step_flags", tags=["private"])
-        def get_step_flags():
+        async def get_step_flags():
             """The step-through flags."""
             return _step_flags_payload(self)
 
         @self.post("/set_step_flag", tags=["private"])
-        def set_step_flag(kind: str, value: bool):
+        async def set_step_flag(kind: str, value: bool):
             """Set one step-through flag and return its new value."""
             return _set_step_flag(self, kind, value)
 
         @self.post("/latest_sequence_uuids", tags=["private"])
-        def latest_sequence_uuids():
+        async def latest_sequence_uuids():
             """The 50 most recent dispatched sequence uuids."""
             return list(self.sequence_history.keys())[-50:]
 
         @self.post("/latest_experiment_uuids", tags=["private"])
-        def latest_experiment_uuids():
+        async def latest_experiment_uuids():
             """The 50 most recent dispatched experiment uuids."""
             return list(self.experiment_history.keys())[-50:]
 
@@ -1499,6 +1499,14 @@ class OrchHost(ActionHost):
                         self, sync_server_name=self._sync_server_key
                     )
                 )
+            # Restore first: the import awaits a worker read, and anything
+            # started before it would run against an unrestored orchestrator.
+            if self.server_cfg.get("restore_queues_on_startup", False):
+                LOGGER.info(
+                    "restore_queues_on_startup is set; importing saved queues "
+                    "from STATES/queues.pck."
+                )
+                await self.aimport_queues()
             self.status_subscriber = asyncio.create_task(self.subscribe_all())
             self.driver_monitor = asyncio.create_task(self.action_server_monitor())
             self.graph_feed_task = asyncio.create_task(self.graph_feed.run())
@@ -1508,12 +1516,6 @@ class OrchHost(ActionHost):
             # to be a safety net.
             self._hex_health.start()
             self._hex_loop.start()
-            if self.server_cfg.get("restore_queues_on_startup", False):
-                LOGGER.info(
-                    "restore_queues_on_startup is set; importing saved queues "
-                    "from STATES/queues.pck."
-                )
-                await self.aimport_queues()
 
         @self.on_event("shutdown")
         async def _orch_shutdown():

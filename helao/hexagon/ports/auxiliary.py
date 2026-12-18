@@ -19,6 +19,8 @@ class StatePersistencePort(Protocol):
 
     - ``export_queues`` writes ``STATES/queues.pck`` (or the timestamped
       ``queues_<ts>.pck``, pruning that series) and returns its path.
+    - ``export_queues_bytes`` is ``export_queues`` for a payload already pickled
+      (the off-loop path pickles on the loop, writes in a worker).
     - ``load_queues`` returns ``(path, payload)``; ``payload`` is ``None`` when
       the file is missing, or unreadable (the file is first moved to
       ``queues_unreadable_<ts>.pck``).
@@ -27,6 +29,8 @@ class StatePersistencePort(Protocol):
     """
 
     def export_queues(self, payload: dict, timestamp_pck: bool = False) -> str: ...
+
+    def export_queues_bytes(self, data: bytes, timestamp_pck: bool = False) -> str: ...
 
     def load_queues(
         self, pck_path: Optional[str] = None

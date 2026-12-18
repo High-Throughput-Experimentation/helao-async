@@ -1256,12 +1256,12 @@ class ActionHost(HelaoFastAPI):
             return self.live_buffer
 
         @self.post("/list_executors", tags=["private"])
-        def list_executors():
+        async def list_executors():
             """Return the ids of every running executor."""
             return list(self.executors.keys())
 
         @self.post("/resend_active", tags=["private"])
-        def resend_active(action_uuid: str):
+        async def resend_active(action_uuid: str):
             """Return the most recent active action, or a fresh one if none."""
             recent = [entry for _, entry in self.last_10_active]
             if recent:

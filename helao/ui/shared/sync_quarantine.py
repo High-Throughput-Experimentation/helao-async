@@ -65,6 +65,8 @@ async def fetch(target) -> Optional[list[dict]]:
     body, ok = await _call(target, "tasks", {})
     if not ok or not isinstance(body, dict):
         return None
+    if body.get("journal_recovering"):
+        return None  # the list is empty only because the journal is replaying
     entries = body.get("quarantined")
     return entries if isinstance(entries, list) else None
 

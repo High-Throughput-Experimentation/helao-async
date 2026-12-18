@@ -11,7 +11,7 @@ Callers and the members they use:
 - the orchestrator: ``to_s3`` (experiment and sequence meta, best effort);
 - the SYNC / sim DB servers' routes: ``enqueue_yml``, ``release_quarantine``,
   ``list_pending``, ``finish_pending``, ``reset_sync``, ``write_off``,
-  ``quarantined``, ``running_tasks``, ``n_queue``, and ``has_pending_work``
+  ``quarantined``, ``journal_recovering``, ``running_tasks``, ``n_queue``, and ``has_pending_work``
   (the hot-reload idle gate).
 
 ``reset_sync``, ``list_pending``, ``release_quarantine`` and ``quarantined`` are
@@ -57,6 +57,8 @@ class SyncPort(Protocol):
     ) -> dict: ...
 
     def quarantined(self) -> list: ...
+
+    def journal_recovering(self) -> bool: ...
 
     def running_tasks(self) -> dict: ...
 
