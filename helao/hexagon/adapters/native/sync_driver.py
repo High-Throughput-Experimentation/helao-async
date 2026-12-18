@@ -2020,10 +2020,11 @@ class SyncDriver:
             # sync has closed it out, so an unconditional append writes
             # UNSYNCED *after* the DONE tombstone and the record re-enters the
             # working set for good -- observed on a real launch as the last
-            # action of every experiment stuck unsynced with a complete .prg.
-            # `has_pending_work()` reads that set, so the hot-reload idle gate
-            # would never open again (plan A1). Same predicate as
-            # `_pending_only`, not a second copy.
+            # action of every experiment stuck unsynced with a complete .prg,
+            # and the journal reported it pending for good. (`has_pending_work()`
+            # reads task_queue/running_tasks, not the journal, so the hot-reload
+            # gate is unaffected.) Same predicate as `_pending_only`, not a
+            # second copy.
             if not (prg_state[0] if prg_state is not None else _prg_is_complete(prg)):
                 self._journal(yml_path, UNSYNCED)
             self.task_set.add(yml_path.name)
