@@ -2709,8 +2709,11 @@ class SyncDriver:
                 if i > 0:
                     LOGGER.info(f"S3 retry [{i}/{retries}]: {self.bucket}, {target}")
                 try:
+                    # The body is built in the worker too: json.dumps + gzip of
+                    # a data file up to 1 GB must not run on the loop (off-loop
+                    # IO spec section 5). Still one fresh body per attempt.
                     await asyncio.to_thread(
-                        uploader, next_body(), self.bucket, target
+                        lambda: uploader(next_body(), self.bucket, target)
                     )
                     return True
                 except Exception:

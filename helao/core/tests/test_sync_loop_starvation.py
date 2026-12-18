@@ -16,6 +16,7 @@ Two guards, each pinned here against both driver copies:
 """
 
 import asyncio
+import threading
 import time
 
 import pytest
@@ -180,3 +181,36 @@ async def test_parent_with_a_running_child_is_requeued_unparsed(tmp_path, mod):
     finally:
         drv.running_tasks.clear()
         await teardown_driver(drv)
+
+
+@pytest.mark.parametrize("compress", [False, True])
+def test_s3_body_is_built_off_the_event_loop(monkeypatch, compress):
+    """Spec 5: json.dumps (and gzip) of a record up to 1 GB ran on the loop,
+    because next_body() was evaluated as an argument to asyncio.to_thread."""
+    from types import SimpleNamespace
+
+    drv = native_mod.SyncDriver.__new__(native_mod.SyncDriver)
+    uploaded = []
+    drv.s3 = SimpleNamespace(  # type: ignore[assignment]
+        upload_fileobj=lambda body, bucket, target: uploaded.append(
+            (body.read(), target)
+        )
+    )
+    drv.bucket = "b"  # type: ignore[assignment]
+    msg = {"a": 1}
+    seen = []
+    real = native_mod.json.dumps
+
+    def recording(obj, *a, **k):
+        if obj is msg:  # ignore any logging handler's own dumps
+            seen.append(threading.get_ident())
+        return real(obj, *a, **k)
+
+    monkeypatch.setattr(native_mod.json, "dumps", recording)
+
+    async def run():
+        return threading.get_ident(), await drv.to_s3(msg, "k", compress=compress)
+
+    main, ok = asyncio.run(run())
+    assert ok is True and uploaded
+    assert seen and main not in seen, "S3 body serialised on the event loop"
