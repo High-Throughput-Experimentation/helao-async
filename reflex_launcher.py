@@ -736,11 +736,23 @@ def frontend_app(
 
     ``hub_bundle_dir`` is served instead to requests with ``X-Helao-Proxy: 1``.
     """
+    import asyncio
+    import contextlib
+
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
 
+    from helao.helpers.quiet_connection_reset import quiet_connection_reset
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        # A closed browser tab resets its socket; on Windows that prints a
+        # harmless traceback per connection (see quiet_connection_reset).
+        quiet_connection_reset(asyncio.get_running_loop())
+        yield
+
     def static(directory: str):
-        app = FastAPI()
+        app = FastAPI(lifespan=lifespan)
         # StaticFiles at "/" swallows every path below it; the relay wrapping
         # this app is checked first, so the mount is in effect mounted last.
         app.mount("/", StaticFiles(directory=directory, html=True), name="frontend")

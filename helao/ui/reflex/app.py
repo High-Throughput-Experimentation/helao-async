@@ -24,6 +24,7 @@ __all__ = [
     "app",
 ]
 
+import asyncio
 import base64
 import contextlib
 import os
@@ -38,6 +39,7 @@ from fastapi import FastAPI
 from helao.helpers import config_loader
 from helao.helpers import helao_logging as logging
 from helao.helpers.launcher_bootstrap import load_alert_config
+from helao.helpers.quiet_connection_reset import quiet_connection_reset
 from helao.helpers.tls import http_url
 
 FAVICON_SVG = (
@@ -1017,6 +1019,9 @@ def build_app(world_cfg: dict, server_key: str):
         a plain coroutine would leave nothing to cancel and every ``WsIngest``
         loop would outlive the app.
         """
+        # A closed browser tab resets its socket; on Windows that prints a
+        # harmless traceback per connection (see quiet_connection_reset).
+        quiet_connection_reset(asyncio.get_running_loop())
         registry.start()
         start_feed()
         LOGGER.info(f"reflex ingest started for targets: {registry.targets()}")
