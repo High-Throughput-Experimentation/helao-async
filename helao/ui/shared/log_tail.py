@@ -10,7 +10,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from helao.ui.shared.palette import LOG_LEVEL_TEXT
+from helao.ui.shared.palette import LOG_LEVEL_CSS
 
 CHUNK = 2 << 20
 # most a poll reads from one rotated file: a viewer that fell far behind must
@@ -278,7 +278,7 @@ def to_rows(records, local: bool = False) -> list:
                 level,
                 server,
                 msg,
-                LOG_LEVEL_TEXT.get(level, LOG_LEVEL_TEXT["INFO"]),
+                LOG_LEVEL_CSS.get(level, LOG_LEVEL_CSS["INFO"]),
                 "|".join(
                     _s(r.get(k)) for k in ("server", "logger", "pid", "seq", "ts")
                 ),

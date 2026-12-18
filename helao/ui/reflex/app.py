@@ -148,7 +148,7 @@ from helao.ui.reflex.xrds import XrdsState
 from helao.ui.reflex.xrds import build_page as xrds_page
 from helao.ui.reflex.operator import configure as configure_operator
 from helao.ui.shared.palette import (
-    CHART_CHROME,
+    reflex_theme_css,
     reflex_font_css,
     reflex_gridjs_header_css,
     reflex_page_class,
@@ -863,6 +863,8 @@ def build_app(world_cfg: dict, server_key: str):
     # body, so the rule can never match and the properties never apply
     # anywhere (confirmed empty via `getComputedStyle` on every element).
     # A real `<style>` tag in `<head>` is a genuine top-level rule instead.
+    # `reflex_theme_css()` carries `--chart-*`/`--helao-*` in a `:root` and a
+    # `.dark` block, so DOM colours set inline follow the colour mode.
     #
     # The gridjs header rule rides the same seam. It cannot be a Tailwind
     # utility: `rx.data_table` does not forward `class_name` to the grid, and
@@ -876,13 +878,12 @@ def build_app(world_cfg: dict, server_key: str):
     # webfonts. Nothing else about it is order-dependent: its selectors are
     # specificity-qualified precisely because `head_components` does not control
     # where it lands relative to the bundled Radix and Tailwind stylesheets.
-    _root_vars = "; ".join(f"{k}: {v}" for k, v in CHART_CHROME.items())
     application = rx.App(
         api_transformer=backend,
         head_components=[
             rx.el.link(rel="icon", type="image/svg+xml", href=favicon_href()),
             rx.el.style(reflex_font_css()),
-            rx.el.style(f":root {{ {_root_vars}; }}"),
+            rx.el.style(reflex_theme_css()),
             rx.el.style(reflex_gridjs_header_css()),
         ],
     )

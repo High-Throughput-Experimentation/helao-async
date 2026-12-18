@@ -653,3 +653,11 @@ def test_index_page_renders_both_link_sections(no_tls):
     assert order == sorted(order)
     # the route rows sit inside the last section (the nav bar also links /live)
     assert '"/live"' in page[order[2] :]
+
+
+def test_theme_css_is_a_head_component():
+    """`:root` and `.dark` var blocks ride the head_components seam."""
+    from helao.ui.reflex.app import build_app
+
+    heads = " ".join(str(c) for c in build_app({"servers": {}}, "NOPE").head_components)
+    assert "--helao-log-debug" in heads and ".dark" in heads and "--chart-bg" in heads

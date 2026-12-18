@@ -1220,3 +1220,44 @@ sitting on them, not by the step in the background. Lifting them to
 ``slate-200`` (1.23:1) would clear the floor at the cost of making resting
 chrome compete with the data it sits over.
 """
+
+
+REFLEX_CSS_VARS: Final[Mapping[str, tuple[str, str]]] = {
+    "--helao-log-debug": (TW[REFLEX_MUTED_TEXT], TW[REFLEX_MUTED_TEXT_DARK]),
+    "--helao-log-info": (TW["slate-900"], TW["slate-200"]),
+    "--helao-log-warning": (TW["amber-700"], TW["amber-400"]),
+    "--helao-log-error": (TW["red-700"], TW["red-400"]),
+}
+"""``(light, dark)`` per CSS custom property for colours set inline on the DOM.
+
+A ``style={"color": ...}`` cannot take a Tailwind ``dark:`` variant, so those
+sites write ``var(--helao-…)``, and :func:`reflex_theme_css` declares each name in
+``:root`` and again in ``.dark``. Authored here so the sweep stays unaffected.
+"""
+
+#: /logs row colour per level, as a CSS value. The light halves equal
+#: :data:`LOG_LEVEL_TEXT`, which stays hex for the CLI's ANSI colours.
+LOG_LEVEL_CSS: Final[Mapping[str, str]] = {
+    "DEBUG": "var(--helao-log-debug)",
+    "INFO": "var(--helao-log-info)",
+    "WARNING": "var(--helao-log-warning)",
+    "ERROR": "var(--helao-log-error)",
+    "CRITICAL": "var(--helao-log-error)",
+    "ALERT": "var(--helao-log-error)",
+}
+
+
+def _declarations(values: Mapping[str, str]) -> str:
+    return "; ".join(f"{name}: {value}" for name, value in values.items())
+
+
+def reflex_theme_css() -> str:
+    """The Reflex stack's custom properties: one ``:root`` and one ``.dark`` block.
+
+    Reflex puts ``dark`` on ``<html>``, which ``:root`` also matches. The two
+    selectors are equally specific, so the later ``.dark`` block wins. Delivered
+    through ``head_components`` for the reason given on :data:`CHART_CHROME`.
+    """
+    light = {**CHART_CHROME, **{k: pair[0] for k, pair in REFLEX_CSS_VARS.items()}}
+    dark = {k: pair[1] for k, pair in REFLEX_CSS_VARS.items()}
+    return f":root {{ {_declarations(light)}; }}\n.dark {{ {_declarations(dark)}; }}\n"

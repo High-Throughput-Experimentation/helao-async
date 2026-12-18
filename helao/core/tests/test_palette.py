@@ -2568,3 +2568,47 @@ def test_reflex_stack_has_no_unpaired_colour_utility() -> None:
 def test_the_dark_guard_globs_match_files() -> None:
     for pattern in DARK_GUARD_GLOBS:
         assert list(REPO_ROOT.glob(pattern)), f"{pattern} matched nothing"
+
+
+# /logs row colours on the dark table body (REFLEX_TABLE_BODY_CLASS).
+DARK_LOG_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("slate-400", "slate-950"): 7.87,  # DEBUG
+    ("slate-200", "slate-950"): 16.36,  # INFO
+    ("amber-400", "slate-950"): 12.08,  # WARNING
+    ("red-400", "slate-950"): 7.29,  # ERROR / CRITICAL / ALERT
+}
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_LOG_ROWS))
+def test_dark_log_level_contrast(pair: tuple[str, str]) -> None:
+    _check(pair, DARK_LOG_ROWS[pair], FLOOR_BODY_TEXT)
+
+
+def _var_name(css: str) -> str:
+    return css.removeprefix("var(").removesuffix(")")
+
+
+def test_log_level_css_resolves_to_log_level_text_in_light_mode() -> None:
+    assert set(palette.LOG_LEVEL_CSS) == set(palette.LOG_LEVEL_TEXT)
+    for level, css in palette.LOG_LEVEL_CSS.items():
+        light, dark = palette.REFLEX_CSS_VARS[_var_name(css)]
+        assert light == palette.LOG_LEVEL_TEXT[level], level
+        assert (_name_of(dark), "slate-950") in DARK_LOG_ROWS, level
+
+
+def test_log_level_text_stays_hex_for_the_cli() -> None:
+    """`helao logs` turns these into ANSI colours; a var() would print nothing."""
+    assert all(
+        re.fullmatch(r"#[0-9a-f]{6}", c) for c in palette.LOG_LEVEL_TEXT.values()
+    )
+
+
+def test_reflex_theme_css_declares_every_var_in_both_blocks() -> None:
+    css = palette.reflex_theme_css()
+    root, dark = css.split(".dark {")
+    assert root.startswith(":root {")
+    for name, (light, dark_value) in palette.REFLEX_CSS_VARS.items():
+        assert f"{name}: {light}" in root
+        assert f"{name}: {dark_value}" in dark
+    for name, value in palette.CHART_CHROME.items():
+        assert f"{name}: {value}" in root

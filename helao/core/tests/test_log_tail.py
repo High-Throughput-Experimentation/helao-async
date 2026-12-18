@@ -106,7 +106,9 @@ def test_filter_and_rows():
     assert log_tail.filter_records(recs, {"A"}, "DEBUG", "") == recs[:1]
     assert log_tail.filter_records(recs, None, "DEBUG", "DISK") == recs[1:]
     rows = log_tail.to_rows(recs)
-    assert rows[0][2] == "B" and rows[0][4].startswith("#")  # newest first, colour
+    assert (
+        rows[0][2] == "B" and rows[0][4] == "var(--helao-log-error)"
+    )  # newest first, colour
 
 
 def test_rotated_file_is_read_to_its_end_not_one_chunk(tmp_path, monkeypatch):
