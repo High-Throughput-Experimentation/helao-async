@@ -26,3 +26,17 @@ def test_nav_logo_follows_the_color_mode():
 def test_nav_has_no_bottom_padding_above_the_page_gap():
     # the page stack's own gap already spaces the divider; bottom padding doubled it
     assert '["padding"] : "0.75em 1em 0"' in str(app._nav())
+
+
+def test_nav_ends_with_the_colour_mode_toggle():
+    nav = str(app._nav())
+    root = nav.index("RadixThemesSegmentedControl.Root")
+    toggle = nav[root:]
+    assert nav.index("Admin") < root
+    assert 'size:"1"' in toggle
+    assert "setColorMode" in toggle and "rawColorMode" in toggle
+    assert [v for v, _, _ in app.COLOR_MODES] == ["system", "light", "dark"]
+    for value, icon, label in app.COLOR_MODES:
+        assert f'value:"{value}"' in toggle
+        assert f"Lucide{icon.capitalize()}" in toggle
+        assert label in toggle

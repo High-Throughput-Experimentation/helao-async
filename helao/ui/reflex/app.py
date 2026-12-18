@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 from dataclasses import dataclass
 
 import reflex as rx
+from reflex.style import color_mode, set_color_mode
 from fastapi import FastAPI
 
 from helao.helpers import config_loader
@@ -598,6 +599,32 @@ def _tab_title(name: str = "") -> str:
 NAV_LOGO_HEIGHT = "24px"
 
 
+#: Colour-mode toggle entries in display order: (stored value, Lucide icon,
+#: accessible label). Reflex keeps the choice in the browser's localStorage.
+COLOR_MODES = (
+    ("system", "monitor", "Follow the desktop"),
+    ("light", "sun", "Light mode"),
+    ("dark", "moon", "Dark mode"),
+)
+
+
+def _color_mode_toggle():
+    """Light / dark / system control; size "1" keeps it inside the nav bar."""
+    return rx.segmented_control.root(
+        *[
+            rx.segmented_control.item(
+                rx.icon(icon, size=14),
+                value=value,
+                custom_attrs={"aria-label": label, "title": label},
+            )
+            for value, icon, label in COLOR_MODES
+        ],
+        on_change=set_color_mode,
+        value=color_mode,
+        size="1",
+    )
+
+
 def _nav(title: str = ""):
     """Render the shared navigation bar, with the page *title* after the brand."""
     brand = (
@@ -624,6 +651,7 @@ def _nav(title: str = ""):
             for text, href in NAV_LINKS
         ],
         *[_nav_menu(label, items, gated) for label, items, gated in NAV_MENUS],
+        _color_mode_toggle(),
         width="100%",
         padding="0.75em 1em 0",
         align="center",
