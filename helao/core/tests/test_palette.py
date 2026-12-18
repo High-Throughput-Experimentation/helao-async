@@ -2152,7 +2152,6 @@ def test_group_standalone_roles_clear_their_floors() -> None:
     shade, _ = _shades(palette.GROUP_ERROR_TEXT_CLASS, "text")
     assert contrast_ratio(TW[shade], white) >= FLOOR_BODY_TEXT
     warn, _ = _shades(palette.REFLEX_WARNING_TEXT_CLASS, "text")
-    assert TW[warn] == palette.WARNING_TEXT
     assert contrast_ratio(TW[warn], white) >= FLOOR_BODY_TEXT
 
 
@@ -2323,7 +2322,11 @@ def test_dark_status_text_contrast(pair: tuple[str, str]) -> None:
 
 
 def _dark_status_text_classes() -> list[str]:
-    return [palette.GROUP_ERROR_TEXT_CLASS, palette.REFLEX_WARNING_TEXT_CLASS]
+    return [
+        palette.GROUP_ERROR_TEXT_CLASS,
+        palette.REFLEX_WARNING_TEXT_CLASS,
+        palette.REFLEX_ERROR_TEXT_CLASS,
+    ]
 
 
 def test_dark_status_text_is_declared_at_its_worst_tint() -> None:
@@ -2451,3 +2454,117 @@ def test_mode_invariant_classes_read_on_their_own_fill() -> None:
         fill, _ = _shades(classes, "bg")
         label, _ = _shades(classes, "text")
         assert contrast_ratio(_shade(label), _shade(fill)) >= FLOOR_BODY_TEXT, classes
+
+
+# Painted surfaces: the two table bodies (/logs, /runners) at their weakest
+# table-hosting tint (every route but "/"), and the operator's doc box on
+# /operator, its only route.
+DARK_SURFACE_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("slate-950", "red-950"): 1.25,
+    ("slate-950", "amber-950"): 1.35,
+}
+
+# The operator's E-STOP keeps white-on-red in dark mode; red-600 is the one red
+# that carries a white label (4.83) and stands off /operator's canvas (3.10).
+DARK_ESTOP_ROWS: Final[dict[tuple[str, str], tuple[float, float]]] = {
+    ("white", "red-600"): (4.83, FLOOR_BODY_TEXT),
+    ("white", "red-700"): (6.47, FLOOR_BODY_TEXT),  # hover
+    ("red-600", "amber-950"): (3.10, FLOOR_CONTROL),
+}
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_SURFACE_ROWS))
+def test_dark_surface_contrast(pair: tuple[str, str]) -> None:
+    _check(pair, DARK_SURFACE_ROWS[pair], FLOOR_SURFACE)
+
+
+def test_dark_painted_surfaces_are_declared_where_they_are_weakest() -> None:
+    tables = [t for r, t in palette.REFLEX_PAGE_TINTS_DARK.items() if r != "/"]
+    _, body = _shades(palette.REFLEX_TABLE_BODY_CLASS, "bg")
+    assert (body, _worst_dark_tint(body, tables)) in DARK_SURFACE_ROWS
+    _, doc = _shades(palette.REFLEX_DOC_SURFACE_CLASS, "bg")
+    assert (doc, palette.REFLEX_PAGE_TINTS_DARK["/operator"]) in DARK_SURFACE_ROWS
+
+
+@pytest.mark.parametrize("pair", sorted(DARK_ESTOP_ROWS))
+def test_dark_estop_contrast(pair: tuple[str, str]) -> None:
+    published, floor = DARK_ESTOP_ROWS[pair]
+    _check(pair, published, floor)
+
+
+def test_estop_classes_are_the_measured_ones() -> None:
+    classes = palette.REFLEX_ESTOP_CLASS
+    assert _shades(classes, "bg") == ("red-900", "red-600")
+    assert "hover:bg-red-950" in classes and "dark:hover:bg-red-700" in classes
+    assert _shades(classes, "text") == ("white", "white")
+
+
+def test_reflex_error_text_dark_half_is_measured() -> None:
+    _, dark = _shades(palette.REFLEX_ERROR_TEXT_CLASS, "text")
+    assert (dark, _worst_dark_tint(dark)) in DARK_TEXT_WORST_ROWS
+
+
+#: Owner ruling 2026-12-17: the light halves were under 4.5 on /logs (red-600
+#: 4.32, amber-700 4.49 on indigo-50). Worst light tint per status text shade.
+LIGHT_STATUS_TEXT_WORST_ROWS: Final[dict[tuple[str, str], float]] = {
+    ("red-700", "indigo-50"): 5.79,
+    ("amber-800", "indigo-50"): 6.34,
+}
+
+
+def test_reflex_status_text_light_halves_clear_every_light_tint() -> None:
+    for classes in (palette.REFLEX_ERROR_TEXT_CLASS, palette.REFLEX_WARNING_TEXT_CLASS):
+        light, _ = _shades(classes, "text")
+        tints = set(palette.REFLEX_PAGE_TINTS.values())
+        worst = min(tints, key=lambda t: contrast_ratio(TW[light], TW[t]))
+        _check(
+            (light, worst),
+            LIGHT_STATUS_TEXT_WORST_ROWS[(light, worst)],
+            FLOOR_BODY_TEXT,
+        )
+
+
+#: The Reflex stack tracked in this repo. The hte and private deployments fix
+#: their own panels in their own repositories.
+DARK_GUARD_GLOBS: Final[tuple[str, ...]] = (
+    "helao/ui/reflex/**/*.py",
+    "helao/deploy/base/servers/**/reflex/**/*.py",
+    "helao/deploy/test/servers/**/reflex/**/*.py",
+)
+
+
+def _unpaired_sites(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docstrings = {
+        id(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+    }
+    return [
+        f"{_relative(path)}:{node.lineno}: {unpaired_utilities(node.value)}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+        and node.value not in palette.REFLEX_MODE_INVARIANT_CLASSES
+        and unpaired_utilities(node.value)
+    ]
+
+
+def test_reflex_stack_has_no_unpaired_colour_utility() -> None:
+    """Spec §3: a colour utility without a dark: partner renders light-only."""
+    sites = [
+        site
+        for pattern in DARK_GUARD_GLOBS
+        for path in sorted(REPO_ROOT.glob(pattern))
+        for site in _unpaired_sites(path)
+    ]
+    assert sites == [], (
+        f"{len(sites)} unpaired colour utilities; move each into a palette "
+        "constant that carries both modes:\n  " + "\n  ".join(sites)
+    )
+
+
+def test_the_dark_guard_globs_match_files() -> None:
+    for pattern in DARK_GUARD_GLOBS:
+        assert list(REPO_ROOT.glob(pattern)), f"{pattern} matched nothing"

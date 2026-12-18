@@ -10,7 +10,11 @@ __all__ = ["WS_PATH", "STATE_BASE", "build", "extract", "panel_id"]
 import numpy as np
 import reflex as rx
 
-from helao.ui.shared.palette import reflex_header_class, reflex_table_class
+from helao.ui.shared.palette import (
+    reflex_header_class,
+    reflex_table_class,
+    REFLEX_ERROR_TEXT_CLASS,
+)
 from helao.ui.reflex import plots
 from helao.ui.reflex.state import LiveVisState, assign
 
@@ -145,7 +149,7 @@ def build(server_key: str, state_cls):
             ),
             rx.cond(
                 state_cls.error != "",
-                rx.text(state_cls.error, class_name="text-red-600"),
+                rx.text(state_cls.error, class_name=REFLEX_ERROR_TEXT_CLASS),
             ),
             plots.chart(
                 state_cls.chart_spec,

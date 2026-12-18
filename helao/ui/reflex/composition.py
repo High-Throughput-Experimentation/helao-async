@@ -45,6 +45,7 @@ from helao.ui.shared.palette import (
     TOTALS_COLORMAP,
     reflex_muted_text_class,
     reflex_table_class,
+    REFLEX_ERROR_TEXT_CLASS,
 )
 from helao.ui.shared.platemap import _as_number
 
@@ -1186,7 +1187,9 @@ def build_page():
         _controls(),
         rx.cond(
             CompositionState.error != "",
-            rx.text(CompositionState.error, class_name="text-red-600", size="1"),
+            rx.text(
+                CompositionState.error, class_name=REFLEX_ERROR_TEXT_CLASS, size="1"
+            ),
         ),
         # Wraps rather than overflowing: on a screen too narrow for all three,
         # the info panel drops below the charts.

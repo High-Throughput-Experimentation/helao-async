@@ -1124,7 +1124,27 @@ GROUP_BADGE_CLASSES: Final[Mapping[str, str]] = {
 #: Text on the page/card white (SURFACE_WHITE).
 GROUP_ERROR_TEXT_CLASS: Final[str] = "text-red-700 dark:text-red-400"
 #: Warning text on white; the class form of :data:`WARNING_TEXT`.
-REFLEX_WARNING_TEXT_CLASS: Final[str] = "text-amber-700 dark:text-amber-400"
+#: Light amber-800, not the Bokeh WARNING_TEXT amber-700: that measured 4.49 on
+#: indigo-50 (/logs), under the 4.5 body floor; amber-800 is 6.34 there.
+REFLEX_WARNING_TEXT_CLASS: Final[str] = "text-amber-800 dark:text-amber-400"
+#: Error text on any Reflex page tint or card. Light red-700 (5.79 on its
+#: weakest tint, indigo-50; the hand-written red-600 was 4.32 there); dark
+#: red-400 is 4.84 on its weakest tint (cyan-950).
+REFLEX_ERROR_TEXT_CLASS: Final[str] = "text-red-700 dark:text-red-400"
+#: A painted table body (/logs, /runners): white in light mode, so the page tint
+#: does not show through Radix's transparent rows; a recessed slate-950 in dark
+#: mode. No slate lighter than the dark canvases clears 1.20 against all of them.
+REFLEX_TABLE_BODY_CLASS: Final[str] = "bg-white dark:bg-slate-950"
+#: The operator's library docstring box (/operator only).
+REFLEX_DOC_SURFACE_CLASS: Final[str] = "bg-slate-50 dark:bg-slate-950"
+#: The operator's E-STOP. Dark keeps white-on-red: red-900 sinks to 1.49 on
+#: amber-950, while red-600 carries the white label (4.83) and stands off the
+#: canvas (3.10). ``dark:text-white`` restates the label so the pairing guard
+#: has nothing to infer.
+REFLEX_ESTOP_CLASS: Final[str] = (
+    "bg-red-900 hover:bg-red-950 text-white"
+    " dark:bg-red-600 dark:hover:bg-red-700 dark:text-white"
+)
 #: Class strings that read the same in both modes and so carry no ``dark:``
 #: utilities: the /group badges, whose label sits on its own saturated fill.
 REFLEX_MODE_INVARIANT_CLASSES: Final[frozenset[str]] = frozenset(

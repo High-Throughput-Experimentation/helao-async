@@ -97,6 +97,9 @@ from helao.ui.shared.palette import (
     reflex_header_class,
     reflex_muted_text_class,
     reflex_table_class,
+    REFLEX_DOC_SURFACE_CLASS,
+    REFLEX_ERROR_TEXT_CLASS,
+    REFLEX_ESTOP_CLASS,
 )
 from helao.ui.reflex import plots
 from helao.ui.reflex.tree_pane import tree_pane as _tree_pane
@@ -2630,7 +2633,9 @@ class OperatorPlateState(rx.State):
 
 def _error_text(var):
     """Render an error line only when there is one."""
-    return rx.cond(var != "", rx.text(var, class_name="text-red-600", size="1"))
+    return rx.cond(
+        var != "", rx.text(var, class_name=REFLEX_ERROR_TEXT_CLASS, size="1")
+    )
 
 
 def _table(
@@ -2803,7 +2808,7 @@ def _queue_tab(columns: list, rows_var, kind: str, offset_var, total_var, label_
             rx.button(
                 "x",
                 size="1",
-                class_name="text-red-600",
+                class_name=REFLEX_ERROR_TEXT_CLASS,
                 variant="soft",
                 disabled=~OperatorQueueState.can_edit_queue,
                 on_click=OperatorQueueState.remove(kind, index),
@@ -2946,7 +2951,7 @@ def _library_panel():
                 width="100%",
                 padding="0.5em 0.75em",
                 border_radius="var(--radius-2)",
-                class_name="bg-slate-50",
+                class_name=REFLEX_DOC_SURFACE_CLASS,
                 font_size="0.8em",
             ),
         ),
@@ -3060,7 +3065,7 @@ def _plan_panel():
                 rx.button(
                     "x",
                     size="1",
-                    class_name="text-red-600",
+                    class_name=REFLEX_ERROR_TEXT_CLASS,
                     variant="soft",
                     on_click=OperatorPlanState.remove_row(index),
                 ),
@@ -3087,7 +3092,7 @@ def _plan_panel():
             rx.button(
                 "Clear plan",
                 variant="soft",
-                class_name="text-red-600",
+                class_name=REFLEX_ERROR_TEXT_CLASS,
                 on_click=OperatorPlanState.clear_plan,
             ),
             spacing="3",
@@ -3409,7 +3414,7 @@ def build_page():
         rx.button("Skip", variant="soft", on_click=OperatorQueueState.control("skip")),
         rx.button(
             "E-STOP",
-            class_name="bg-red-900 hover:bg-red-950 text-white",
+            class_name=REFLEX_ESTOP_CLASS,
             on_click=OperatorQueueState.control("estop"),
         ),
         # Outline, not solid: it must not read as a second E-STOP. Always

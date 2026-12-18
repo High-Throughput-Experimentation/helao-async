@@ -41,6 +41,7 @@ from helao.ui.shared.palette import (
     WINDOW_COLORMAP,
     reflex_muted_text_class,
     reflex_table_class,
+    REFLEX_ERROR_TEXT_CLASS,
 )
 from helao.ui.shared.platemap import _as_number
 
@@ -571,7 +572,10 @@ def charts(S):
         spacing="2",
     )
     return [
-        rx.cond(S.error != "", rx.text(S.error, class_name="text-red-600", size="1")),
+        rx.cond(
+            S.error != "",
+            rx.text(S.error, class_name=REFLEX_ERROR_TEXT_CLASS, size="1"),
+        ),
         rx.hstack(
             map_panel,
             histogram,

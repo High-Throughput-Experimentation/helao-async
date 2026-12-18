@@ -16,7 +16,11 @@ import reflex as rx
 from helao.helpers import helao_logging as logging
 from helao.ui.shared import retire as retire_logic
 from helao.ui.shared.composition import api
-from helao.ui.shared.palette import reflex_muted_text_class
+from helao.ui.shared.palette import (
+    reflex_muted_text_class,
+    REFLEX_ERROR_TEXT_CLASS,
+    REFLEX_WARNING_TEXT_CLASS,
+)
 from helao.ui.shared.retire import ENTITY_TYPES, Inventory
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
@@ -336,7 +340,7 @@ def retire_page() -> rx.Component:
             rx.button("Gather", on_click=RetireState.gather, disabled=RetireState.busy),
         ),
         rx.text(RetireState.status, class_name=reflex_muted_text_class()),
-        rx.text(RetireState.error, class_name="text-red-600"),
+        rx.text(RetireState.error, class_name=REFLEX_ERROR_TEXT_CLASS),
         rx.cond(
             RetireState.counts.length() > 0,  # type: ignore[attr-defined]
             rx.vstack(
@@ -387,7 +391,7 @@ def retire_page() -> rx.Component:
         ),
         rx.foreach(
             RetireState.warnings,
-            lambda w: rx.text(w, size="2", class_name="text-amber-700"),
+            lambda w: rx.text(w, size="2", class_name=REFLEX_WARNING_TEXT_CLASS),
         ),
         rx.cond(
             RetireState.ledger != "",

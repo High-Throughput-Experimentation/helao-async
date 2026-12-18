@@ -10,7 +10,7 @@ __all__ = ["make_pstat_panel"]
 import numpy as np
 import reflex as rx
 
-from helao.ui.shared.palette import REFLEX_PSTAT_STOP_CLASS
+from helao.ui.shared.palette import REFLEX_PSTAT_STOP_CLASS, REFLEX_ERROR_TEXT_CLASS
 from helao.ui.reflex import plots
 from helao.ui.reflex.ingest import get_registry
 from helao.ui.reflex.state import ActionVisState, assign
@@ -398,7 +398,7 @@ def make_pstat_panel(
                 ),
                 rx.cond(
                     state_cls.error != "",
-                    rx.text(state_cls.error, class_name="text-red-600"),
+                    rx.text(state_cls.error, class_name=REFLEX_ERROR_TEXT_CLASS),
                 ),
                 rx.hstack(
                     rx.foreach(

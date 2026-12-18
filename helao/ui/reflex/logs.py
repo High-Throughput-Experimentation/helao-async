@@ -12,6 +12,7 @@ import reflex as rx
 from reflex.vars import ArrayVar
 
 from helao.ui.shared import log_tail
+from helao.ui.shared.palette import REFLEX_TABLE_BODY_CLASS
 
 _CONFIG: dict = {"log_dir": None}
 
@@ -253,9 +254,9 @@ def logs_page() -> rx.Component:
             ),
             rx.table.body(rx.foreach(LogsState.rows, _row)),
             width="100%",
-            # table bodies stay white (palette.REFLEX_TABLE_HUES); the page
+            # table bodies stay white in light mode, slate-950 in dark; the page
             # tint would otherwise show through the transparent Radix rows
-            class_name="bg-white",
+            class_name=REFLEX_TABLE_BODY_CLASS,
         ),
         on_mount=LogsState.start,
         width="100%",

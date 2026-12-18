@@ -11,6 +11,7 @@ import reflex as rx
 
 from helao.ui.reflex import plots
 from helao.ui.reflex.state import ActionVisState
+from helao.ui.shared.palette import REFLEX_ERROR_TEXT_CLASS
 
 WS_PATH = "ws_data"
 
@@ -113,7 +114,7 @@ def build(server_key: str, state_cls):
             ),
             rx.cond(
                 state_cls.error != "",
-                rx.text(state_cls.error, class_name="text-red-600"),
+                rx.text(state_cls.error, class_name=REFLEX_ERROR_TEXT_CLASS),
             ),
             plots.chart(
                 state_cls.chart_spec,

@@ -26,6 +26,7 @@ from helao.ui.shared.palette import (
     GROUP_BADGE_CLASSES,
     GROUP_ERROR_TEXT_CLASS,
     reflex_muted_text_class,
+    REFLEX_TABLE_BODY_CLASS,
 )
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
@@ -482,7 +483,7 @@ def runners_page() -> rx.Component:
                 )
             ),
             rx.table.body(rx.foreach(S.procs, _proc_row)),
-            class_name="bg-white",
+            class_name=REFLEX_TABLE_BODY_CLASS,
         ),
         rx.foreach(S.overlap_rows, lambda t: rx.callout(t, icon="triangle_alert")),
         on_mount=S.mount,

@@ -29,7 +29,11 @@ import numpy as np
 import reflex as rx
 import scipy.ndimage as ndi
 
-from helao.ui.shared.palette import reflex_header_class, reflex_table_class
+from helao.ui.shared.palette import (
+    reflex_header_class,
+    reflex_table_class,
+    REFLEX_ERROR_TEXT_CLASS,
+)
 from helao.ui.reflex import plots
 from helao.ui.reflex.state import LiveVisState, assign
 
@@ -238,7 +242,7 @@ def make_live_panel(prefix: str, y_label: str, wants_mean=no_column):
                 ),
                 rx.cond(
                     state_cls.error != "",
-                    rx.text(state_cls.error, class_name="text-red-600"),
+                    rx.text(state_cls.error, class_name=REFLEX_ERROR_TEXT_CLASS),
                 ),
                 # Bound once. The payload is produced in pull(), per tick.
                 plots.chart(

@@ -35,7 +35,12 @@ import reflex as rx
 from helao.ui.shared.data_browser import sources
 from helao.ui.shared.data_browser import state as dbstate
 from helao.ui.bokeh.data_browser import FILTER_COLS, INDEX_TABLE_COLS
-from helao.ui.shared.palette import reflex_header_class, reflex_table_class
+from helao.ui.shared.palette import (
+    reflex_header_class,
+    reflex_table_class,
+    REFLEX_ERROR_TEXT_CLASS,
+    REFLEX_WARNING_TEXT_CLASS,
+)
 from helao.ui.reflex import plots
 from helao.helpers import helao_logging as logging
 
@@ -556,7 +561,7 @@ def build_page():
                 BrowserState.index_total,
                 " matches -- narrow the filter to reach the rest",
                 size="1",
-                class_name="text-amber-700",
+                class_name=REFLEX_WARNING_TEXT_CLASS,
             ),
         ),
         rx.scroll_area(
@@ -651,7 +656,7 @@ def build_page():
         controls,
         rx.cond(
             BrowserState.error != "",
-            rx.text(BrowserState.error, class_name="text-red-600"),
+            rx.text(BrowserState.error, class_name=REFLEX_ERROR_TEXT_CLASS),
         ),
         rx.text(BrowserState.status, size="1"),
         index_box,

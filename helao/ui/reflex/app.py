@@ -152,6 +152,7 @@ from helao.ui.shared.palette import (
     reflex_font_css,
     reflex_gridjs_header_css,
     reflex_page_class,
+    REFLEX_ERROR_TEXT_CLASS,
 )
 from helao.ui.shared.discovery import resolve_panel_module
 from helao.ui.reflex.ingest import (
@@ -420,7 +421,7 @@ def _error_card(title: str, detail: str):
     """Render a visible failure instead of a blank slot."""
     return rx.card(
         rx.vstack(
-            rx.heading(title, size="2", class_name="text-red-600"),
+            rx.heading(title, size="2", class_name=REFLEX_ERROR_TEXT_CLASS),
             rx.text(detail, size="1"),
             align="start",
             spacing="2",
