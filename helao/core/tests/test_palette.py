@@ -2144,7 +2144,6 @@ def test_group_badges_use_their_state_shade() -> None:
 
 def test_group_standalone_roles_clear_their_floors() -> None:
     white = palette.SURFACE_WHITE
-    assert contrast_ratio(palette.GROUP_EDGE_TEXT, white) >= FLOOR_BODY_TEXT
     assert contrast_ratio(palette.GROUP_SELECTED_OUTLINE, white) >= FLOOR_CONTROL
     assert contrast_ratio(palette.GROUP_PULSE_DISPATCH, white) >= FLOOR_CONTROL
     busy = palette.GROUP_STATE_COLORS["busy"]
@@ -2612,3 +2611,132 @@ def test_reflex_theme_css_declares_every_var_in_both_blocks() -> None:
         assert f"{name}: {dark_value}" in dark
     for name, value in palette.CHART_CHROME.items():
         assert f"{name}: {value}" in root
+
+
+DARK_CHART_BG: Final[str] = "slate-900"
+
+CHART_DARK_SURFACE_ROWS: Final[dict[tuple[str, str], tuple[float, float]]] = {
+    ("--chart-grid", "--chart-bg"): (1.72, FLOOR_SURFACE),
+    ("--chart-axis", "--chart-bg"): (6.96, FLOOR_TRACE),
+    ("--chart-selection", "--chart-bg"): (8.33, FLOOR_CONTROL),
+    ("--chart-zoom-selection", "--chart-bg"): (10.71, FLOOR_CONTROL),
+    ("--chart-focus", "--chart-bg"): (8.33, FLOOR_CONTROL),
+    ("--chart-modebar-focus", "--chart-bg"): (8.33, FLOOR_CONTROL),
+    ("--chart-text", "--chart-bg"): (12.02, FLOOR_BODY_TEXT),
+    ("--chart-annotation-text", "--chart-bg"): (12.02, FLOOR_BODY_TEXT),
+}
+
+
+def _dark_chrome(name: str) -> str:
+    return {**palette.CHART_CHROME, **palette.CHART_CHROME_DARK}[name]
+
+
+def test_chart_chrome_dark_values() -> None:
+    assert set(palette.CHART_CHROME_DARK) <= set(palette.CHART_CHROME)
+    assert palette.CHART_CHROME_DARK == {
+        "--chart-bg": TW["slate-900"],
+        "--chart-grid": TW["slate-700"],
+        "--chart-text": TW["slate-300"],
+        "--chart-annotation-text": TW["slate-300"],
+        "--chart-crosshair": "rgba(241, 245, 249, 0.42)",
+        "--chart-legend-bg": TW["slate-800"],
+        "--chart-modebar-bg": TW["slate-900"],
+        "--chart-modebar-active": TW["slate-800"],
+        "--chart-focus": TW["sky-400"],
+        "--chart-modebar-focus": TW["sky-400"],
+        "--chart-selection": TW["sky-400"],
+        "--chart-selection-fill": "rgba(56, 189, 248, 0.12)",
+        "--chart-zoom-selection": TW["sky-300"],
+        "--chart-zoom-selection-fill": "rgba(125, 211, 252, 0.12)",
+    }
+
+
+@pytest.mark.parametrize("pair", sorted(CHART_DARK_SURFACE_ROWS))
+def test_dark_chart_surface_contrast(pair: tuple[str, str]) -> None:
+    published, floor = CHART_DARK_SURFACE_ROWS[pair]
+    measured = contrast_ratio(_dark_chrome(pair[0]), _dark_chrome(pair[1]))
+    assert measured == pytest.approx(published, abs=0.01), f"{pair}: {measured:.2f}"
+    assert measured >= floor
+
+
+def test_dark_axis_reads_stronger_than_dark_grid() -> None:
+    bg = _dark_chrome("--chart-bg")
+    assert contrast_ratio(_dark_chrome("--chart-axis"), bg) > contrast_ratio(
+        _dark_chrome("--chart-grid"), bg
+    )
+
+
+def test_reflex_theme_css_carries_the_dark_chart_block() -> None:
+    _, dark = palette.reflex_theme_css().split(".dark {")
+    for name, value in palette.CHART_CHROME_DARK.items():
+        assert f"{name}: {value}" in dark
+
+
+# Colours the server bakes into xy specs cannot follow the mode, so each must
+# clear its floor on BOTH chart backgrounds (spec §4). role -> (shade, floor,
+# on white, on slate-900). Node and segment fills are absent on purpose: they
+# carry their own label (GROUP_LABEL_COLORS, measured on the fill), so their
+# contrast does not depend on the mode.
+SPEC_BAKED_ROWS: Final[dict[str, tuple[str, float, float, float]]] = {
+    "SERIES[0]": ("red-600", FLOOR_TRACE, 4.83, 3.70),
+    "SERIES[1]": ("blue-600", FLOOR_TRACE, 5.17, 3.45),
+    "SERIES[2]": ("green-600", FLOOR_TRACE, 3.30, 5.42),
+    "SERIES[3]": ("orange-600", FLOOR_TRACE, 3.56, 5.02),
+    "SERIES[4]": ("violet-600", FLOOR_TRACE, 5.70, 3.13),
+    "SERIES[5]": ("amber-800", FLOOR_TRACE, 7.09, 2.52),
+    "SERIES[6]": ("pink-500", FLOOR_TRACE, 3.53, 5.06),
+    "SERIES[7]": ("slate-500", FLOOR_TRACE, 4.76, 3.75),
+    "SERIES[8]": ("cyan-600", FLOOR_TRACE, 3.68, 4.85),
+    "SERIES[9]": ("fuchsia-600", FLOOR_TRACE, 4.71, 3.79),
+    "AVERAGE_SPECTRUM": ("slate-300", FLOOR_SURFACE, 1.48, 12.02),
+    "WINDOW_BAND": ("sky-600", FLOOR_CONTROL, 4.10, 4.36),
+    "GROUP_PULSE_DISPATCH": ("violet-600", FLOOR_CONTROL, 5.70, 3.13),
+    "GROUP_SELECTED_OUTLINE": ("slate-500", FLOOR_CONTROL, 4.76, 3.75),
+    # ternary edges and timeline partitions bake CHART_CHROME["--chart-axis"]
+    "--chart-axis": ("slate-400", FLOOR_TRACE, 2.56, 6.96),
+    # graph edges are stroked in the server state's colour
+    "GROUP_STATE_COLORS[idle]": ("slate-600", FLOOR_TRACE, 7.58, 2.36),
+    "GROUP_STATE_COLORS[busy]": ("sky-700", FLOOR_TRACE, 5.93, 3.01),
+    "GROUP_STATE_COLORS[error]": ("red-600", FLOOR_TRACE, 4.83, 3.70),
+    "GROUP_STATE_COLORS[estop]": ("rose-800", FLOOR_TRACE, 8.02, 2.23),
+    "GROUP_STATE_COLORS[unreachable]": ("amber-700", FLOOR_TRACE, 5.02, 3.56),
+}
+
+
+def _baked(role: str) -> str:
+    if role.startswith("SERIES["):
+        return palette.SERIES[int(role[len("SERIES[") : -1])]
+    if role.startswith("GROUP_STATE_COLORS["):
+        return palette.GROUP_STATE_COLORS[role[len("GROUP_STATE_COLORS[") : -1]]
+    if role.startswith("--"):
+        return palette.CHART_CHROME[role]
+    return getattr(palette, role)
+
+
+@pytest.mark.parametrize("role", sorted(SPEC_BAKED_ROWS))
+def test_spec_baked_colour_clears_its_floor_on_both_chart_backgrounds(role) -> None:
+    shade, floor, on_light, on_dark = SPEC_BAKED_ROWS[role]
+    assert _baked(role) == TW[shade], f"{role} is not {shade}"
+    _check((shade, "white"), on_light, floor)
+    _check((shade, DARK_CHART_BG), on_dark, floor)
+
+
+def test_spec_baked_rows_use_both_chart_backgrounds() -> None:
+    assert palette.CHART_CHROME["--chart-bg"] == WHITE
+    assert palette.CHART_CHROME_DARK["--chart-bg"] == TW[DARK_CHART_BG]
+
+
+def test_no_single_shade_carries_body_text_on_both_chart_backgrounds() -> None:
+    """Why GROUP_EDGE_TEXT is a CSS var, not one shade (spec §4 fallback)."""
+    darkest_ok_on_white = 1.05 / FLOOR_BODY_TEXT - 0.05
+    lightest_ok_on_dark = (
+        FLOOR_BODY_TEXT * (_luminance(TW[DARK_CHART_BG]) + 0.05) - 0.05
+    )
+    assert lightest_ok_on_dark > darkest_ok_on_white
+
+
+def test_group_edge_text_is_a_mode_switched_var() -> None:
+    assert palette.GROUP_EDGE_TEXT == "var(--helao-group-edge-text)"
+    light, dark = palette.REFLEX_CSS_VARS["--helao-group-edge-text"]
+    assert contrast_ratio(light, WHITE) == pytest.approx(10.35, abs=0.01)
+    assert contrast_ratio(dark, TW[DARK_CHART_BG]) == pytest.approx(12.02, abs=0.01)

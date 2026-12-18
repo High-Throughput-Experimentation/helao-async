@@ -1077,7 +1077,7 @@ GROUP_SHADES: Final[Mapping[str, str]] = {
     "active": "sky-700",
     "done": "emerald-700",
     "error": "red-600",
-    "estop": "red-900",
+    "estop": "rose-800",
     "unreachable": "amber-700",
     "queued": "slate-300",
 }
@@ -1088,6 +1088,10 @@ states (queued/active/done/error) colour timeline segments. ``active`` is the
 same shade as ``busy`` on purpose: the running action and the busy server are
 one fact. Weights are 600/700 so the white label drawn on a node or segment
 clears the 4.5 body floor; ``queued`` is the one light fill and takes dark text.
+
+``estop`` is ``rose-800``, not ``red-900``: as an edge stroke ``red-900`` measures
+1.78 on the dark chart, under the 2.0 trace floor. ``rose-800`` is 8.02 / 2.23
+and stays ΔE 35 from ``error``.
 """
 
 GROUP_STATE_COLORS: Final[Mapping[str, str]] = {
@@ -1105,10 +1109,15 @@ GROUP_PULSE_DISPATCH: Final[str] = TW["violet-600"]
 GROUP_LABEL_COLORS: Final[Mapping[str, str]] = {
     state: (TW["slate-900"] if state == "queued" else WHITE) for state in GROUP_SHADES
 }
-GROUP_SELECTED_OUTLINE: Final[str] = TW["slate-900"]
+GROUP_SELECTED_OUTLINE: Final[str] = TW["slate-500"]
+#: slate-500, not slate-900: the outline is baked into the timeline spec and has
+#: to clear 3.0 on both chart backgrounds (4.76 white, 3.75 slate-900).
 #: Drawn as a bar under the segment label, never behind label text.
 GROUP_PROGRESS: Final[str] = TW["sky-200"]
-GROUP_EDGE_TEXT: Final[str] = TW["slate-700"]
+#: Edge and subtext labels on the /group graph. A CSS var: no shade clears 4.5
+#: on both white and slate-900 (see test_no_single_shade_carries_body_text...),
+#: and xy resolves var() colours in the DOM.
+GROUP_EDGE_TEXT: Final[str] = "var(--helao-group-edge-text)"
 #: Literal class strings, not built at runtime: Tailwind only emits utilities it
 #: can see, and a class assembled from a state var would render unstyled.
 GROUP_BADGE_CLASSES: Final[Mapping[str, str]] = {
@@ -1117,7 +1126,7 @@ GROUP_BADGE_CLASSES: Final[Mapping[str, str]] = {
     "active": "bg-sky-700 text-white",
     "done": "bg-emerald-700 text-white",
     "error": "bg-red-600 text-white",
-    "estop": "bg-red-900 text-white",
+    "estop": "bg-rose-800 text-white",
     "unreachable": "bg-amber-700 text-white",
     "queued": "bg-slate-300 text-slate-900",
 }
@@ -1222,11 +1231,36 @@ chrome compete with the data it sits over.
 """
 
 
+CHART_CHROME_DARK: Final[Mapping[str, str]] = {
+    "--chart-bg": TW["slate-900"],
+    "--chart-grid": TW["slate-700"],
+    "--chart-text": TW["slate-300"],
+    "--chart-annotation-text": TW["slate-300"],
+    "--chart-crosshair": _rgba(TW["slate-100"], 0.42),
+    "--chart-legend-bg": TW["slate-800"],
+    "--chart-modebar-bg": TW["slate-900"],
+    "--chart-modebar-active": TW["slate-800"],
+    "--chart-focus": TW["sky-400"],
+    "--chart-modebar-focus": TW["sky-400"],
+    "--chart-selection": TW["sky-400"],
+    "--chart-selection-fill": _rgba(TW["sky-400"], 0.12),
+    "--chart-zoom-selection": TW["sky-300"],
+    "--chart-zoom-selection-fill": _rgba(TW["sky-300"], 0.12),
+}
+"""The ``.dark`` overrides of :data:`CHART_CHROME`; unlisted names keep their value.
+
+``--chart-axis`` stays ``slate-400``. Its baked copies (ternary edges, timeline
+partitions) clear the trace floor on both backgrounds (2.56 / 6.96), so one value
+serves both modes. Tooltip and badge stay ``slate-800`` with white text.
+"""
+
+
 REFLEX_CSS_VARS: Final[Mapping[str, tuple[str, str]]] = {
     "--helao-log-debug": (TW[REFLEX_MUTED_TEXT], TW[REFLEX_MUTED_TEXT_DARK]),
     "--helao-log-info": (TW["slate-900"], TW["slate-200"]),
     "--helao-log-warning": (TW["amber-700"], TW["amber-400"]),
     "--helao-log-error": (TW["red-700"], TW["red-400"]),
+    "--helao-group-edge-text": (TW["slate-700"], TW["slate-300"]),
 }
 """``(light, dark)`` per CSS custom property for colours set inline on the DOM.
 
@@ -1259,5 +1293,5 @@ def reflex_theme_css() -> str:
     through ``head_components`` for the reason given on :data:`CHART_CHROME`.
     """
     light = {**CHART_CHROME, **{k: pair[0] for k, pair in REFLEX_CSS_VARS.items()}}
-    dark = {k: pair[1] for k, pair in REFLEX_CSS_VARS.items()}
+    dark = {**CHART_CHROME_DARK, **{k: pair[1] for k, pair in REFLEX_CSS_VARS.items()}}
     return f":root {{ {_declarations(light)}; }}\n.dark {{ {_declarations(dark)}; }}\n"

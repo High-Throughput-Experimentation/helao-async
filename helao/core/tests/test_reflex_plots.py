@@ -833,3 +833,20 @@ def test_a_text_mark_with_max_px_truncates_with_an_ellipsis_in_the_browser():
 def test_marks_chart_rejects_an_unknown_kind():
     with pytest.raises(ValueError, match="unknown mark kind"):
         _mc([{"kind": "spiral"}])
+
+
+def test_a_var_text_colour_survives_marks_chart():
+    """xy validates mark colours; var() must pass through to the browser."""
+    from helao.ui.shared.palette import GROUP_EDGE_TEXT
+
+    text = {
+        "kind": "text",
+        "x": 0.0,
+        "y": 0.0,
+        "value": "edge",
+        "dx": 0.0,
+        "dy": 0.0,
+        "color": GROUP_EDGE_TEXT,
+        "anchor": "start",
+    }
+    assert GROUP_EDGE_TEXT in str(_mc([text]).spec)
