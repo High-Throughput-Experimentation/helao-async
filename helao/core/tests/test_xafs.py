@@ -149,9 +149,8 @@ class _FakeXafsState:
     STATS_RANGE = page.XafsState.STATS_RANGE
     DECIMALS = page.XafsState.DECIMALS
     _draw = page.XafsState._draw
-    _draw_map = page.XafsState._draw_map
-    _draw_histogram = page.XafsState._draw_histogram
-    _draw_spectra = page.XafsState._draw_spectra
+    _draw_input = getattr(page.XafsState, "_draw_input", None)
+    _apply_drawn = getattr(page.XafsState, "_apply_drawn", None)
     _window_label = page.XafsState._window_label
     _redraw = page.XafsState._redraw
     _refresh_options = page.XafsState._refresh_options
@@ -166,6 +165,7 @@ class _FakeXafsState:
     set_y = page.XafsState.set_y.fn  # type: ignore[attr-defined]
     on_map_select = page.XafsState.on_map_select.fn  # type: ignore[attr-defined]
     _underlay_arg = page.XafsState._underlay_arg
+    _chosen_photo = page.XafsState._chosen_photo
 
 
 @pytest.fixture
@@ -180,7 +180,7 @@ def loaded():
 
 def test_axes_default_to_flattened_energy_and_mu(loaded) -> None:
     state = _FakeXafsState(loaded)
-    state._draw()
+    asyncio.run(state._draw())
     axes = {a["id"]: a.get("label") for a in state.spec_spec["axes"].values()}
     assert axes == {"x": "flattened_energy", "y": "flattened_mu"}
     assert state.map_spec["colorbar"]["label"] == "mean flattened_mu 9000.0-9100.0 eV"
@@ -188,8 +188,8 @@ def test_axes_default_to_flattened_energy_and_mu(loaded) -> None:
 
 def test_details_take_statistics_over_the_energy_window(loaded) -> None:
     state = _FakeXafsState(loaded)
-    state._draw()
-    state.on_map_select({"x": 1.0, "y": 0.0})  # sample 2: y = 2 * energy
+    asyncio.run(state._draw())
+    asyncio.run(state.on_map_select({"x": 1.0, "y": 0.0}))  # sample 2: y = 2 * energy
     rows = dict(map(tuple, state.detail_rows[1:]))
     assert rows["window mean (9000.0-9100.0 eV)"] == "18100"
     assert rows["min (window)"] == "18000"
@@ -326,13 +326,13 @@ def test_changing_x_or_y_redraws_from_memory_and_keeps_the_selection() -> None:
     state = _FakeXafsState(xafs.with_series(records))
     state._base = records
     state._fit_window(np.asarray(ENERGY))
-    state._draw()
-    state.on_map_select({"x": 1.0, "y": 0.0})
-    state.set_y("flattened_norm")
+    asyncio.run(state._draw())
+    asyncio.run(state.on_map_select({"x": 1.0, "y": 0.0}))
+    asyncio.run(state.set_y("flattened_norm"))
     axes = {a["id"]: a.get("label") for a in state.spec_spec["axes"].values()}
     assert axes["y"] == "flattened_norm"
     assert [t["name"] for t in state.spec_spec["traces"]][1:] == ["sample 2 data"]
-    state.set_x("processed_Angle(deg)")
+    asyncio.run(state.set_x("processed_Angle(deg)"))
     assert state.x_unit == "deg"
     assert state.wl_min == pytest.approx(-9600.0)  # the window refit to the new x
     assert page.unit_of("flattened_norm") == ""

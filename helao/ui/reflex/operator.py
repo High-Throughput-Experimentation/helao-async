@@ -35,6 +35,9 @@ __all__ = [
     "reset_settings",
     "make_backend",
     "session_backend",
+    "asession_backend",
+    "prewarm_libraries",
+    "spec_view",
     "repo_root",
     "rooted_config",
     "store_kind",
@@ -681,14 +684,23 @@ def saved_values(root: str, kind: str, name: str) -> dict:
     return param_store.form_values(param_store.read_params(root, key, name))
 
 
+#: Serialises previous_params.json's read-modify-write across worker threads.
+_SAVE_LOCK = threading.Lock()
+
+
 def save_values(root: str, kind: str, name: str, params: dict, meta=None) -> bool:
-    """Remember the parameters used for one library item."""
+    """Remember the parameters used for one library item.
+
+    Blocking (a JSON read-modify-write), so handlers call it through
+    ``asyncio.to_thread``; the lock keeps two tabs' saves from losing one.
+    """
     from helao.ui.shared.operator import param_store
 
     key = store_kind(kind)
     if not key:
         return False
-    return param_store.write_params(root, key, name, params, meta=meta)
+    with _SAVE_LOCK:
+        return param_store.write_params(root, key, name, params, meta=meta)
 
 
 def spec_parser_path(server_cfg: dict) -> str:
@@ -737,6 +749,54 @@ def _build_spec(parser, path, backend, params, kwargs):
     from helao.ui.shared.operator import spec_parser
 
     return spec_parser.build_spec_sequence(parser, path, backend, params, kwargs)
+
+
+#: The spec tab's note on a station with no parser.
+NO_SPEC_PARSER = "no spec parser is configured for this station"
+
+
+def spec_view(server_cfg: dict, selected: str, token: str, paths=None) -> dict:
+    """Load the parser, list the spec folder, parse the selected file's fields.
+
+    Blocking (it executes the deployment's parser file and reads spec files),
+    so the spec tab calls it through ``asyncio.to_thread``. ``paths`` given
+    means "keep this listing"; ``None`` re-reads the folder.
+
+    Returns:
+        dict: ``{"enabled": False}`` with no parser, else ``enabled``,
+        ``parser_note``, ``paths`` (base name -> path), ``selected``,
+        ``fields`` and ``status`` (``None`` leaves the status alone).
+    """
+    from helao.ui.shared.operator import spec_parser
+
+    parser_path = spec_parser_path(server_cfg)
+    parser = spec_parser.load_parser(parser_path)
+    if parser is None:
+        return {"enabled": False}
+    status = None
+    if paths is None:
+        folder = spec_folder_path(server_cfg)
+        found = spec_parser.spec_files(parser, folder)
+        paths = {os.path.basename(p): p for p in found}
+        if paths and selected not in paths:
+            selected = next(iter(paths))
+        status = (
+            f"{len(paths)} specification file(s) in {folder}"
+            if paths
+            else f"no specification files in {folder}"
+        )
+    path = paths.get(selected, "")
+    fields = (
+        spec_parser.spec_fields(parser, path, session_backend(token)) if path else []
+    )
+    return {
+        "enabled": True,
+        "parser_note": parser_path,
+        "paths": paths,
+        "selected": selected,
+        "fields": fields,
+        "status": status,
+    }
 
 
 #: Re-exported so this page and ``import_autolibs`` cannot disagree about
@@ -807,6 +867,8 @@ class _VisShim:
 #: Config needed to mint a backend, set once by :func:`configure`.
 _SETTINGS: dict = {}
 _SETTINGS_LOCK = threading.Lock()
+#: Serialises first backend builds, so one session never gets two backends.
+_BUILD_LOCK = threading.Lock()
 
 
 def configure(world_cfg: dict, server_key: str, orch_key: Optional[str] = None) -> None:
@@ -883,21 +945,68 @@ def session_backend(token: str, orch_key: Optional[str] = None):
     backend = BACKENDS.get(reg_key)
     if backend is not None:
         return backend
+    with _BUILD_LOCK:
+        backend = BACKENDS.get(reg_key)  # built by a concurrent caller meanwhile
+        if backend is not None:
+            return backend
+        with _SETTINGS_LOCK:
+            settings = dict(_SETTINGS)
+        if not settings.get("world_cfg"):
+            return None
+        try:
+            backend = make_backend(
+                settings["world_cfg"],
+                settings["server_key"],
+                orch_key or settings.get("orch_key"),
+            )
+        except Exception as exc:
+            LOGGER.warning(f"operator backend could not be built: {exc}")
+            return None
+        BACKENDS.put(reg_key, backend)
+        return backend
+
+
+async def asession_backend(token: str, orch_key: Optional[str] = None):
+    """:func:`session_backend` for async callers.
+
+    A registered backend comes back at once; a first build (it imports every
+    experiment and sequence library the config names) runs in a worker thread
+    (off-loop IO spec 9).
+    """
+    reg_key = token if orch_key is None else f"{token}|{orch_key}"
+    backend = BACKENDS.get(reg_key)
+    if backend is not None:
+        return backend
+    return await asyncio.to_thread(session_backend, token, orch_key)
+
+
+async def prewarm_libraries() -> None:
+    """Import the operator's libraries once, in a worker thread. Never raises.
+
+    Started from the app lifespan, so the first /operator session finds them in
+    ``import_autolibs``' cache. A config with no orchestrator has nothing to
+    warm.
+    """
     with _SETTINGS_LOCK:
         settings = dict(_SETTINGS)
-    if not settings.get("world_cfg"):
-        return None
+    world_cfg = settings.get("world_cfg") or {}
+    servers = world_cfg.get("servers") or {}
+    if not any((s or {}).get("group") == "orchestrator" for s in servers.values()):
+        return
+
+    def _work():
+        from helao.ui.shared.operator import orch_backend
+
+        shim = _VisShim(world_cfg, settings["server_key"])
+        # A first session build waits here instead of racing the unlocked
+        # import cache and executing every library module twice.
+        with _BUILD_LOCK:
+            orch_backend.import_operator_libraries(shim.world_cfg, shim.helaodirs)
+
     try:
-        backend = make_backend(
-            settings["world_cfg"],
-            settings["server_key"],
-            orch_key or settings.get("orch_key"),
-        )
-    except Exception as exc:
-        LOGGER.warning(f"operator backend could not be built: {exc}")
-        return None
-    BACKENDS.put(reg_key, backend)
-    return backend
+        await asyncio.to_thread(_work)
+    except Exception:
+        LOGGER.exception("operator library pre-warm failed; first session imports")
 
 
 def session_poll_interval() -> float:
@@ -1084,7 +1193,7 @@ class OperatorQueueState(rx.State):
         async with self:
             token = self.router.session.client_token
             position = self._offset_for(kind) + index
-        backend = session_backend(token)
+        backend = await asession_backend(token)
         if backend is None:
             return
         try:
@@ -1165,7 +1274,7 @@ class OperatorQueueState(rx.State):
             sent = {kind: self._offset_for(kind) for kind in QUEUE_KINDS}
             size = self.page_size
         try:
-            updates = await refresh_tables(session_backend(token), sent, size)
+            updates = await refresh_tables(await asession_backend(token), sent, size)
             async with self:
                 moved = any(self._offset_for(k) != sent[k] for k in QUEUE_KINDS)
                 if moved and "seq_rows" in updates:
@@ -1203,7 +1312,7 @@ class OperatorQueueState(rx.State):
         """Run one orchestrator control and report any failure."""
         async with self:
             token = self.router.session.client_token
-        message = await dispatch_control(session_backend(token), name)
+        message = await dispatch_control(await asession_backend(token), name)
         async with self:
             self.error = message
 
@@ -1221,7 +1330,7 @@ class OperatorQueueState(rx.State):
             absolute = self._offset_for(kind) + position
             length = self._total_for(kind)
         message = await dispatch_move(
-            session_backend(token), kind, absolute, direction, length
+            await asession_backend(token), kind, absolute, direction, length
         )
         async with self:
             self.error = message
@@ -1233,7 +1342,9 @@ class OperatorQueueState(rx.State):
             token = self.router.session.client_token
             absolute = self._offset_for(kind) + position
             length = self._total_for(kind)
-        message = await dispatch_remove(session_backend(token), kind, absolute, length)
+        message = await dispatch_remove(
+            await asession_backend(token), kind, absolute, length
+        )
         async with self:
             self.error = message
 
@@ -1688,13 +1799,12 @@ class OperatorLibState(rx.State):
         with _SETTINGS_LOCK:
             return _SETTINGS.get("world_cfg") or {}
 
-    def _remember(self, kind: str, name: str, fields=None) -> None:
-        """Save the parameters that were just used, if saving is enabled.
+    def _remember_args(self, kind: str, name: str, fields=None):
+        """The ``save_values`` arguments for the parameters just used, or ``None``.
 
-        Coerces once more rather than reading them back off the built model,
-        so both the plan path and the direct-enqueue path save the same thing.
-        Coercion is pure, and what is stored is the typed values -- matching
-        what the Bokeh operator writes into the same file.
+        ``None`` when saving is off or the values do not coerce. Built on the
+        loop from state; the caller writes them with
+        ``await asyncio.to_thread(save_values, *args)``.
 
         Args:
             kind: Library kind the parameters belong to.
@@ -1706,24 +1816,19 @@ class OperatorLibState(rx.State):
                 under this name.
         """
         if not self.save_params:
-            return
+            return None
         values = dict(self._values.get((kind, name), {}))
         params, errors = coerce_params(
             self._fields if fields is None else fields, values
         )
         if errors:
-            return
-        save_values(
-            config_root(),
-            kind,
-            name,
-            params,
-            meta={
-                "sequence_label": self.sequence_label,
-                "campaign_name": self.campaign_name,
-                "campaign_uuid": self.campaign_uuid,
-            },
-        )
+            return None
+        meta = {
+            "sequence_label": self.sequence_label,
+            "campaign_name": self.campaign_name,
+            "campaign_uuid": self.campaign_uuid,
+        }
+        return (config_root(), kind, name, params, meta)
 
     def _select(self, kind: str, name: str) -> None:
         """Rebuild the form for one library item."""
@@ -1754,11 +1859,15 @@ class OperatorLibState(rx.State):
         async with self:
             token = self.router.session.client_token
             world_cfg = self._world_cfg()
-        backend = session_backend(token)
-        libraries = {
-            kind: library_items(backend, kind, world_cfg)
-            for kind in ("sequence", "experiment")
-        }
+        backend = await asession_backend(token)
+        # Introspection reads every library function's signature and source
+        # hash: a worker thread too (off-loop IO spec 9).
+        libraries = await asyncio.to_thread(
+            lambda: {
+                kind: library_items(backend, kind, world_cfg)
+                for kind in ("sequence", "experiment")
+            }
+        )
         async with self:
             self._items = {kind: items for kind, (items, _) in libraries.items()}
             self.seq_names = libraries["sequence"][1]
@@ -1840,16 +1949,20 @@ class OperatorLibState(rx.State):
         self.save_params = value
 
     @rx.event
-    def load_last_params(self):
+    async def load_last_params(self):
         """Fill the form from the parameters last saved for this selection.
 
         Shared with the Bokeh operator through ``param_store``: values saved
         from one UI load in the other. Only fields the current library item
         still declares are filled -- a saved parameter the function no longer
-        takes would be passed straight through to it.
+        takes would be passed straight through to it. The store is read in a
+        worker thread (off-loop IO spec 9).
         """
         kind, name = self.mode, self.selected_name
-        saved = saved_values(config_root(), kind, name)
+        root = config_root()
+        saved, meta = await asyncio.to_thread(
+            lambda: (saved_values(root, kind, name), _last_meta())
+        )
         if not saved:
             self.status = f"nothing saved for {name}"
             return
@@ -1857,7 +1970,6 @@ class OperatorLibState(rx.State):
         for field_name, value in saved.items():
             if field_name in known:
                 self._record_param(field_name, value)
-        meta = _last_meta()
         self.sequence_label = meta.get("sequence_label", self.sequence_label)
         self.campaign_name = meta.get("campaign_name", self.campaign_name)
         self.campaign_uuid = meta.get("campaign_uuid", self.campaign_uuid)
@@ -1898,7 +2010,7 @@ class OperatorLibState(rx.State):
                 self.error = "select a sequence to enqueue"
             return
         message, error = await enqueue_sequence(
-            session_backend(token),
+            await asession_backend(token),
             item,
             fields,
             values,
@@ -1909,8 +2021,9 @@ class OperatorLibState(rx.State):
         async with self:
             self.status = message
             self.error = error
-            if not error:
-                self._remember(kind, name, fields)
+            remember = None if error else self._remember_args(kind, name, fields)
+        if remember is not None:
+            await asyncio.to_thread(save_values, *remember)
 
 
 # -- plan buffer -------------------------------------------------------------
@@ -2281,7 +2394,7 @@ class OperatorPlanState(rx.State):
         label, campaign = lib.sequence_label, lib.campaign_name
         campaign_uuid = lib.campaign_uuid
         if kind == "sequence":
-            backend = session_backend(self.router.session.client_token)
+            backend = await asession_backend(self.router.session.client_token)
             sequence, error = build_sequence(
                 backend,
                 item,
@@ -2306,7 +2419,9 @@ class OperatorPlanState(rx.State):
         self.error = ""
         # The Bokeh operator saves in populate_sequence -- i.e. when the item
         # is buffered, not only when it is enqueued -- so this does too.
-        lib._remember(kind, name, fields)
+        remember = lib._remember_args(kind, name, fields)
+        if remember is not None:
+            await asyncio.to_thread(save_values, *remember)
         plan = list(self._plan)
         if prepend:
             plan.insert(0, sequence)
@@ -2368,7 +2483,7 @@ class OperatorPlanState(rx.State):
             self._set_plan([])
             self.error = ""
             self.status = f"sending {len(plan)} sequence(s)..." if plan else ""
-        error, unsent = await dispatch_plan(session_backend(token), plan, mode)
+        error, unsent = await dispatch_plan(await asession_backend(token), plan, mode)
         async with self:
             if unsent:
                 self._set_plan(unsent + list(self._plan))
@@ -2397,7 +2512,7 @@ class OperatorPlanState(rx.State):
             sent = {kind: self._hist_offset_for(kind) for kind in HIST_COLS}
             size = self.hist_page_size
         try:
-            backend = session_backend(token)
+            backend = await asession_backend(token)
             if backend is None:
                 return
             try:
@@ -3518,71 +3633,54 @@ class OperatorSpecState(rx.State):
             server_key = _SETTINGS.get("server_key", "")
         return (world_cfg.get("servers") or {}).get(server_key) or {}
 
-    def _parser(self):
-        from helao.ui.shared.operator import spec_parser
+    async def _load_view(self, selected: str, paths=None) -> None:
+        """Run :func:`spec_view` in a worker thread and assign it.
 
-        return spec_parser.load_parser(spec_parser_path(self._server_cfg()))
-
-    @rx.event
-    def on_mount(self):
-        """Report whether this station has a spec parser, and list the specs."""
-        parser = self._parser()
-        self.enabled = parser is not None
-        if not self.enabled:
-            self.status = "no spec parser is configured for this station"
-            return
-        self.parser_note = spec_parser_path(self._server_cfg())
-        self._refresh(parser)
-
-    def _refresh(self, parser) -> None:
-        """Re-read the spec folder."""
-        from helao.ui.shared.operator import spec_parser
-
-        folder = spec_folder_path(self._server_cfg())
-        paths = spec_parser.spec_files(parser, folder)
-        self._paths = {os.path.basename(p): p for p in paths}
-        self.spec_names = list(self._paths)
-        if self.spec_names and self.selected_spec not in self.spec_names:
-            self.selected_spec = self.spec_names[0]
-        self.status = (
-            f"{len(self.spec_names)} specification file(s) in {folder}"
-            if self.spec_names
-            else f"no specification files in {folder}"
+        Foreground handlers only: Reflex holds the tab's state lock across the
+        await, so a ``set_param`` cannot land between the read and the form.
+        """
+        view = await asyncio.to_thread(
+            spec_view,
+            self._server_cfg(),
+            selected,
+            self.router.session.client_token,
+            paths,
         )
-        self._select(parser, self.selected_spec)
+        self._apply_view(view)
 
-    def _select(self, parser, name: str) -> None:
-        """Rebuild the parameter form for one spec file."""
-        from helao.ui.shared.operator import spec_parser
-
-        path = self._paths.get(name, "")
-        if not path:
-            self._fields = []
-            self.param_rows = []
+    def _apply_view(self, view: dict) -> None:
+        self.enabled = view["enabled"]
+        if not self.enabled:
+            self.status = NO_SPEC_PARSER
             return
-        backend = session_backend(self.router.session.client_token)
-        self._fields = spec_parser.spec_fields(parser, path, backend)
-        entered = self._values.get(name, {})
+        self.parser_note = view["parser_note"]
+        self._paths = view["paths"]
+        self.spec_names = list(self._paths)
+        self.selected_spec = view["selected"]
+        if view["status"] is not None:
+            self.status = view["status"]
+        self._fields = view["fields"]
+        entered = self._values.get(self.selected_spec, {})
         self.param_rows = [
             [f["name"], f["kind"], entered.get(f["name"], f["default"]), f["help"]]
             for f in self._fields
         ]
 
     @rx.event
-    def reload_specs(self):
-        """Re-read the folder, picking up files added since the page loaded."""
-        parser = self._parser()
-        if parser is None:
-            return
-        self._refresh(parser)
+    async def on_mount(self):
+        """Report whether this station has a spec parser, and list the specs."""
+        await self._load_view(self.selected_spec)
 
     @rx.event
-    def select_spec(self, name: str):
+    async def reload_specs(self):
+        """Re-read the folder, picking up files added since the page loaded."""
+        await self._load_view(self.selected_spec)
+
+    @rx.event
+    async def select_spec(self, name: str):
         """Choose a specification file."""
         self.selected_spec = name
-        parser = self._parser()
-        if parser is not None:
-            self._select(parser, name)
+        await self._load_view(name, dict(self._paths))
 
     @rx.event
     def set_param(self, name: str, value: str):
@@ -3604,7 +3702,8 @@ class OperatorSpecState(rx.State):
             path = self._paths.get(name, "")
             fields = list(self._fields)
             values = dict(self._values.get(name, {}))
-            kwargs = parser_kwargs(self._server_cfg())
+            server_cfg = self._server_cfg()
+            kwargs = parser_kwargs(server_cfg)
             self.status = ""
             self.error = ""
         params, errors = coerce_params(fields, values)
@@ -3612,15 +3711,19 @@ class OperatorSpecState(rx.State):
             async with self:
                 self.error = "; ".join(errors)
             return
-        parser = self._parser()
-        sequence, error = _build_spec(
-            parser, path, session_backend(token), params, kwargs
-        )
+
+        def _build():
+            from helao.ui.shared.operator import spec_parser
+
+            parser = spec_parser.load_parser(spec_parser_path(server_cfg))
+            return _build_spec(parser, path, session_backend(token), params, kwargs)
+
+        sequence, error = await asyncio.to_thread(_build)
         if error:
             async with self:
                 self.error = error
             return
-        backend = session_backend(token)
+        backend = await asession_backend(token)
         if backend is None:
             async with self:
                 self.error = "no orchestrator connection"

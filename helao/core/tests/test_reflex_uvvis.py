@@ -1,11 +1,15 @@
 """Tests for the `/uvvis` page's state logic, without a running app."""
 
+import asyncio
+import threading
+
 import numpy as np
 import pytest
 
 from helao.core.tests._plate_photo_fakes import serving, top_row_red
 from helao.ui.reflex import plate_photo as rpp
 from helao.ui.reflex import plots
+from helao.ui.reflex import spectra_page
 from helao.ui.reflex import uvvis as page
 from helao.ui.shared import uvvis
 from helao.ui.shared.composition import grouping
@@ -59,6 +63,7 @@ class _FakeUvvisState:
         self.selected_label = ""
         self.detail_rows = []
         self.version = 0
+        self.status = self.error = ""
         for name in ("map", "hist", "spec"):
             setattr(self, f"{name}_spec", {})
             setattr(self, f"{name}_url", "")
@@ -73,6 +78,12 @@ class _FakeUvvisState:
     def panel_key(self):
         return "test-uvvis"
 
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
     # The page's class-level settings, as the real state carries them.
     FILE_TYPE = page.UvvisState.FILE_TYPE
     X_LABEL = page.UvvisState.X_LABEL
@@ -83,9 +94,12 @@ class _FakeUvvisState:
     DECIMALS = page.UvvisState.DECIMALS
 
     _draw = page.UvvisState._draw
-    _draw_map = page.UvvisState._draw_map
-    _draw_histogram = page.UvvisState._draw_histogram
-    _draw_spectra = page.UvvisState._draw_spectra
+    _draw_input = getattr(page.UvvisState, "_draw_input", None)
+    _apply_drawn = getattr(page.UvvisState, "_apply_drawn", None)
+    _clear_charts = getattr(page.UvvisState, "_clear_charts", None)
+    _fit_window = page.UvvisState._fit_window
+    _load_and_draw = page.UvvisState._load_and_draw
+    set_point_scale = page.UvvisState.set_point_scale.fn  # type: ignore[attr-defined]
     _window_label = page.UvvisState._window_label
     _x_label = page.UvvisState._x_label
     _y_label = page.UvvisState._y_label
@@ -101,6 +115,8 @@ class _FakeUvvisState:
     set_overlay_spectra = page.UvvisState.set_overlay_spectra.fn  # type: ignore[attr-defined]
     _load_photos = page.UvvisState._load_photos
     _underlay_arg = page.UvvisState._underlay_arg
+    _chosen_photo = page.UvvisState._chosen_photo
+    _prefetch_photo = page.UvvisState._prefetch_photo
     _redraw_photo = page.UvvisState._redraw_photo
     set_photo_choice = page.UvvisState.set_photo_choice.fn  # type: ignore[attr-defined]
 
@@ -118,7 +134,7 @@ def test_run_use_defaults_to_data_and_selects_within_one_run() -> None:
 
 def test_map_colours_by_window_mean_and_histogram_holds_them(loaded) -> None:
     state = _FakeUvvisState(loaded)
-    state._draw()
+    asyncio.run(state._draw())
     samples = state.map_spec["traces"][0]
     assert samples["color"]["mode"] == "continuous"
     assert samples["color"]["colormap"] == "magma"
@@ -130,7 +146,7 @@ def test_map_colours_by_window_mean_and_histogram_holds_them(loaded) -> None:
 
 def test_spectrum_chart_keeps_average_and_window_under_the_selection(loaded) -> None:
     state = _FakeUvvisState(loaded)
-    state._draw()
+    asyncio.run(state._draw())
     names = [t["name"] for t in state.spec_spec["traces"]]
     assert names == ["average"]
     bands = [
@@ -138,7 +154,7 @@ def test_spectrum_chart_keeps_average_and_window_under_the_selection(loaded) -> 
     ]
     assert len(bands) == 1  # a zero-width window still shows a band
 
-    state.on_map_select({"x": 2.0, "y": 0.0})
+    asyncio.run(state.on_map_select({"x": 2.0, "y": 0.0}))
     names = [t["name"] for t in state.spec_spec["traces"]]
     assert names == ["average", "sample 2 data"]
     average = state.spec_spec["traces"][0]
@@ -152,26 +168,26 @@ def test_spectrum_chart_keeps_average_and_window_under_the_selection(loaded) -> 
 
 def test_window_edges_move_the_colouring_and_the_band(loaded) -> None:
     state = _FakeUvvisState(loaded)
-    state._draw()
+    asyncio.run(state._draw())
     before = state.spec_layout
-    state.commit_wl_lo([500.0])
-    state.commit_wl_hi([600.0])
+    asyncio.run(state.commit_wl_lo([500.0]))
+    asyncio.run(state.commit_wl_hi([600.0]))
     assert state.map_spec["traces"][0]["color"]["domain"] == pytest.approx(
         [550.0, 1650.0]
     )
     assert state.spec_layout != before  # the band moved, so the chart rebuilds
     state.set_wl_lo_text("5000")  # typed past the grid: clamped to its end
-    state.apply_wl_text()
+    asyncio.run(state.apply_wl_text())
     assert state.wl_lo == pytest.approx(state.wl_max)
     state.set_wl_lo_text("junk")
-    state.apply_wl_text()
+    asyncio.run(state.apply_wl_text())
     assert state.wl_lo == pytest.approx(state.wl_max)  # unparsable reverts
 
 
 def test_details_show_window_mean_and_350_to_1000_stats(loaded) -> None:
     state = _FakeUvvisState(loaded)
-    state._draw()
-    state.on_map_select({"x": 3.0, "y": 0.0})
+    asyncio.run(state._draw())
+    asyncio.run(state.on_map_select({"x": 3.0, "y": 0.0}))
     rows = dict(map(tuple, state.detail_rows[1:]))
     assert rows["window mean (700.0-700.0 nm)"] == "2100"
     assert rows["min (350-1000 nm)"] == "1050"
@@ -181,10 +197,10 @@ def test_details_show_window_mean_and_350_to_1000_stats(loaded) -> None:
 
 def test_overlay_keeps_each_selection_in_its_own_colour(loaded) -> None:
     state = _FakeUvvisState(loaded)
-    state._draw()
-    state.set_overlay_spectra(True)
-    state.on_map_select({"x": 1.0, "y": 0.0})
-    state.on_map_select({"x": 3.0, "y": 0.0})
+    asyncio.run(state._draw())
+    asyncio.run(state.set_overlay_spectra(True))
+    asyncio.run(state.on_map_select({"x": 1.0, "y": 0.0}))
+    asyncio.run(state.on_map_select({"x": 3.0, "y": 0.0}))
     spectra = [t["style"]["color"] for t in state.spec_spec["traces"][1:]]
     rings = [
         t["style"]["stroke"]
@@ -192,7 +208,7 @@ def test_overlay_keeps_each_selection_in_its_own_colour(loaded) -> None:
         if t["name"].startswith("selected_")
     ]
     assert len(set(spectra)) == 2 and spectra == rings
-    state.set_overlay_spectra(False)
+    asyncio.run(state.set_overlay_spectra(False))
     assert [t["name"] for t in state.spec_spec["traces"]] == [
         "average",
         "sample 3 data",
@@ -204,14 +220,78 @@ def test_choosing_a_photo_redraws_the_map_and_clicks_still_pick_samples(
 ) -> None:
     """The photo is trace 0 and covers the map, but a click still resolves to
     the nearest plotted sample: both pages match on the click's x/y."""
-    monkeypatch.setattr(rpp, "_plate_api", lambda: serving(top_row_red()))
+    api = serving(top_row_red())
+    monkeypatch.setattr(rpp, "_plate_api", lambda: api)
     state = _FakeUvvisState(loaded)
-    state._draw()
+    asyncio.run(state._draw())
     state._load_photos(10201)
-    state.set_photo_choice(state.photo_options[1])
+    asyncio.run(state.set_photo_choice(state.photo_options[1]))
     kinds = [t["kind"] for t in state.map_spec["traces"]]
     assert kinds[:2] == ["heatmap", "scatter"]
-    state.on_map_select({"x": 2.1, "y": 0.1})
+    asyncio.run(state.on_map_select({"x": 2.1, "y": 0.1}))
     assert "sample 2" in state.selected_label
-    state.set_photo_choice("off")
+    asyncio.run(state.set_photo_choice("off"))
     assert "heatmap" not in [t["kind"] for t in state.map_spec["traces"]]
+
+
+def _record_threads(monkeypatch, name):
+    seen = []
+    real = getattr(spectra_page.spectra, name)
+
+    def wrapper(*a, **k):
+        seen.append(threading.get_ident())
+        return real(*a, **k)
+
+    monkeypatch.setattr(spectra_page.spectra, name, wrapper)
+    return seen
+
+
+def test_a_window_change_redraws_off_the_event_loop(loaded, monkeypatch) -> None:
+    """Off-loop IO spec 9: the stack, window means and three payload builds
+    ran inline in a sync handler, on the loop."""
+    seen = _record_threads(monkeypatch, "window_means")
+    state = _FakeUvvisState(loaded)
+
+    async def run():
+        await state.commit_wl_lo([500.0])
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(run())
+    assert seen and loop_thread not in seen, "spectra drawn on the event loop"
+    assert state.map_spec and state.hist_spec and state.spec_spec
+
+
+def test_plot_stacks_and_draws_off_the_event_loop(loaded, monkeypatch) -> None:
+    stacks = _record_threads(monkeypatch, "stack_for")
+    state = _FakeUvvisState(loaded)
+
+    async def fetch(chosen, progress):
+        return 0, chosen
+
+    async def run():
+        await state._load_and_draw(loaded, None, fetch=fetch)
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(run())
+    assert stacks and loop_thread not in stacks, "spectra stacked on the loop"
+    assert state.status == f"{len(loaded)} spectra loaded" and state.map_spec
+
+
+def test_a_draw_overtaken_by_a_newer_one_is_dropped(loaded) -> None:
+    """Review focus 1: a Plot still in its thread when a slider redraws must
+    not paint its older charts over the newer ones."""
+    state = _FakeUvvisState(loaded)
+    older = state._draw_input()
+    state.version += 1  # a newer draw started meanwhile
+    state._apply_drawn(spectra_page.draw_charts(older))
+    assert state.map_spec == {} and state._plotted == []
+
+
+def test_a_draw_in_flight_when_the_charts_are_cleared_is_dropped(loaded) -> None:
+    """Retrieve B clears the charts while plate A's draw is in its thread; the
+    late result must not repaint A's charts under B."""
+    state = _FakeUvvisState(loaded)
+    in_flight = state._draw_input()
+    state._clear_charts()
+    state._apply_drawn(spectra_page.draw_charts(in_flight))
+    assert state.map_spec == {} and state._plotted == []

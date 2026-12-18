@@ -1934,7 +1934,10 @@ class BokehOperator:
         self._fetch_then(
             partial(self.dataAPI.get_platemap_plateid, plate_id),
             lambda pmdata: self.get_sample_infos(
-                self._samples_from_pm([platex], [platey], pmdata), sender
+                self._samples_from_pm([platex], [platey], pmdata),
+                sender,
+                pmdata=pmdata,
+                fetched_for=plate_id,
             ),
         )
 
@@ -2935,8 +2938,15 @@ cb_obj.stylesheets = [
 
         return private_input, param_input
 
-    def get_sample_infos(self, PMnum: Optional[list] = None, sender=None):
-        """Update sample-related widgets and the highlighted marker on the plate map for ``PMnum``."""
+    def get_sample_infos(
+        self, PMnum: Optional[list] = None, sender=None, pmdata=None, fetched_for=None
+    ):
+        """Update sample-related widgets and the highlighted marker on the plate map for ``PMnum``.
+
+        ``pmdata``, when given, is used instead of a plate-API call (a caller
+        that already fetched it in a thread passes it, with the plate id it
+        fetched for; if the box has changed since, the apply is skipped).
+        """
         if self.dataAPI is None:
             return False
 
@@ -2961,7 +2971,10 @@ cb_obj.stylesheets = [
                 plate_id = int(input_plate_id.value)
             except ValueError:
                 return False
-            pmdata = self.dataAPI.get_platemap_plateid(plate_id)
+            if pmdata is None:
+                pmdata = self.dataAPI.get_platemap_plateid(plate_id)
+            elif fetched_for is not None and fetched_for != plate_id:
+                return False
             buf = ""
             if PMnum is not None and pmdata:
                 if PMnum[0] is not None:  # need to check as this can also happen

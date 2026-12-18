@@ -8,6 +8,8 @@ needs a platemap.
 import asyncio
 from typing import Any
 
+import pytest
+
 from helao.core.tests._plate_photo_fakes import FakePlateAPI, serving, top_row_red
 from helao.ui.reflex import composition
 from helao.ui.reflex import plate_photo as rpp
@@ -341,6 +343,8 @@ class _FakeCompositionState:
     retrieve = composition.CompositionState.retrieve.fn  # type: ignore[attr-defined]
     _load_photos = composition.CompositionState._load_photos
     _underlay_arg = composition.CompositionState._underlay_arg
+    _chosen_photo = composition.CompositionState._chosen_photo
+    _prefetch_photo = composition.CompositionState._prefetch_photo
     _redraw_photo = composition.CompositionState._redraw_photo
     set_photo_choice = composition.CompositionState.set_photo_choice.fn  # type: ignore[attr-defined]
 
@@ -364,14 +368,14 @@ def test_plot_clears_the_previous_charts_on_a_platemap_less_reload() -> None:
     state.unit_choice = "net_counts"
     state.vertex_a, state.vertex_b, state.vertex_c = "Co.K", "Y.K", "Pt.L"
 
-    state.plot()
+    asyncio.run(state.plot())
     assert state.map_url != ""
     assert state._plotted != []
     assert state._plotted_xs != []
 
     # The next retrieve: a plate whose platemap did not load.
     state._pm_rows = []
-    state.plot()
+    asyncio.run(state.plot())
     assert state.map_url == ""
     assert state.map_spec == {}
     assert state.map_layout == ""
@@ -392,7 +396,7 @@ def test_plot_clears_the_selected_sample_when_the_new_grouping_excludes_it() -> 
     state.transition_choice = "Co.K"
     state.unit_choice = "net_counts"
     state.vertex_a, state.vertex_b, state.vertex_c = "Co.K", "Y.K", "Pt.L"
-    state.plot()
+    asyncio.run(state.plot())
 
     # Simulate a prior selection, as `_select` would have set it.
     state.selected_label = "legacy__solid__10244_42   sample 42   post_anneal"
@@ -400,7 +404,7 @@ def test_plot_clears_the_selected_sample_when_the_new_grouping_excludes_it() -> 
     state.spec_spec, state.spec_url, state.spec_layout = {"a": 1}, "u", "l"
 
     state.run_use_choice = "no-such-run-use"
-    state.plot()
+    asyncio.run(state.plot())
 
     assert state.status == "nothing matches this grouping"
     assert state.map_url == ""
@@ -826,12 +830,12 @@ def test_point_size_slider_resizes_markers_and_keeps_the_selection() -> None:
     state._pm_rows = PM_ROWS
     state.transition_choice, state.unit_choice = "Co.K", "net_counts"
     state.vertex_a, state.vertex_b, state.vertex_c = "Co.K", "Y.K", "Pt.L"
-    state.plot()
+    asyncio.run(state.plot())
     assert state.map_spec["traces"][0]["size"]["size"] == 4.0
     state.selected_label = "sample 1"
 
     before = (state.map_layout, state.tern_layout)
-    state.set_point_scale([8.0])
+    asyncio.run(state.set_point_scale([8.0]))
     # A new layout token makes the browser rebuild rather than update in place.
     assert state.map_layout != before[0] and state.tern_layout != before[1]
     assert state.map_spec["traces"][0]["size"]["size"] == 32.0
@@ -839,8 +843,31 @@ def test_point_size_slider_resizes_markers_and_keeps_the_selection() -> None:
     assert samples["size"]["size"] == 32.0
     assert state.selected_label == "sample 1"  # a resize is not a re-plot
 
-    state.set_point_scale([20.0])  # clamped to 8x
+    asyncio.run(state.set_point_scale([20.0]))  # clamped to 8x
     assert state.point_scale == composition.MAX_POINT_SCALE
+
+
+@pytest.mark.parametrize("redraw", ["plot", "set_point_scale"])
+def test_a_redraw_refetches_an_evicted_photo_first(redraw) -> None:
+    """The image cache keeps 8 photos; a redraw of the map must refetch an
+    evicted one off the loop rather than ask for a re-select that cannot fire."""
+    state = _FakeCompositionState()
+    state._records = RECORDS
+    state._pm_rows = PM_ROWS
+    state.transition_choice, state.unit_choice = "Co.K", "net_counts"
+    state.vertex_a, state.vertex_b, state.vertex_c = "Co.K", "Y.K", "Pt.L"
+    fetched = []
+
+    async def prefetch():
+        fetched.append(redraw)
+
+    state._prefetch_photo = prefetch  # type: ignore[method-assign]
+    if redraw == "plot":
+        asyncio.run(state.plot())
+    else:
+        state.map_url = "x"
+        asyncio.run(state.set_point_scale([2.0]))
+    assert fetched == [redraw]
 
 
 def test_clicked_samples_get_rings_in_their_spectrum_colours(monkeypatch) -> None:
@@ -854,7 +881,7 @@ def test_clicked_samples_get_rings_in_their_spectrum_colours(monkeypatch) -> Non
     state._pm_rows = PM_ROWS
     state.transition_choice, state.unit_choice = "Co.K", "net_counts"
     state.vertex_a, state.vertex_b, state.vertex_c = "Co.K", "Y.K", "Pt.L"
-    state.plot()
+    asyncio.run(state.plot())
 
     def rings(spec):
         return [
@@ -881,7 +908,7 @@ def test_clicked_samples_get_rings_in_their_spectrum_colours(monkeypatch) -> Non
     assert [c for c, _ in rings(state.map_spec)] == spectrum_colours()
     assert len(rings(state.map_spec)) == 1
 
-    state.plot()  # a new plot clears the selection and its rings
+    asyncio.run(state.plot())  # a new plot clears the selection and its rings
     assert rings(state.map_spec) == []
 
 
@@ -892,24 +919,25 @@ def _kinds(spec) -> list:
 def test_choosing_a_photo_redraws_the_map_over_it_and_off_removes_it(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(rpp, "_plate_api", lambda: serving(top_row_red()))
+    api = serving(top_row_red())
+    monkeypatch.setattr(rpp, "_plate_api", lambda: api)
     state = _FakeCompositionState()
     state._records = RECORDS
     state._pm_rows = PM_ROWS
     state.transition_choice, state.unit_choice = "Co.K", "net_counts"
     state.vertex_a, state.vertex_b, state.vertex_c = "Co.K", "Y.K", "Pt.L"
-    state.plot()
+    asyncio.run(state.plot())
     assert "heatmap" not in _kinds(state.map_spec)
     state.selected_label = "sample 1"
 
     state._load_photos(10244)
-    state.set_photo_choice(state.photo_options[1])
+    asyncio.run(state.set_photo_choice(state.photo_options[1]))
     assert _kinds(state.map_spec)[:2] == ["heatmap", "scatter"]
     # The ternary is not a plate map and never carries the photo.
     assert "heatmap" not in _kinds(state.tern_spec)
     assert state.selected_label == "sample 1"  # a redraw, not a re-plot
 
-    state.set_photo_choice("off")
+    asyncio.run(state.set_photo_choice("off"))
     assert "heatmap" not in _kinds(state.map_spec)
 
 

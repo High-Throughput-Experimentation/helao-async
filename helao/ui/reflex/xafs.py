@@ -107,34 +107,43 @@ class XafsState(SpectraPageState, rx.State):
         return self.x_unit
 
     @rx.event
-    def set_x(self, value: str):
+    async def set_x(self, value: str):
         self.x_choice = value
-        self._repair()
+        await self._repair()
 
     @rx.event
-    def set_y(self, value: str):
+    async def set_y(self, value: str):
         self.y_choice = value
-        self._repair()
+        await self._repair()
 
-    def _repair(self) -> None:
-        """Re-pair the loaded arrays after an x or y change; no refetch."""
+    async def _repair(self) -> None:
+        """Re-pair the loaded arrays after an x or y change; no refetch.
+
+        The re-pair (a sort and a cache write per analysis) and the stack run
+        in a worker thread (off-loop IO spec 9).
+        """
         self.x_unit = unit_of(self.x_choice)
         if not self._base:
             return
-        self._loaded = xafs.with_series(self._base, self.x_choice, self.y_choice)
+        base = [getattr(r, "__wrapped__", r) for r in self._base]
+        x_choice, y_choice = self.x_choice, self.y_choice
+
+        def _pair():
+            loaded = xafs.with_series(base, x_choice, y_choice)
+            return loaded, spectra.stack_for(loaded)[0]
+
+        loaded, grid = await asyncio.to_thread(_pair)
+        self._loaded = loaded
         if not self._loaded:
-            self.error = (
-                f"no loaded analysis has both {self.x_choice} and {self.y_choice}"
-            )
+            self.error = f"no loaded analysis has both {x_choice} and {y_choice}"
             return
         self.error = ""
         # Keep the clicked samples, now keyed by the new pair.
-        pair = f"{self.x_choice}|{self.y_choice}"
+        pair = f"{x_choice}|{y_choice}"
         for s in self._selected:
             s["key"] = f"{s['key'].split(':', 1)[0]}:{pair}"
-        grid, _stack, _kept = spectra.stack_for(self._loaded)
         self._fit_window(grid)
-        self._redraw()
+        await self._redraw()
 
     @rx.event
     def set_run_use(self, value: str):

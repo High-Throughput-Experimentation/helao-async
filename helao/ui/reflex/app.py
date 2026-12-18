@@ -141,6 +141,7 @@ from helao.ui.reflex.operator import (
     OperatorPlateState,
     OperatorQueueState,
     OperatorSpecState,
+    prewarm_libraries as prewarm_operator_libraries,
 )
 from helao.ui.reflex.operator import build_page as operator_page
 from helao.ui.reflex.uvvis import UvvisState
@@ -1024,10 +1025,14 @@ def build_app(world_cfg: dict, server_key: str):
         quiet_connection_reset(asyncio.get_running_loop())
         registry.start()
         start_feed()
+        # Off the loop (off-loop IO spec 9): the first /operator session would
+        # otherwise import every library inside its backend build.
+        warm = asyncio.create_task(prewarm_operator_libraries())
         LOGGER.info(f"reflex ingest started for targets: {registry.targets()}")
         try:
             yield
         finally:
+            warm.cancel()
             try:
                 await stop_feed()
             finally:

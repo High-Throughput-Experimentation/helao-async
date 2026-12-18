@@ -501,14 +501,16 @@ class CompositionState(PlatePhotoState, rx.State):
         return plots.DEFAULT_POINT_SIZE * self.point_scale
 
     @rx.event
-    def set_point_scale(self, value: list[float]):
+    async def set_point_scale(self, value: list[float]):
         """Resize markers on the charts already drawn, keeping the selection.
 
         Not a re-`plot()`: that clears the selected sample and its spectra,
-        which a marker-size change has no reason to touch.
+        which a marker-size change has no reason to touch. Async so a photo the
+        image cache evicted is refetched off the loop before the redraw.
         """
         scale = float(value[0]) if value else 1.0
         self.point_scale = min(max(scale, 1.0), MAX_POINT_SCALE)
+        await self._prefetch_photo()
         self.version += 1
         self._redraw_charts()
 
@@ -528,8 +530,12 @@ class CompositionState(PlatePhotoState, rx.State):
         self._draw_map(records)
         self._draw_composition(records)
 
-    def _redraw_photo(self) -> None:
-        """PlatePhotoState's hook: a photo or opacity change keeps the selection."""
+    async def _redraw_photo(self) -> None:
+        """PlatePhotoState's hook: a photo or opacity change keeps the selection.
+
+        The photo is already in the image cache (``_prefetch_photo``), so this
+        draw stays on the loop and does no network or decode work.
+        """
         self.version += 1
         self._redraw_charts()
 
@@ -649,9 +655,14 @@ class CompositionState(PlatePhotoState, rx.State):
             )
 
     @rx.event
-    def plot(self, _tick: str = ""):
-        """Render the plate map and the ternary diagram from the selections."""
+    async def plot(self, _tick: str = ""):
+        """Render the plate map and the ternary diagram from the selections.
+
+        Async: a chosen photo the image cache evicted is refetched off the loop
+        first.
+        """
         self.error = ""
+        await self._prefetch_photo()
         # Cleared unconditionally, before either early return below: a plate
         # with no platemap (``_draw_map`` returns early) or a grouping with no
         # matching records must not leave the previous plot's chart and

@@ -102,6 +102,7 @@ class _PageFake:
         self.plate_id = "10197"
         self.error = self.status = ""
         self.run_use_choice = grouping.ALL
+        self.version = 0
         self.photo_options = ["off"]
         self.photo_choice = "off"
         self.photo_note = ""

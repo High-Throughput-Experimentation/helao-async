@@ -16,6 +16,8 @@ nothing.
 
 from __future__ import annotations
 
+import asyncio
+
 import reflex as rx
 
 from helao.helpers import helao_logging as logging
@@ -68,6 +70,24 @@ def list_photos(plate_id: int) -> tuple[list, str]:
     return photos, ""
 
 
+def fetch_underlay(chosen):
+    """``(underlay, note)`` for the chosen ``Underlay``. Never raises.
+
+    ``((rgba, extent), "")`` on success, ``(None, why)`` when the fetch or decode
+    fails, ``(None, None)`` with no photo chosen (a ``None`` note means leave the
+    note alone). Blocking on a cache miss (an S3 GET and a PIL decode), so pages
+    call it through ``asyncio.to_thread``.
+    """
+    if chosen is None:
+        return None, None
+    try:
+        rgba = plate_photo.load_image(_plate_api(), chosen)
+    except Exception as exc:
+        LOGGER.warning(f"could not read wafer photo {chosen.image_s3_uri}: {exc}")
+        return None, f"wafer photo '{chosen.label}' could not be read: {exc}"
+    return (rgba, chosen.extent), ""
+
+
 class PlatePhotoState(rx.State, mixin=True):
     """Which wafer photo, if any, the plate map draws underneath."""
 
@@ -81,7 +101,7 @@ class PlatePhotoState(rx.State, mixin=True):
     #: Backend only: the plate's ``Underlay`` records, in dropdown order.
     _photos: list = []
 
-    def _redraw_photo(self) -> None:
+    async def _redraw_photo(self) -> None:
         """Redraw the map; each page supplies its own."""
         raise NotImplementedError(
             f"{type(self).__name__} mixes in PlatePhotoState but defines no "
@@ -101,43 +121,71 @@ class PlatePhotoState(rx.State, mixin=True):
         self._photos = photos
         self.photo_options = [PHOTO_OFF] + [u.label for u in photos]
 
-    def _underlay_arg(self):
-        """``(rgba, extent)`` for the chosen photo, or ``None``.
-
-        A failed fetch or decode leaves the map drawn without a photo and says
-        which photo and why in ``photo_note``.
-        """
+    def _chosen_photo(self):
+        """The chosen ``Underlay``, or ``None`` with the photo off or stale."""
         if self.photo_choice == PHOTO_OFF:
             return None
         chosen = next((u for u in self._photos if u.label == self.photo_choice), None)
+        # Unwrapped from Reflex's MutableProxy: it may cross into a thread.
+        return getattr(chosen, "__wrapped__", chosen)
+
+    def _underlay_arg(self):
+        """``(rgba, extent)`` for the chosen photo if already fetched, or ``None``.
+
+        Never fetches: this runs inside a draw on the event loop. The photo
+        handlers fetch first (``_prefetch_photo``), so a miss means the image
+        cache dropped it since (a redraw that can prefetch does so first); the map is drawn without it and the note says so.
+        """
+        chosen = self._chosen_photo()
         if chosen is None:
             return None
-        try:
-            rgba = plate_photo.load_image(_plate_api(), chosen)
-        except Exception as exc:
-            LOGGER.warning(f"could not read wafer photo {chosen.image_s3_uri}: {exc}")
-            self.photo_note = f"wafer photo '{chosen.label}' could not be read: {exc}"
+        rgba = plate_photo.cached_image(_plate_api(), chosen)
+        if rgba is None:
+            if not self.photo_note:
+                self.photo_note = (
+                    f"wafer photo '{chosen.label}' is not loaded; "
+                    f"switch the photo off and back on to draw it"
+                )
             return None
         self.photo_note = ""
         return rgba, chosen.extent
 
+    async def _prefetch_photo(self) -> None:
+        """Fetch the chosen photo into the image cache in a worker thread.
+
+        Foreground handlers only (Reflex holds the state lock across the await).
+        A failed read puts its reason in ``photo_note``.
+        """
+        chosen = self._chosen_photo()
+        if chosen is None:
+            return
+        _underlay, note = await asyncio.to_thread(fetch_underlay, chosen)
+        if note:
+            self.photo_note = note
+
     @rx.event
-    def set_photo_choice(self, value: str):
-        """Draw the chosen photo (or none) under the map."""
+    async def set_photo_choice(self, value: str):
+        """Draw the chosen photo (or none) under the map.
+
+        Async so the photo's S3 read and decode run in a worker thread
+        (off-loop IO spec 9); foreground, so the redraw sees this choice.
+        """
         self.photo_choice = value if value in self.photo_options else PHOTO_OFF
         if self._photos:
             # Clears a previous photo's read error; "no notes" and "no API"
             # notes only occur with nothing to choose, so they stay.
             self.photo_note = ""
-        self._redraw_photo()
+        await self._prefetch_photo()
+        await self._redraw_photo()
 
     @rx.event
-    def set_photo_opacity(self, value: list[float]):
+    async def set_photo_opacity(self, value: list[float]):
         """Bound to the slider's ``on_value_commit``, so a drag redraws once."""
         opacity = float(value[0]) if value else plots.UNDERLAY_OPACITY
         self.photo_opacity = min(max(opacity, 0.0), 1.0)
         if self.photo_choice != PHOTO_OFF:
-            self._redraw_photo()
+            await self._prefetch_photo()
+            await self._redraw_photo()
 
 
 def photo_controls(S):

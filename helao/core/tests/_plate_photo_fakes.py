@@ -119,13 +119,18 @@ class FakePhotoState:
         for name in (
             "_load_photos",
             "_underlay_arg",
+            "_chosen_photo",
+            "_prefetch_photo",
             "set_photo_choice",
             "set_photo_opacity",
         ):
-            fn = getattr(rpp.PlatePhotoState, name)
-            setattr(self, name, types.MethodType(fn, self))
+            fn = getattr(rpp.PlatePhotoState, name, None)
+            if fn is not None:
+                # @rx.event wraps a mixin's handlers in an EventHandler too;
+                # .fn is the plain function.
+                setattr(self, name, types.MethodType(getattr(fn, "fn", fn), self))
 
-    def _redraw_photo(self):
+    async def _redraw_photo(self):
         self.redraws += 1
 
 

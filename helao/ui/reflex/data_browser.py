@@ -24,10 +24,12 @@ __all__ = [
     "is_numeric",
     "summary_rows",
     "dataset_rows",
+    "rebuild_chart",
     "BrowserState",
     "build_page",
 ]
 
+import asyncio
 import threading
 
 import reflex as rx
@@ -255,6 +257,34 @@ def dataset_rows(ds):
     return headers, [[str(ds.data[h][i]) for h in headers] for i in range(length)]
 
 
+def rebuild_chart(datasets, xcol: str, ycol: str, kind: str, panel_id: str, version):
+    """Downsample, publish and summarise the selected datasets.
+
+    Blocking (whole-dataset numpy work and the chart's buffer build), so the
+    page runs it through ``asyncio.to_thread``. Every argument is a plain value
+    copied off the state on the loop.
+
+    Returns:
+        dict: ``version``, ``payload`` (a ``plots.ChartPayload``), ``summary``
+        (table rows) and ``unplottable`` (``[(label, why)]``).
+    """
+    series, unplottable = chart_series(datasets, xcol, ycol, DEFAULT_MAX_POINTS)
+    payload = plots.traces(
+        series,
+        kind=kind,
+        x_label=xcol,
+        y_label=ycol,
+        panel_id=panel_id,
+        version=version,
+    )
+    return {
+        "version": version,
+        "payload": payload,
+        "summary": summary_rows(datasets, xcol, ycol),
+        "unplottable": unplottable,
+    }
+
+
 def _config_root() -> str:
     """HELAO output root from the installed global config."""
     from helao.helpers import config_loader
@@ -342,22 +372,22 @@ class BrowserState(rx.State):
         self.date_end = value
 
     @rx.event
-    def on_trace_kind(self, value: str):
+    async def on_trace_kind(self, value: str):
         """Switch between line and scatter."""
         self.trace_kind = value
-        self._rebuild()
+        await self._rebuild()
 
     @rx.event
-    def on_xcol(self, value: str):
+    async def on_xcol(self, value: str):
         """Choose the x column."""
         self.xcol = value
-        self._rebuild()
+        await self._rebuild()
 
     @rx.event
-    def on_ycol(self, value: str):
+    async def on_ycol(self, value: str):
         """Choose the y column."""
         self.ycol = value
-        self._rebuild()
+        await self._rebuild()
 
     @rx.event
     def on_filter(self, value: str):
@@ -396,7 +426,10 @@ class BrowserState(rx.State):
             source, start, end = self.source, self.date_start, self.date_end
             token = self.router.session.client_token
 
-        df, error = scan_index(root, source, start.strip() or None, end.strip() or None)
+        # Off the loop (off-loop IO spec 9): the walk reads every record.
+        df, error = await asyncio.to_thread(
+            scan_index, root, source, start.strip() or None, end.strip() or None
+        )
 
         async with self:
             self.scanning = False
@@ -422,8 +455,11 @@ class BrowserState(rx.State):
             token = self.router.session.client_token
             positions = list(self.selected_positions)
             query = self.index_filter
-        df = filter_index(INDEX_CACHE.get(token), query)
-        datasets, skipped = load_positions(df, positions)
+        cached = INDEX_CACHE.get(token)
+        # Off the loop (off-loop IO spec 9): each dataset is a whole-file read.
+        datasets, skipped = await asyncio.to_thread(
+            lambda: load_positions(filter_index(cached, query), positions)
+        )
 
         async with self:
             self._datasets = self._datasets + datasets
@@ -435,15 +471,18 @@ class BrowserState(rx.State):
                 else ""
             )
             self._refresh_axes()
-            self._rebuild()
+            args = self._rebuild_args()
+        built = await asyncio.to_thread(rebuild_chart, *args)
+        async with self:
+            self._apply_rebuild(built)
 
     @rx.event
-    def clear_plot(self):
+    async def clear_plot(self):
         """Drop every selected dataset."""
         self._datasets = []
         self.error = ""
         self._refresh_axes()
-        self._rebuild()
+        await self._rebuild()
 
     @rx.event
     def on_unmount(self):
@@ -482,29 +521,46 @@ class BrowserState(rx.State):
                 else self.axis_choices[0]
             )
 
-    def _rebuild(self):
-        """Recompute the chart payload and the summary table."""
-        series, unplottable = chart_series(
-            self._datasets, self.xcol, self.ycol, DEFAULT_MAX_POINTS
-        )
+    def _rebuild_args(self) -> tuple:
+        """Bump the chart version and copy what a rebuild reads.
+
+        Call with the state lock held. The datasets are unwrapped from Reflex's
+        ``MutableProxy`` so only plain objects cross into the worker thread.
+        """
         self.version += 1
-        payload = plots.traces(
-            series,
-            kind=self.trace_kind,
-            x_label=self.xcol,
-            y_label=self.ycol,
-            panel_id=self.panel_key(),
-            version=self.version,
+        datasets = [getattr(d, "__wrapped__", d) for d in self._datasets]
+        return (
+            datasets,
+            self.xcol,
+            self.ycol,
+            self.trace_kind,
+            self.panel_key(),
+            self.version,
         )
+
+    def _apply_rebuild(self, built: dict) -> None:
+        """Assign a finished rebuild, unless a later one started since."""
+        if built["version"] != self.version:
+            return
+        payload = built["payload"]
         self.chart_spec = payload.spec
         self.chart_url = payload.buffer_url
         self.chart_layout = payload.layout
-        self.summary_view = summary_rows(self._datasets, self.xcol, self.ycol)
+        self.summary_view = built["summary"]
         self.status = f"{len(self._datasets)} dataset(s) selected"
         # Said out loud: a dataset that silently never appears on the chart is
         # indistinguishable from a broken plot.
-        if unplottable:
-            self.error = "; ".join(f"{lbl}: {why}" for lbl, why in unplottable)
+        if built["unplottable"]:
+            self.error = "; ".join(f"{lbl}: {why}" for lbl, why in built["unplottable"])
+
+    async def _rebuild(self) -> None:
+        """Recompute the chart and summary table in a worker thread.
+
+        Foreground handlers only: Reflex holds the tab's state lock across the
+        await, so the copy and the assignment see the same state.
+        """
+        built = await asyncio.to_thread(rebuild_chart, *self._rebuild_args())
+        self._apply_rebuild(built)
 
 
 def build_page():

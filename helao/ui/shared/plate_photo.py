@@ -16,8 +16,9 @@ app and usable by either UI stack.
 
 from __future__ import annotations
 
-import functools
 import json
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
@@ -29,6 +30,7 @@ __all__ = [
     "NOTE_KIND",
     "UNDERLAY_MAX_PX",
     "Underlay",
+    "cached_image",
     "load_image",
     "parse_note",
     "split_s3_uri",
@@ -181,26 +183,59 @@ def split_s3_uri(uri: str) -> tuple:
     return bucket, key
 
 
+#: Decoded photos, least recently used first; bounded by IMAGE_CACHE_SIZE.
+#: A dict under a lock rather than functools.lru_cache, so cached_image can
+#: answer without fetching.
+_IMAGES: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
+_IMAGES_LOCK = threading.Lock()
+
+
+def _image_key(plate_api, underlay: Underlay, max_px) -> tuple:
+    # created_at is in the key: a re-post overwrites the same S3 key.
+    return (plate_api, underlay.image_s3_uri, int(max_px), underlay.created_at)
+
+
+def cached_image(plate_api, underlay: Underlay, max_px: int = UNDERLAY_MAX_PX):
+    """The photo if :func:`load_image` already holds it, else ``None``.
+
+    Never fetches, so code on an event loop may call it; on ``None``, fetch with
+    :func:`load_image` in a worker thread.
+    """
+    key = _image_key(plate_api, underlay, max_px)
+    with _IMAGES_LOCK:
+        if key in _IMAGES:
+            _IMAGES.move_to_end(key)
+        return _IMAGES.get(key)
+
+
 def load_image(plate_api, underlay: Underlay, max_px: int = UNDERLAY_MAX_PX):
     """The photo as a read-only ``(rows, cols, 4)`` uint8 RGBA array.
 
     Fetched with the plate API's own credentialed loader and downsampled with
     an area filter so the longer edge is at most *max_px* (never upscaled).
     Cached per ``(plate_api, image_s3_uri, max_px, created_at)``, so a redraw never
-    refetches; a failure is not cached, so the next redraw retries.
+    refetches; a failure is not cached, so the next call retries. Blocking on a
+    miss (an S3 GET and a PIL decode): code on an event loop calls it through
+    ``asyncio.to_thread``.
 
     Raises:
         RuntimeError: When the plate API has no credentials loaded.
         Whatever the fetch or the decode raises.
     """
-    # created_at is in the key: a re-post overwrites the same S3 key.
-    return _fetch_rgba(
-        plate_api, underlay.image_s3_uri, int(max_px), underlay.created_at
-    )
+    hit = cached_image(plate_api, underlay, max_px)
+    if hit is not None:
+        return hit
+    rgba = _fetch_rgba(plate_api, underlay.image_s3_uri, int(max_px))
+    key = _image_key(plate_api, underlay, max_px)
+    with _IMAGES_LOCK:
+        _IMAGES[key] = rgba
+        _IMAGES.move_to_end(key)
+        while len(_IMAGES) > IMAGE_CACHE_SIZE:
+            _IMAGES.popitem(last=False)
+    return rgba
 
 
-@functools.lru_cache(maxsize=IMAGE_CACHE_SIZE)
-def _fetch_rgba(plate_api, uri: str, max_px: int, created_at: str) -> np.ndarray:
+def _fetch_rgba(plate_api, uri: str, max_px: int) -> np.ndarray:
     loader = getattr(plate_api, "loader", None)
     if loader is None:
         raise RuntimeError("the plate API has no credentials loaded")

@@ -85,3 +85,62 @@ def test_default_with_quote_is_passed_as_data_not_spliced_into_js():
     ]
     assert cbs and cbs[0].args["def_val"] == "it's `x`"
     assert "it's" not in cbs[0].code
+
+
+def test_a_plate_map_tap_fetches_the_platemap_once_off_the_loop():
+    """Spec 9: the tap fetched the platemap in a thread, then get_sample_infos
+    fetched it again, synchronously, in the next-tick callback on the loop."""
+    import threading
+
+    pm = [{"x": 0.0, "y": 0.0, "code": 1, **{k: 0 for k in "ABCDEFGH"}}]
+    calls = []
+
+    def fetch(_plate_id):
+        calls.append(threading.get_ident())
+        return pm
+
+    op, sender, ticks = _sample_op("6284", pm)
+    op.dataAPI = SimpleNamespace(get_platemap_plateid=fetch)
+    queued = threading.Event()
+
+    def next_tick(cb):
+        ticks.append(cb)
+        queued.set()
+
+    op.vis.doc.add_next_tick_callback = next_tick
+    op.callback_clicked_pmplot(SimpleNamespace(x=0.0, y=0.0), sender)
+    assert queued.wait(5), "the platemap never reached the next-tick queue"
+    ticks.pop(0)()  # the apply, as the document runs it on the loop
+    assert len(calls) == 1, "platemap fetched again inside the next-tick callback"
+    assert calls[0] != threading.get_ident()
+
+
+def _tap_then_apply(new_plate_value):
+    import threading
+
+    pm = [{"x": 0.0, "y": 0.0, "code": 1, **{k: 0 for k in "ABCDEFGH"}}]
+    op, sender, ticks = _sample_op("6284", pm)
+    queued = threading.Event()
+
+    def next_tick(cb):
+        ticks.append(cb)
+        queued.set()
+
+    op.vis.doc.add_next_tick_callback = next_tick
+    op.callback_clicked_pmplot(SimpleNamespace(x=0.0, y=0.0), sender)
+    assert queued.wait(5)
+    if new_plate_value is not None:
+        sender.value = new_plate_value  # the user retyped the box meanwhile
+    queued.clear()
+    ticks.pop(0)()
+    return ticks
+
+
+def test_a_tap_applies_when_the_plate_id_is_unchanged():
+    assert _tap_then_apply(None), "control: the apply queues its widget updates"
+
+
+def test_a_tap_fetched_for_another_plate_is_not_applied():
+    """The platemap was fetched for the plate id at tap time; applying it after
+    the box changed would fill sample info from the wrong plate."""
+    assert _tap_then_apply("9999") == []

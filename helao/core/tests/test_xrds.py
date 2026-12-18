@@ -168,9 +168,8 @@ class _FakeXrdsState:
     for _name in ("X_LABEL", "Y_LABEL", "Y_NAME", "X_UNIT", "STATS_RANGE", "DECIMALS"):
         locals()[_name] = getattr(page.XrdsState, _name)
     _draw = page.XrdsState._draw
-    _draw_map = page.XrdsState._draw_map
-    _draw_histogram = page.XrdsState._draw_histogram
-    _draw_spectra = page.XrdsState._draw_spectra
+    _draw_input = getattr(page.XrdsState, "_draw_input", None)
+    _apply_drawn = getattr(page.XrdsState, "_apply_drawn", None)
     _window_label = page.XrdsState._window_label
     _x_label = page.XrdsState._x_label
     _y_label = page.XrdsState._y_label
@@ -179,6 +178,7 @@ class _FakeXrdsState:
     _redraw = page.XrdsState._redraw
     on_map_select = page.XrdsState.on_map_select.fn  # type: ignore[attr-defined]
     _underlay_arg = page.XrdsState._underlay_arg
+    _chosen_photo = page.XrdsState._chosen_photo
 
 
 def test_patterns_of_both_types_cache_apart_and_plot_by_two_theta() -> None:
@@ -189,11 +189,11 @@ def test_patterns_of_both_types_cache_apart_and_plot_by_two_theta() -> None:
         spectra.store(r.spectrum_key, TTH, TTH * r.sample_no * scale)
     bkgsub = [r for r in records if r.file_type == BKGSUB]
     state = _FakeXrdsState(bkgsub)
-    state._draw()
+    asyncio.run(state._draw())
     axes = {a["id"]: a.get("label") for a in state.spec_spec["axes"].values()}
     assert axes == {"x": "twotheta_deg", "y": "intensity_au"}
     assert state.map_spec["colorbar"]["label"] == "mean intensity 30.00-31.00 deg"
-    state.on_map_select({"x": 2.0, "y": 0.0})  # sample 2, bkgsub: y = tth
+    asyncio.run(state.on_map_select({"x": 2.0, "y": 0.0}))  # sample 2, bkgsub: y = tth
     rows = dict(map(tuple, state.detail_rows[1:]))
     assert rows["window mean (30.00-31.00 deg)"] == "30.5"
     assert rows["min (window)"] == "30" and rows["max (window)"] == "31"

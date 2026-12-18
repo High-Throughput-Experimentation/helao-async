@@ -44,6 +44,29 @@ def _page(limit: Optional[int], offset: int) -> dict:
     return params
 
 
+def import_operator_libraries(world_cfg: dict, helaodirs) -> tuple:
+    """``(experiment_lib, experiment_codehash, sequence_lib, sequence_codehash)``.
+
+    Blocking the first time: it imports every library module the config names.
+    ``import_autolibs`` caches the result per process, so both operator UIs call
+    this in a worker thread at startup (``prewarm``) and every later backend
+    build hits the cache.
+    """
+    exp_lib, exp_hash, _ = import_autolibs(
+        world_config_dict=world_cfg,
+        lib_dir=None,
+        user_lib_dir=helaodirs.user_exp,
+        lib_type="experiment",
+    )
+    seq_lib, seq_hash, _ = import_autolibs(
+        world_config_dict=world_cfg,
+        lib_dir=None,
+        user_lib_dir=helaodirs.user_seq,
+        lib_type="sequence",
+    )
+    return exp_lib, exp_hash, seq_lib, seq_hash
+
+
 class RemoteBackend:
     """Backend that drives a remote orchestrator over its HTTP endpoints.
 
@@ -63,18 +86,12 @@ class RemoteBackend:
         self.poll_interval = poll_interval
         self._dispatch = async_private_dispatcher
 
-        self.experiment_lib, self.experiment_codehash, _ = import_autolibs(
-            world_config_dict=vis.world_cfg,
-            lib_dir=None,
-            user_lib_dir=vis.helaodirs.user_exp,
-            lib_type="experiment",
-        )
-        self.sequence_lib, self.sequence_codehash, _ = import_autolibs(
-            world_config_dict=vis.world_cfg,
-            lib_dir=None,
-            user_lib_dir=vis.helaodirs.user_seq,
-            lib_type="sequence",
-        )
+        (
+            self.experiment_lib,
+            self.experiment_codehash,
+            self.sequence_lib,
+            self.sequence_codehash,
+        ) = import_operator_libraries(vis.world_cfg, vis.helaodirs)
         self._step_flags = {"actions": False, "experiments": False, "sequences": False}
         self._wss = None
         self._ws_task = None

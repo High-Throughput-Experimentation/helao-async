@@ -74,6 +74,18 @@ from helao.helpers.launcher_bootstrap import (
 from helao.helpers.parent_death import arm_parent_death_signal
 from helao.hexagon.app.ui_host import bokeh_tls_kwargs, on_loop_thread
 
+
+def schedule_prewarm(app_module, io_loop, config, server_key) -> None:
+    """Run the app module's optional ``prewarm`` coroutine on the server loop.
+
+    Off the loop's page loads, before the first one (off-loop IO spec 9).
+    Tornado runs a coroutine callback to completion on the server loop.
+    """
+    prewarm = getattr(app_module, "prewarm", None)
+    if prewarm is not None:
+        io_loop.add_callback(prewarm, config, server_key)
+
+
 if __name__ == "__main__":
     # Die with launch.py rather than orphaning and holding this server's port if
     # the launcher is SIGKILLed. Linux-only and a no-op elsewhere; must run
@@ -177,6 +189,7 @@ if __name__ == "__main__":
     )
     LOGGER.info(f"started {server_key} {bokehapp}")
     bokehapp.start()
+    schedule_prewarm(app_module, bokehapp.io_loop, CONFIG, server_key)
     if launch_browser:
         # Bokeh's Server.show hardcodes http://; open the scheme this server
         # actually serves.

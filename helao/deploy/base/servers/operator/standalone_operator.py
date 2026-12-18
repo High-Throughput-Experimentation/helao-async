@@ -1,9 +1,15 @@
-__all__ = ["makeBokehApp"]
+__all__ = ["makeBokehApp", "prewarm"]
+
+import asyncio
 
 from helao.ui.bokeh.operator import BokehOperator
-from helao.ui.shared.operator.orch_backend import RemoteBackend
+from helao.ui.shared.operator.orch_backend import (
+    RemoteBackend,
+    import_operator_libraries,
+)
 from helao.ui.bokeh.vis import HelaoVis
 from helao.helpers import helao_logging as logging
+from helao.helpers.helao_dirs import helao_dirs
 
 LOGGER = logging.make_logger(__file__) if logging.LOGGER is None else logging.LOGGER
 
@@ -33,3 +39,21 @@ def makeBokehApp(doc, confPrefix, server_key, helao_repo_root):
     )
     doc.operator = BokehOperator(app.vis, backend)
     return doc
+
+
+async def prewarm(world_cfg: dict, server_key: str) -> None:
+    """Import the experiment and sequence libraries in a worker thread.
+
+    ``bokeh_launcher.py`` schedules this at startup. The document factory runs
+    on the server loop, so without it the first page load would import every
+    library there. ``import_autolibs`` caches per process, so the factory's own
+    ``RemoteBackend`` then hits the cache. Never raises.
+    """
+    try:
+        await asyncio.to_thread(
+            lambda: import_operator_libraries(
+                world_cfg, helao_dirs(world_cfg, server_key)
+            )
+        )
+    except Exception:
+        LOGGER.exception("operator library pre-warm failed; first page load imports")

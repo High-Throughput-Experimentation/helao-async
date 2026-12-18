@@ -18,9 +18,9 @@ from helao.ui.shared import plate_photo
 
 @pytest.fixture(autouse=True)
 def _fresh_cache():
-    plate_photo._fetch_rgba.cache_clear()
+    plate_photo._IMAGES.clear()
     yield
-    plate_photo._fetch_rgba.cache_clear()
+    plate_photo._IMAGES.clear()
 
 
 def test_parse_note_reads_the_json_after_the_first_newline():

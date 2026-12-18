@@ -22,13 +22,15 @@ Page states are ``class X(SpectraPageState, rx.State)``.
 
 from __future__ import annotations
 
-from typing import ClassVar, Optional
+import asyncio
+from dataclasses import dataclass
+from typing import Any, ClassVar, Optional
 
 import numpy as np
 import reflex as rx
 
 from helao.ui.reflex import plots
-from helao.ui.reflex.plate_photo import PlatePhotoState, photo_controls
+from helao.ui.reflex.plate_photo import PlatePhotoState, fetch_underlay, photo_controls
 from helao.ui.reflex.composition import (
     CHART_HEIGHT,
     MAX_POINT_SCALE,
@@ -75,6 +77,139 @@ def detail_rows(
         value = stats.get(name)
         rows.append([f"{name} ({where})", "-" if value is None else _fmt(value)])
     return rows
+
+
+@dataclass(frozen=True)
+class DrawInput:
+    """Everything one redraw reads, copied off the page state on the loop."""
+
+    loaded: tuple
+    pm_rows: tuple
+    #: ``({"key", "label"}, ...)``: copies of the clicked samples.
+    selected: tuple
+    wl_lo: float
+    wl_hi: float
+    point_scale: float
+    window_label: str
+    x_label: str
+    y_label: str
+    panel_key: str
+    version: int
+    #: The chosen ``Underlay``, or ``None``.
+    photo: Any
+    photo_opacity: float
+
+
+@dataclass(frozen=True)
+class Drawn:
+    """One redraw's results. ``map_payload`` is ``None`` with no platemap,
+    which leaves the map and the plotted samples as they were."""
+
+    version: int
+    map_payload: Any
+    hist_payload: Any
+    spec_payload: Any
+    plotted: tuple
+    plotted_xs: tuple
+    plotted_ys: tuple
+    #: ``None``: leave ``photo_note`` alone.
+    photo_note: Optional[str]
+
+
+def draw_charts(d: DrawInput) -> Drawn:
+    """The map, histogram and spectrum charts for one redraw.
+
+    Blocking (numpy over every loaded spectrum, three payload builds, and a
+    wafer-photo fetch on a cache miss), so pages run it through
+    ``asyncio.to_thread``.
+    """
+    grid, stack, loaded = spectra.stack_for(d.loaded)
+    means = spectra.window_means(grid, stack, d.wl_lo, d.wl_hi)
+    map_payload, plotted, xs, ys, note = _map_payload(d, loaded, means)
+    return Drawn(
+        version=d.version,
+        map_payload=map_payload,
+        hist_payload=_hist_payload(d, means),
+        spec_payload=_spec_payload(d, grid, stack, loaded),
+        plotted=tuple(plotted),
+        plotted_xs=tuple(xs),
+        plotted_ys=tuple(ys),
+        photo_note=note,
+    )
+
+
+def _map_payload(d: DrawInput, loaded, means) -> tuple:
+    if not d.pm_rows:
+        return None, (), (), (), None
+    by_sample = {row["sample_no"]: row for row in d.pm_rows}
+    kept, xs, ys, values = [], [], [], []
+    for record, mean in zip(loaded, means):
+        row = by_sample.get(record.sample_no)
+        if row is None or not np.isfinite(mean):
+            continue
+        kept.append(record)
+        xs.append(row["x"])
+        ys.append(row["y"])
+        values.append(float(mean))
+    where = {spectra.record_key(r): i for i, r in enumerate(kept)}
+    rings = [
+        (xs[where[s["key"]]], ys[where[s["key"]]], index)
+        for index, s in enumerate(d.selected)
+        if s["key"] in where
+    ]
+    underlay, note = fetch_underlay(d.photo)
+    payload = plots.scatter_map(
+        xs,
+        ys,
+        values=values or None,
+        x_label="x (mm)",
+        y_label="y (mm)",
+        value_label=d.window_label,
+        square=True,
+        colormap=WINDOW_COLORMAP,
+        colorbar=True,
+        size=plots.DEFAULT_POINT_SIZE * d.point_scale,
+        rings=rings,
+        underlay=underlay,
+        underlay_opacity=d.photo_opacity,
+        panel_id=f"{d.panel_key}-map",
+        version=d.version,
+    )
+    return payload, kept, xs, ys, note
+
+
+def _hist_payload(d: DrawInput, means):
+    return plots.histogram(
+        {d.window_label: list(means)},
+        bins=30,
+        x_label=d.window_label,
+        panel_id=f"{d.panel_key}-hist",
+        version=d.version,
+    )
+
+
+def _spec_payload(d: DrawInput, grid, stack, loaded):
+    rows = {spectra.record_key(r): i for i, r in enumerate(loaded)}
+    series = [
+        {"label": s["label"], "x": grid, "y": stack[rows[s["key"]]]}
+        for s in d.selected
+        if s["key"] in rows
+    ]
+    # Pad a zero-width window by half a grid step each side, so the band
+    # shows the one point the window mean then reads.
+    step = float(np.median(np.diff(grid))) if grid.size > 1 else 0.0
+    lo, hi = sorted((d.wl_lo, d.wl_hi))
+    if hi - lo < step:
+        lo, hi = lo - step / 2, hi + step / 2
+    return plots.spectra_over_background(
+        (grid, stack.mean(axis=0)),
+        series,
+        window=(lo, hi),
+        x_label=d.x_label,
+        y_label=d.y_label,
+        panel_id=f"{d.panel_key}-spec",
+        version=d.version,
+    )
 
 
 class SpectraPageState(PlatePhotoState, rx.State, mixin=True):
@@ -159,6 +294,7 @@ class SpectraPageState(PlatePhotoState, rx.State, mixin=True):
         self.plate_id = value
 
     def _clear_charts(self) -> None:
+        self.version += 1  # drops a draw still in its thread for the old plate
         self._loaded, self._plotted = [], []
         self._plotted_xs, self._plotted_ys = [], []
         self._selected = []
@@ -196,7 +332,8 @@ class SpectraPageState(PlatePhotoState, rx.State, mixin=True):
                 y_key=self.Y_KEY,
                 progress=_progress,
             )
-        grid, _stack, loaded = spectra.stack_for(chosen)
+        plain = [getattr(r, "__wrapped__", r) for r in chosen]
+        grid, _stack, loaded = await asyncio.to_thread(spectra.stack_for, plain)
         async with self:
             self._loaded = loaded
             if not loaded:
@@ -207,7 +344,10 @@ class SpectraPageState(PlatePhotoState, rx.State, mixin=True):
             failed = f", {failures} unreadable" if failures else ""
             self.status = f"{len(loaded)} spectra loaded{failed}"
             self.version += 1
-            self._draw()
+            todo = self._draw_input()
+        drawn = await asyncio.to_thread(draw_charts, todo)
+        async with self:
+            self._apply_drawn(drawn)
 
     def _fit_window(self, grid) -> None:
         """On a new x range, start both window edges at its midpoint."""
@@ -222,20 +362,20 @@ class SpectraPageState(PlatePhotoState, rx.State, mixin=True):
         self.wl_lo_text = f"{self.wl_lo:.{self.DECIMALS}f}"
         self.wl_hi_text = f"{self.wl_hi:.{self.DECIMALS}f}"
 
-    def _redraw(self) -> None:
+    async def _redraw(self) -> None:
         """Redraw after a window, size or selection change, keeping selection."""
         if not self._loaded:
             return
         self.version += 1
-        self._draw()
+        await self._draw()
 
-    def _redraw_photo(self) -> None:
+    async def _redraw_photo(self) -> None:
         """PlatePhotoState's hook for the three spectra pages.
 
         This mixin inherits PlatePhotoState, so this overrides its raising
         default by ordinary inheritance.
         """
-        self._redraw()
+        await self._redraw()
 
     # -- window controls ----------------------------------------------------
     # The sliders are controlled: `on_change` only moves the thumb and the
@@ -250,14 +390,18 @@ class SpectraPageState(PlatePhotoState, rx.State, mixin=True):
         self._set_window(self.wl_lo, float(value[0]))
 
     @rx.event
-    def commit_wl_lo(self, value: list[float]):
+    async def commit_wl_lo(self, value: list[float]):
+        """Commit the low window edge and redraw.
+
+        Async: the redraw runs in a worker thread (off-loop IO spec 9).
+        """
         self._set_window(float(value[0]), self.wl_hi)
-        self._redraw()
+        await self._redraw()
 
     @rx.event
-    def commit_wl_hi(self, value: list[float]):
+    async def commit_wl_hi(self, value: list[float]):
         self._set_window(self.wl_lo, float(value[0]))
-        self._redraw()
+        await self._redraw()
 
     @rx.event
     def set_wl_lo_text(self, value: str):
@@ -268,129 +412,89 @@ class SpectraPageState(PlatePhotoState, rx.State, mixin=True):
         self.wl_hi_text = value
 
     @rx.event
-    def apply_wl_text(self, _value: str = ""):
+    async def apply_wl_text(self, _value: str = ""):
         """Apply both typed edges (on blur); an unparsable one reverts."""
         lo, hi = _as_number(self.wl_lo_text), _as_number(self.wl_hi_text)
         self._set_window(
             self.wl_lo if lo is None else lo, self.wl_hi if hi is None else hi
         )
-        self._redraw()
+        await self._redraw()
 
     @rx.event
-    def set_point_scale(self, value: list[float]):
+    async def set_point_scale(self, value: list[float]):
         scale = float(value[0]) if value else 1.0
         self.point_scale = min(max(scale, 1.0), MAX_POINT_SCALE)
-        self._redraw()
+        await self._redraw()
 
     @rx.event
-    def set_overlay_spectra(self, value: bool):
+    async def set_overlay_spectra(self, value: bool):
         """Turning overlay off keeps only the most recent sample."""
         self.overlay_spectra = bool(value)
         if not self.overlay_spectra and len(self._selected) > 1:
             self._selected = self._selected[-1:]
-            self._redraw()
+            await self._redraw()
 
     # -- drawing --------------------------------------------------------------
-    def _draw(self) -> None:
-        grid, stack, loaded = spectra.stack_for(self._loaded)
-        means = spectra.window_means(grid, stack, self.wl_lo, self.wl_hi)
-        self._draw_map(loaded, means)
-        self._draw_histogram(means)
-        self._draw_spectra(grid, stack, loaded)
+    def _draw_input(self) -> DrawInput:
+        """Copy what a redraw reads. Call with the state lock held."""
+        return DrawInput(
+            loaded=tuple(getattr(r, "__wrapped__", r) for r in self._loaded),
+            pm_rows=tuple(dict(row) for row in self._pm_rows),
+            selected=tuple(dict(s) for s in self._selected),
+            wl_lo=self.wl_lo,
+            wl_hi=self.wl_hi,
+            point_scale=self.point_scale,
+            window_label=self._window_label(),
+            x_label=self._x_label(),
+            y_label=self._y_label(),
+            panel_key=self.panel_key(),
+            version=self.version,
+            photo=self._chosen_photo(),
+            photo_opacity=self.photo_opacity,
+        )
+
+    def _apply_drawn(self, drawn: Drawn) -> None:
+        """Assign a finished redraw, unless a later one started since."""
+        if drawn.version != self.version:
+            return
+        if drawn.map_payload is not None:
+            self._plotted = list(drawn.plotted)
+            self._plotted_xs = list(drawn.plotted_xs)
+            self._plotted_ys = list(drawn.plotted_ys)
+            self.map_spec, self.map_url, self.map_layout = (
+                drawn.map_payload.spec,
+                drawn.map_payload.buffer_url,
+                drawn.map_payload.layout,
+            )
+        self.hist_spec, self.hist_url, self.hist_layout = (
+            drawn.hist_payload.spec,
+            drawn.hist_payload.buffer_url,
+            drawn.hist_payload.layout,
+        )
+        self.spec_spec, self.spec_url, self.spec_layout = (
+            drawn.spec_payload.spec,
+            drawn.spec_payload.buffer_url,
+            drawn.spec_payload.layout,
+        )
+        if drawn.photo_note is not None:
+            self.photo_note = drawn.photo_note
+
+    async def _draw(self) -> None:
+        """Draw the three charts in a worker thread (off-loop IO spec 9).
+
+        Foreground handlers only: Reflex holds the tab's state lock across the
+        await, so the copy and the assignment see the same state.
+        """
+        self._apply_drawn(await asyncio.to_thread(draw_charts, self._draw_input()))
 
     def _window_label(self) -> str:
         lo, hi = sorted((self.wl_lo, self.wl_hi))
         d = self.DECIMALS
         return f"mean {self._y_name()} {lo:.{d}f}-{hi:.{d}f} {self._x_unit()}".rstrip()
 
-    def _draw_map(self, loaded, means) -> None:
-        if not self._pm_rows:
-            return
-        by_sample = {row["sample_no"]: row for row in self._pm_rows}
-        kept, xs, ys, values = [], [], [], []
-        for record, mean in zip(loaded, means):
-            row = by_sample.get(record.sample_no)
-            if row is None or not np.isfinite(mean):
-                continue
-            kept.append(record)
-            xs.append(row["x"])
-            ys.append(row["y"])
-            values.append(float(mean))
-        self._plotted, self._plotted_xs, self._plotted_ys = kept, xs, ys
-        where = {spectra.record_key(r): i for i, r in enumerate(kept)}
-        rings = [
-            (xs[where[s["key"]]], ys[where[s["key"]]], index)
-            for index, s in enumerate(self._selected)
-            if s["key"] in where
-        ]
-        payload = plots.scatter_map(
-            xs,
-            ys,
-            values=values or None,
-            x_label="x (mm)",
-            y_label="y (mm)",
-            value_label=self._window_label(),
-            square=True,
-            colormap=WINDOW_COLORMAP,
-            colorbar=True,
-            size=plots.DEFAULT_POINT_SIZE * self.point_scale,
-            rings=rings,
-            underlay=self._underlay_arg(),
-            underlay_opacity=self.photo_opacity,
-            panel_id=f"{self.panel_key()}-map",
-            version=self.version,
-        )
-        self.map_spec, self.map_url, self.map_layout = (
-            payload.spec,
-            payload.buffer_url,
-            payload.layout,
-        )
-
-    def _draw_histogram(self, means) -> None:
-        payload = plots.histogram(
-            {self._window_label(): list(means)},
-            bins=30,
-            x_label=self._window_label(),
-            panel_id=f"{self.panel_key()}-hist",
-            version=self.version,
-        )
-        self.hist_spec, self.hist_url, self.hist_layout = (
-            payload.spec,
-            payload.buffer_url,
-            payload.layout,
-        )
-
-    def _draw_spectra(self, grid, stack, loaded) -> None:
-        rows = {spectra.record_key(r): i for i, r in enumerate(loaded)}
-        series = [
-            {"label": s["label"], "x": grid, "y": stack[rows[s["key"]]]}
-            for s in self._selected
-            if s["key"] in rows
-        ]
-        # Pad a zero-width window by half a grid step each side, so the band
-        # shows the one point the window mean then reads.
-        step = float(np.median(np.diff(grid))) if grid.size > 1 else 0.0
-        lo, hi = sorted((self.wl_lo, self.wl_hi))
-        if hi - lo < step:
-            lo, hi = lo - step / 2, hi + step / 2
-        payload = plots.spectra_over_background(
-            (grid, stack.mean(axis=0)),
-            series,
-            window=(lo, hi),
-            x_label=self._x_label(),
-            y_label=self._y_label(),
-            panel_id=f"{self.panel_key()}-spec",
-            version=self.version,
-        )
-        self.spec_spec, self.spec_url, self.spec_layout = (
-            payload.spec,
-            payload.buffer_url,
-            payload.layout,
-        )
-
     # -- selection --------------------------------------------------------------
     @rx.event
-    def on_map_select(self, payload: dict):
+    async def on_map_select(self, payload: dict):
         """Select the sample nearest a click on the plate map."""
         x = _as_number((payload or {}).get("x"))
         y = _as_number((payload or {}).get("y"))
@@ -427,7 +531,7 @@ class SpectraPageState(PlatePhotoState, rx.State, mixin=True):
             else []
         )
         self._selected = kept + [entry]
-        self._redraw()
+        await self._redraw()
 
 
 # ---------------------------------------------------------------------------
