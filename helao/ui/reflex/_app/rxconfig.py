@@ -23,5 +23,20 @@ config = rx.Config(
     backend_port=int(os.environ.get("HELAO_REFLEX_BACKEND_PORT", "5011")),
     api_url=os.environ.get("HELAO_REFLEX_API_URL", "http://127.0.0.1:5011"),
     frontend_path=os.environ.get("HELAO_REFLEX_FRONTEND_PATH", ""),
-    plugins=[rx.plugins.TailwindV4Plugin()],
+    # "system" is Reflex's default too; set so a Reflex default change cannot
+    # silently move it (spec 2026-12-17 §1).
+    default_color_mode="system",
+    # `dark:` follows the `light`/`dark` class Reflex puts on <html>, so the
+    # nav toggle overrides the desktop. Tailwind v4's own default is the
+    # prefers-color-scheme media query, which ignores the toggle. `config=`
+    # replaces TailwindPlugin's default dict, hence the restated typography
+    # plugin.
+    plugins=[
+        rx.plugins.TailwindV4Plugin(
+            config={
+                "darkMode": "selector",
+                "plugins": ["@tailwindcss/typography@0.5.20"],
+            }
+        )
+    ],
 )

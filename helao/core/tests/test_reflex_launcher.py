@@ -324,6 +324,34 @@ def test_port_holder_is_silent_on_a_free_port():
     assert rl.port_holder("127.0.0.1", port) == ""
 
 
+def test_rxconfig_binds_dark_to_the_html_class_and_defaults_to_system():
+    """`dark:` must follow Reflex's <html> class, not prefers-color-scheme.
+
+    Tailwind v4's default dark variant is the media query, which ignores the
+    nav toggle. `config=` replaces TailwindPlugin's default dict, so the
+    typography plugin it carried is restated.
+    """
+    import importlib.util
+    import pathlib as _p
+
+    spec = importlib.util.spec_from_file_location(
+        "_rxconfig_probe", _p.Path(rl.APP_DIR, "rxconfig.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.config.default_color_mode == "system"
+    # Reflex also auto-enables SitemapPlugin, so pick the Tailwind one by type.
+    (tailwind,) = [
+        p
+        for p in module.config.plugins
+        if isinstance(p, module.rx.plugins.TailwindV4Plugin)
+    ]
+    assert tailwind.config == {
+        "darkMode": "selector",
+        "plugins": ["@tailwindcss/typography@0.5.20"],
+    }
+
+
 def test_rxconfig_does_not_set_frontend_port():
     """Reflex aborts `run --backend-only` if frontend_port is configured.
 
