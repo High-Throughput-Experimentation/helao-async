@@ -59,7 +59,7 @@ async def test_parent_with_a_queued_child_is_requeued_unparsed(tmp_path, mod):
     try:
         exp_yml = make_exp_tree(tmp_path, "RUNS", mk_uuid(1))
         act_yml = make_action(exp_yml, 0)
-        drv.task_set.add(act_yml.name)
+        drv.task_set.add(native_mod.queue_key(act_yml))
         calls = []
 
         async def record(upath, rank=0, rank_limit=-5):
@@ -165,7 +165,7 @@ async def test_parent_with_a_running_child_is_requeued_unparsed(tmp_path, mod):
     try:
         exp_yml = make_exp_tree(tmp_path, "RUNS", mk_uuid(1))
         act_yml = make_action(exp_yml, 0)
-        drv.running_tasks[act_yml.name] = None
+        drv.running_tasks[native_mod.queue_key(act_yml)] = None
         calls = []
 
         async def record(upath, rank=0, rank_limit=-5):

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from helao.hexagon.adapters.native.sync_driver import SyncDriver
+from helao.hexagon.adapters.native.sync_driver import SyncDriver, queue_key
 from helao.helpers.run_state import (
     ACTIVE,
     DONE,
@@ -253,7 +253,9 @@ async def test_a_shipped_record_is_not_re_journalled_when_it_is_re_enqueued(
     await driver.enqueue_yml(yml)
 
     assert journal_of(driver).working_set() == {}, "a shipped record was re-opened"
-    assert driver.task_set == {yml.name}, "it must still be queued, just not re-opened"
+    assert driver.task_set == {
+        queue_key(yml)
+    }, "it must still be queued, just not re-opened"
 
 
 @pytest.mark.asyncio
@@ -386,3 +388,46 @@ async def test_an_estopped_experiment_is_evicted_from_the_journal(tmp_path: Path
     assert (
         orch.run_journal.working_set() == {}
     ), "an estopped experiment stayed active in the journal"
+
+
+@pytest.mark.asyncio
+async def test_same_named_records_in_different_dirs_are_both_queued(tmp_path: Path):
+    """The queue dedupes on the full path, not the file name.
+
+    An ``_interp`` sequence shares its source timestamp with its measured
+    sibling, so every record of the pair has the same file name. Keyed on the
+    name, the second ``/finish_yml`` returned 200 but was dropped as "already
+    queued" and never synced (120 sequences, 2026-12-18).
+    """
+    import asyncio
+
+    driver = _fake_syncer(tmp_path)
+    driver.task_set = set()
+    driver.running_tasks = {}
+    driver.task_queue = asyncio.PriorityQueue()
+
+    a = _act_yml(tmp_path / "RUNS" / "2026" / "0303" / "seq" / "exp" / "act")
+    b = _act_yml(tmp_path / "RUNS" / "2026" / "0303" / "seq_interp" / "exp" / "act")
+    assert a.name == b.name
+    await driver.enqueue_yml(a)
+    await driver.enqueue_yml(b)
+    await driver.enqueue_yml(a)  # a true duplicate is still dropped
+    assert driver.task_queue.qsize() == 2
+    assert driver.task_set == {queue_key(a), queue_key(b)}
+
+    # A running same-named record does not block its sibling either.
+    driver.task_set, driver.task_queue = set(), asyncio.PriorityQueue()
+    driver.running_tasks = {queue_key(a): None}
+    await driver.enqueue_yml(b)
+    await driver.enqueue_yml(a)
+    assert driver.task_set == {queue_key(b)}
+
+
+def test_queue_key_normalizes_spelling_of_one_path(tmp_path: Path):
+    p = tmp_path / "RUNS" / "x" / "a-act.yml"
+    assert (
+        queue_key(p)
+        == queue_key(str(p))
+        == queue_key(tmp_path / "RUNS" / "y" / ".." / "x" / "a-act.yml")
+    )
+    assert queue_key(p) != queue_key(tmp_path / "RUNS" / "z" / "a-act.yml")

@@ -99,6 +99,18 @@ ABR_MAP = {
 }
 
 
+def queue_key(path) -> str:
+    """The sync queue's dedupe key for a record: its full, normalized path.
+
+    Not the file name: an ``_interp`` sequence shares its source timestamp with
+    its measured sibling, so every record of the pair has the same name, and a
+    name key dropped the second ``/finish_yml`` as "already queued" (it
+    returned 200 and never synced). ``abspath`` + ``normcase`` only rewrite the
+    string, so one record spelled two ways still maps to one key.
+    """
+    return os.path.normcase(os.path.abspath(path))
+
+
 def _pending_only(paths: list) -> list:
     """Drop records whose sibling ``.prg`` already reports them shipped.
 
@@ -1271,7 +1283,7 @@ class SyncDriver:
 
     Attributes:
         progress: In-memory progress objects keyed by yml name.
-        running_tasks: Asyncio tasks currently syncing, keyed by yml name.
+        running_tasks: Asyncio tasks currently syncing, keyed by ``queue_key``.
     """
 
     progress: dict[str, Progress]
@@ -1927,11 +1939,12 @@ class SyncDriver:
         while True:
             rank, yml_path = await self.task_queue.get()
             LOGGER.debug(f"Acquired {yml_path.name} with priority {rank}.")
-            self.task_set.discard(yml_path.name)
-            if yml_path.name in self.running_tasks:
-                LOGGER.debug(f"{yml_path.name} sync is already in progress, skipping.")
+            key = queue_key(yml_path)
+            self.task_set.discard(key)
+            if key in self.running_tasks:
+                LOGGER.debug(f"{yml_path} sync is already in progress, skipping.")
                 continue
-            self.running_tasks[yml_path.name] = asyncio.current_task()
+            self.running_tasks[key] = asyncio.current_task()
             try:
                 async with AsyncExitStack() as locks:
                     await self._acquire_hierarchy_locks(locks, yml_path)
@@ -1940,7 +1953,7 @@ class SyncDriver:
                 LOGGER.error(f"Error in syncer worker for {yml_path}", exc_info=True)
                 await self._strike(yml_path, f"{type(exc).__name__}: {exc}")
             finally:
-                self.running_tasks.pop(yml_path.name, None)
+                self.running_tasks.pop(key, None)
 
     def get_progress(self, yml_path: Path) -> Progress:
         """Construct a ``Progress`` for ``yml_path``, creating the ``.prg`` if needed.
@@ -2021,9 +2034,9 @@ class SyncDriver:
             LOGGER.debug(
                 f"{str(yml_path)} re-queue rank is under {rank_limit}, skipping enqueue request."
             )
-        elif yml_path.name in self.task_set:
+        elif queue_key(yml_path) in self.task_set:
             LOGGER.info(f"{str(yml_path)} is already queued, skipping enqueue request.")
-        elif yml_path.name in self.running_tasks.keys():
+        elif queue_key(yml_path) in self.running_tasks:
             LOGGER.debug(
                 f"{str(yml_path)} is already running, skipping enqueue request."
             )
@@ -2045,7 +2058,7 @@ class SyncDriver:
             # synced" return journals DONE to close that gap.
             if not (prg_state[0] if prg_state is not None else _prg_is_complete(prg)):
                 self._journal(yml_path, UNSYNCED)
-            self.task_set.add(yml_path.name)
+            self.task_set.add(queue_key(yml_path))
             await self.task_queue.put((rank, yml_path))
             LOGGER.info(f"Added {str(yml_path)} to syncer queue with priority {rank}.")
 
@@ -2105,10 +2118,10 @@ class SyncDriver:
             # A stale sweep enqueue may have journalled UNSYNCED after
             # QUARANTINED; re-assert it so quarantined() still lists the record.
             self._journal(yml_path, QUARANTINED)
-            if yml_path.name in self.running_tasks:
+            if queue_key(yml_path) in self.running_tasks:
                 async with self.aiolock:
-                    self.running_tasks.pop(yml_path.name, None)
-            self.task_set.discard(yml_path.name)
+                    self.running_tasks.pop(queue_key(yml_path), None)
+            self.task_set.discard(queue_key(yml_path))
             return False
 
         # A parent with a child still queued or running cannot sync this pass.
@@ -2126,7 +2139,7 @@ class SyncDriver:
                 c.name
                 for c in children
                 if c.stem.endswith(("-exp", "-act"))
-                and (c.name in self.task_set or c.name in self.running_tasks)
+                and (queue_key(c) in self.task_set or queue_key(c) in self.running_tasks)
                 and not _prg_is_complete(c.with_suffix(".prg"))
             ]
             if busy:
@@ -2134,10 +2147,10 @@ class SyncDriver:
                     f"Cannot sync {str(yml_path)}, {len(busy)} child(ren) still "
                     "queued or running; re-queuing without parsing."
                 )
-                if yml_path.name in self.running_tasks:
+                if queue_key(yml_path) in self.running_tasks:
                     async with self.aiolock:
-                        self.running_tasks.pop(yml_path.name)
-                self.task_set.discard(yml_path.name)
+                        self.running_tasks.pop(queue_key(yml_path))
+                self.task_set.discard(queue_key(yml_path))
                 await self.enqueue_yml(yml_path, rank - 1)
                 return False
 
@@ -2252,10 +2265,13 @@ class SyncDriver:
                 LOGGER.debug(
                     f"Re-adding {str(prog.yml.target)} to sync queue at rank {parent_rank}."
                 )
-                if prog.yml.target.name in self.running_tasks:
+                # The worker registered the queued path, which the target can
+                # differ from; release both spellings before re-queuing.
+                if queue_key(yml_path) in self.running_tasks:
                     async with self.aiolock:
-                        self.running_tasks.pop(prog.yml.target.name)
-                self.task_set.discard(prog.yml.target.name)
+                        self.running_tasks.pop(queue_key(yml_path))
+                self.task_set.discard(queue_key(yml_path))
+                self.task_set.discard(queue_key(prog.yml.target))
                 await self.enqueue_yml(prog.yml.target, parent_rank)
                 LOGGER.debug(f"{str(prog.yml.target)} re-queued, exiting.")
                 return False
@@ -2334,10 +2350,10 @@ class SyncDriver:
         prog.yml.warn_unregistered_files()
         LOGGER.debug(f"{yml_target_name} synced in place.")
 
-        if yml_target_name in self.running_tasks:
+        if queue_key(yml_path) in self.running_tasks:
             LOGGER.debug(f"Removing {yml_target_name} from running_tasks.")
             async with self.aiolock:
-                self.running_tasks.pop(yml_target_name)
+                self.running_tasks.pop(queue_key(yml_path))
 
         # Re-queue the parent at its entry rank (finish_yml's ranks). A
         # parent with unsynced children re-queues itself one rank lower per
